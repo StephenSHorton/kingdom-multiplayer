@@ -26,7 +26,7 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $rel = Join-Path $repo 'target\release'
 $home0 = Join-Path $env:LOCALAPPDATA 'kingdom-multiplayer'
-$stamp = [int][double]::Parse((Get-Date -UFormat %s))
+$stamp = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 $soak = Join-Path $home0 "soak\soak-$stamp"
 New-Item -ItemType Directory -Force $soak | Out-Null
 $logPath = Join-Path $soak 'soak.log'
@@ -90,6 +90,8 @@ function Sample([string]$phase) {
     relayed = $(if ($np -and $np.counters) { [double]$np.counters.relayed_msgs } else { $null })
     routed = $(if ($np -and $np.counters) { [double]$np.counters.routed_pkts } else { $null })
     peers = $(if ($net -and $net.peers) { @($net.peers).Count } else { 0 })
+    # every global slot's monarch x as the host sees it (fakes walk theirs)
+    xs = $(if ($st -and $st.coop -and $st.coop.players) { (@($st.coop.players) | ForEach-Object { '{0}:{1}' -f $_.slot, $(if ($null -ne $_.x) { [math]::Round([double]$_.x, 2) } else { 'null' }) }) -join ' ' } else { $null })
   }
   [void]$script:samples.Add([pscustomobject]$o)
   return $o
@@ -110,6 +112,7 @@ try {
   for ($try = 1; $try -le 30; $try++) {
     $run = $null
     $rigProc = Start-Process -FilePath $rig -ArgumentList $rigArgs -NoNewWindow -PassThru -RedirectStandardOutput $rigOut -RedirectStandardError (Join-Path $soak 'rig-launch.err')
+    $null = $rigProc.Handle  # PS 5.1: without a cached handle ExitCode reads empty
     $rigProc.WaitForExit()
     $txt = (Get-Content $rigOut -Raw) + (Get-Content (Join-Path $soak 'rig-launch.err') -Raw -ErrorAction SilentlyContinue)
     if ($txt -match 'run (\S+run-\d+)') { $run = $Matches[1] }
@@ -170,12 +173,13 @@ try {
   if ($FakeArgs) { $fa += ($FakeArgs -split '\s+' | Where-Object { $_ }) }
   Say "kmp-fakeclient $($fa -join ' ')"
   $fakeProc = Start-Process -FilePath $fakeExe -ArgumentList $fa -NoNewWindow -PassThru -RedirectStandardOutput $fakeLog -RedirectStandardError (Join-Path $soak 'fakes.err')
+  $null = $fakeProc.Handle
   $phase = 'join'
   while (-not $fakeProc.HasExited) {
     Start-Sleep -Seconds $SampleSec
     if ($phase -eq 'join' -and (Test-Path $fakeLog) -and (Select-String -Path $fakeLog -Pattern 'steady phase' -Quiet)) { $phase = 'steady'; Say 'fakes settled: steady phase' }
     $s = Sample $phase
-    Say ("{0}: peers {1} ticks {2} status {3} ms relayed {4}" -f $phase, $s.peers, $s.ticks, $s.status_ms, $s.relayed)
+    Say ("{0}: peers {1} ticks {2} status {3} ms relayed {4} x {5}" -f $phase, $s.peers, $s.ticks, $s.status_ms, $s.relayed, $s.xs)
   }
   $result.fake_exit = $fakeProc.ExitCode
   $netFinal = Ctl @{ cmd = 'net' }
@@ -231,7 +235,7 @@ function Window([string]$ph) {
     host_pkts_out_per_s = $(if ($null -ne (& $d 'pkts_out')) { [math]::Round((& $d 'pkts_out'), 1) } else { $null })
     relayed_msgs_per_s = $(if ($null -ne (& $d 'relayed')) { [math]::Round((& $d 'relayed'), 1) } else { $null })
     routed_pkts_per_s = $(if ($null -ne (& $d 'routed')) { [math]::Round((& $d 'routed'), 1) } else { $null })
-    peers_last = $b.peers
+    peers_max = ($w | Measure-Object -Property peers -Maximum).Maximum
   }
 }
 $result.windows = @('baseline', 'join', 'steady', 'after' | ForEach-Object { Window $_ } | Where-Object { $_ })
@@ -264,9 +268,9 @@ $md = New-Object System.Collections.ArrayList
 [void]$md.Add('')
 [void]$md.Add("fakes $Fakes, pattern $Pattern, steady $Duration s, max_players $MaxPlayers, loader $($result.loader_version) sha256 $dllSha, run $run, ok $($result.ok) $($result.error)")
 [void]$md.Add('')
-[void]$md.Add('| window | s | fps | frame ms | CPU % of one core | status ms p50/max | host out B/s | host in B/s | relayed msg/s | routed pkt/s | peers |')
+[void]$md.Add('| window | s | fps | frame ms | CPU % of one core | status ms p50/max | host out B/s | host in B/s | relayed msg/s | routed pkt/s | peers max |')
 [void]$md.Add('|---|---|---|---|---|---|---|---|---|---|---|')
-foreach ($w in $result.windows) { [void]$md.Add("| $($w.phase) | $($w.seconds) | $($w.fps) | $($w.frame_ms) | $($w.cpu_pct_one_core) | $($w.status_ms_p50)/$($w.status_ms_max) | $($w.host_bytes_out_per_s) | $($w.host_bytes_in_per_s) | $($w.relayed_msgs_per_s) | $($w.routed_pkts_per_s) | $($w.peers_last) |") }
+foreach ($w in $result.windows) { [void]$md.Add("| $($w.phase) | $($w.seconds) | $($w.fps) | $($w.frame_ms) | $($w.cpu_pct_one_core) | $($w.status_ms_p50)/$($w.status_ms_max) | $($w.host_bytes_out_per_s) | $($w.host_bytes_in_per_s) | $($w.relayed_msgs_per_s) | $($w.routed_pkts_per_s) | $($w.peers_max) |") }
 if ($result.per_fake) {
   [void]$md.Add('')
   [void]$md.Add('| fake | peer | slot | phase | ready ms | world sync B | in B/s | out B/s | msgs in/s | relayed in/s | hb rtt p50/max | partial walks | puppets |')

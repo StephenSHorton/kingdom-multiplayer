@@ -1,0 +1,208 @@
+# Soak: fake clients against a real host
+
+`crates/kmp-fakeclient` runs fake joining clients with no game process. Each fake speaks our
+transport (kmp-net over 127.0.0.1 UDP) and, inside it, the game's own joiner protocol, rebuilt from
+our traffic captures (docs/design/CAPTURE-NOTES.md). `tools/soak.ps1` starts one real host instance
+through `kmp-rig`, adds N fakes, measures the host, and writes a report. This is how the player cap
+(M8) gets set.
+
+## kmp-fakeclient
+
+```
+kmp-fakeclient run --host 127.0.0.1:47300 --count N --duration S [--move-pattern sweep|pace|wander|still]
+               [--join-timeout S] [--stagger-ms 500] [--report fakes.json] [--sample-s 5]
+               [--amp 5] [--speed 2.9] [--pause-ms 2000] [--step-ms 105] [--hb-ms 1050] [--frame-ms 16]
+               [--start-x -79] [--no-skin] [--mod-version V] [--build-sha HEX] [--name fake]
+kmp-fakeclient walk <capture.bin>...     # checks the host-stream parser against real captures
+kmp-fakeclient version
+```
+
+- `--mod-version` and `--build-sha` must match the host exactly (kmp-net HELLO checks).
+  - The defaults are kmp-loader's Cargo version and the GameAssembly sha256 in TARGET.md.
+  - `soak.ps1` passes the host's own values from `status.build`.
+- `--duration` is the steady phase. It starts once every fake is ready or failed, or has hit
+  `--join-timeout`. All fakes stop together at its end and close their kmp sessions.
+- The exit code is 0 only if every fake reached `ready`.
+- Output:
+  - stdout: phase changes, plus one aggregate sample line every `--sample-s`.
+  - `--report`: JSON per fake with phase times, counters, steady-state rates, heartbeat RTT,
+    messages in by code, partial walks, puppets and events.
+
+### What one fake does
+
+1. Connects to kmp-net: HELLO, then WELCOME.
+   - If the WELCOME peer list holds only the host, the fake is the **first joiner** (slot 1, the
+     game's own P2). Otherwise it is a **later joiner** (slot 2+).
+2. Sends the bare connect packet (the single byte 0x14, STEAM_CONNECT with no count prefix).
+   Then it waits for the host's STEAM_CONNECT.
+   - A queued peer waits here until the host admits it.
+3. On host 20: handshake 40 (`i32 9` protocol, `i32 2` platform) plus a heartbeat.
+4. On 41: static RPC 1153, then 84 (world sync request).
+   - The first joiner sends the 20-byte body that a real first joiner sent; later joiners send it
+     empty, as the real third peer did.
+5. On a complete 85 (world sync): 42 (catch-up request).
+6. On 45 (catch-up complete): static RPC 1056, then the skin select pair 62/62 (first joiner only),
+   then 46 (client ready), then static RPC 1028.
+   - If 45 is ever hidden behind an unknown message, a later post-catch-up message (60/80/83/87/120)
+     stands in for it.
+   - With neither, 46 goes out after `--catchup_timeout` (90 s), flagged `catchup_inferred`.
+7. Ready. From here the fake:
+   - Sends heartbeat 30 (`u32` ms clock) every 1050 ms and echoes each host 30 as 31.
+   - Sends its monarch as code 100 on P2's fixed id 901, function 20. The host remaps 901 to the
+     peer's slot block.
+     - The body is `[u8 flags][i16 x]...`. Flag bit 0 = x, bit 1 = one byte (27/28 seen), bit 3 = a
+       facing byte.
+     - `x_wire = trunc(x * 32767 / 800)`, checked against host-reported positions.
+     - The first message is the full state (`0x0b`). Walking steps every 105 ms carry `0x01` x.
+       A stop carries `0x09` x facing.
+     - The spawn x comes from the host's static RPC 1003 (`f32`). The default is -79.
+   - Answers every kmp `OP_PUPPET` control frame with `OP_READY`, so the host starts relaying other
+     players' monarchs to it.
+   - Counts code-100 messages for ids 800-899 as relayed traffic.
+
+Patterns:
+- `still`: heartbeats only.
+- `sweep`: walk ±amp, stop, pause 2 s, walk back. This is close to a person walking about.
+- `pace`: like sweep with no pause, so position traffic never stops (worst case).
+- `wander`: random short walks.
+
+The batch is flushed every `--frame-ms`, as one packet `[i16 count][messages]`, like the game's
+per-poll flush.
+
+### Checked offline
+
+- `tools/build.ps1 test --package kmp-fakeclient` runs 5 tests:
+  - Joiner packets byte-equal to captured ones: handshake, 1153 (both bodies), 84, 1056+46, 1028,
+    acks, skin select, and the three position forms.
+  - The x scale.
+  - The walker on every host code.
+  - A scripted kmp-net host on the loopback hub. It runs one and then two fakes through the whole
+    join and checks:
+    - message order (`40 70 84 42 70 62 62 46 70` first joiner, `40 70 84 42 70 46 70` later);
+    - heartbeat rate and echoes;
+    - READY answer;
+    - positions within spawn ±amp at ~105 ms steps;
+    - `still` sends only the one full-state message.
+- `kmp-fakeclient walk` over **every** recorded `capture.bin` (41 files, M3/M4 runs, ~120k packets
+  both ways) walks 100% of packets with no trailing bytes. The only exceptions are the bare connect
+  byte, which is identified separately.
+  - Host codes covered: 20 30 31 41 43 44 45 50 60 70 80 83 85 87 90 100 110 111 112 120.
+  - Lengths:
+    - fixed sizes as in CAPTURE-NOTES;
+    - 70 = `5 + u16@3`;
+    - 90/100 = `6 + u16@4`;
+    - 87 = `3 + u16@1`;
+    - 85 = `19 + u32@15`;
+    - 110 = `[i16 pool][i16 count]` items `[i16][i16 id][u8][i32][i16][u8][u8 n]` + n ×
+      (`u16`-prefixed name, `u16`-prefixed data).
+
+## tools/soak.ps1
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\soak.ps1 -Fakes 2 -Duration 120 [-Pattern sweep]
+    [-Port 47360] [-BasePort 47180] [-HostDelay 180] [-Baseline 30] [-After 15] [-SampleSec 5]
+    [-MaxPlayers 0] [-Fps 0] [-Dll path] [-FakeArgs "--amp 8"]
+```
+
+1. **Snapshot.** Copies `target\release\{version.dll, kmp-rig.exe, kmp-fakeclient.exe}` into
+   `%LOCALAPPDATA%\kingdom-multiplayer\soak\soak-<unix>\bin`. It builds nothing, so build first:
+   `tools\build.ps1 build --release --package kmp-fakeclient --package kmp-rig`.
+2. **Launch.** Runs `kmp-rig launch --count 1 --dll <snapshot> --max-players <M>`.
+   - The rig holds the rig mutex, checks the GameAssembly sha, installs the dll under the mutex,
+     and mutes and isolates the instance.
+   - The script retries while another agent's run holds the mutex.
+   - `-MaxPlayers 0` means `max(4, Fakes + 1)`. `--max-players` is a kmp-rig option that writes
+     `max_players` into the instance's kmp.toml.
+3. **Host.** Sends `newgame`, waits for `newgame done`, waits `-HostDelay` s (TESTING.md), sends
+   `host`, then waits for `join_available`.
+   - It talks to the control port directly over TCP (127.0.0.1:BasePort), not through
+     `rig\current`.
+   - It refuses to go on if the host's `loader_sha256` is not the snapshot's.
+4. **Phases.** Samples every `-SampleSec` through four windows:
+   - `baseline`: hosting, no clients;
+   - `join`: until every fake is ready;
+   - `steady`;
+   - `after`: the fakes have closed.
+5. **Each sample** records:
+   - `ping.ticks`: two tick hooks per frame, so fps = Δticks / 2 / Δt;
+   - process CPU time and working set;
+   - the main-thread `status` round trip, a hitch indicator;
+   - `net.stats` bytes and packets;
+   - `np.counters.relayed_msgs` and `routed_pkts`.
+6. **Teardown.** Kills the rig run only if `rig\current` is still this run. Then it copies
+   `isolation.txt`, `dll.txt`, `Player.log` and `kmp.log`, and reports `game_processes_left`.
+7. **Report.** Writes `report.md`, `report.json`, `samples.csv`, `fakes.json`, `fakes.log`,
+   `net-final.json` and `status-final.json`.
+
+Limits of the measurement:
+- Frame time is an average from the tick counter. The loader has no per-frame histogram.
+- With vsync (default `-Fps 0`) the frame rate is capped, so headroom shows as CPU, not fps.
+- The host writes `capture.tsv`/`capture.bin` for every packet in test mode. That adds disk I/O
+  per packet, so the numbers are slightly pessimistic.
+- One PC: the fakes, the host and loopback UDP share the CPU.
+
+## Live runs
+
+### soak-1796991797 (2026-12-11): 1 host + 2 fakes, sweep, 90 s steady
+
+- **Setup.**
+  - Loader caaed468 (target\release at the time), rig run `run-1796991797`, `max_players` 4.
+  - Default vsync: 144 Hz on this PC.
+  - Fresh campaign. `host` came 180 s after `newgame done`.
+- **Joins.** Both fakes went through the real host's join path with no game client.
+  - fake0: peer 2, slot 1, ready 1.2 s after its connect.
+  - fake1: peer 3, slot 2, queued while fake0 joined, admitted as slot 2 (net id 800), ready
+    3.0 s after its connect.
+  - Each received a ~74.7 KB world sync in one chunk.
+  - Host Player.log: "Client connected!" ×2 and "Catchup Complete!" ×2. 0 "Exception:", 0 "unknown
+    connection", 0 "non-network activated", 0 "Failed to call remote method".
+  - Host np events: `peer 3 (slot 2) caught up; 1 other client(s)`, `peer 2: puppet 800 ready`,
+    `peer 3: puppet 800 ready`. The fakes' OP_READY reached the host and relays started.
+- **Steady state.** Host np counters at the end:
+
+  | counter | value |
+  |---|---|
+  | routed_pkts | 2242 |
+  | relayed_msgs | 1069 |
+  | crpc_remapped | 542 |
+  | swapped_dispatch | 765 |
+  | route_fallback | 0 |
+  | rec_mismatch | 0 |
+  | dispatch_exceptions | 0 |
+  | invariant_fires | 0 |
+  | partial_walks | 2 |
+  | relay_held | 1 |
+
+  - `partial_walks` 2 is the known code-40 handshake: kmp-loader's `msg_len` does not know code 40;
+    STATUS open item.
+  - `relay_held` 1: a relay during the join.
+  - kmp: 0 violations, 0 send errors.
+
+| window | s | fps | frame ms | host CPU % of one core | status RTT ms p50/max | host game B/s out / in | relayed msg/s | routed pkt/s |
+|---|---|---|---|---|---|---|---|---|
+| baseline (hosting, no clients) | 30 | 143.7 | 6.96 | 35 | 3/7 | 0 / 0 | 0 | 0 |
+| steady, 2 fakes | 90 | 143.7 | 6.96 | 72 | 4/7 | 675 / 155 | 11.8 | 23.9 |
+| after both left | 10 | 143.8 | 6.95 | 92 | 5/5 | 0 / 0 | 0 | 26.1 |
+
+Per fake, steady:
+
+| fake | in B/s | out B/s | msgs in/s | relayed in/s | game heartbeat RTT p50/max (ms) |
+|---|---|---|---|---|---|
+| fake0 | 437 | 78 | 42.6 | 6.0 | 24/43 |
+| fake1 | 426 | 80 | 36.5 | 5.9 | 24/59 |
+
+- Every host heartbeat was echoed.
+- Each fake received the other's monarch about 6 msg/s through the host relay. That is the
+  `sweep` duty cycle of the ~9.5 msg/s walking rate.
+- Partial walks on the fakes: 0.
+
+**Findings for the loader owner (M5), not fixed here:**
+1. **Per-peer leave is missing (confirmed live).** Both fakes closed their kmp sessions and the host
+   logged `peer 2 left` / `peer 3 left`. Even so:
+   - `np.peers` still listed both as admitted and caught up.
+   - The router kept `host_hasClientConnected` / `host_hasClientCaughtUp` true.
+   - `routed_pkts` kept climbing at about 26/s with no peer connected.
+   - Host CPU went up after the leave (92% of one core against 72% with the clients).
+2. **Host CPU doubles with two clients** (35% to 72% of one core) while the frame rate stays at the
+   vsync cap. In test mode part of that is the per-packet capture writes. `getter_overrides`
+   reached 963k in about 2 minutes, which is the flag-getter hooks firing every frame.
