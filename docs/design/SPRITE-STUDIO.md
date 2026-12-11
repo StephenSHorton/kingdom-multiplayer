@@ -151,6 +151,7 @@ Two exits, in order. Never batch a whole steed before the first state is approve
 - One row per submitted iteration not yet judged, newest first: asset, states submitted, agent note, critic summary (hard 0 / warn n / blocked n), which iteration it is, and the Hearth card.
 - Filters: waiting for me, changes requested (waiting on Claude), approved offline but not in game, stale approvals.
 - Opening a row opens the asset's state board at that iteration.
+- No explainer or tutorial text anywhere in the app: labels, values and status only.
 
 ### 3.2 State board (per entity or asset)
 - **One row per state**, every cell animating at the true key times (holds included, loop or one-shot, X-flip toggle).
@@ -189,6 +190,7 @@ For a weapon steed on the vanilla warhorse body, the weapon layer must exist in 
 ### 3.5 Where review records live and how a note wakes Claude
 - **Store.** Agents work in `.claude/worktrees/*`, so a file Mint wrote into the main checkout is invisible to them. The review store is therefore **outside the repo, on the PC**: `%LOCALAPPDATA%/kingdom-multiplayer/mint/review/<asset>/`, next to the catalog cache. Each iteration is a folder `<n>/` with the rendered frames, their hashes, the spec hash, the git commit and branch, the critic summary and the agent's note. Verdicts and comments are appended to `verdicts.jsonl` (one JSON record each: iteration, state, key, rect, part, level, verdict, text, author, time). `review_get` reads it from any worktree.
 - **Git keeps the outcome.** When a state is approved, the agent writes the approval (level and frame hashes) into the spec's `review` block and commits it, so approvals travel with the art. The store holds the conversation; rendered frames in the store are our art only.
+- **What goes to Hearth.** Hearth is hosted, so a card post carries text and our own renders only: the note, critic summary, state names, comment text and anchors, never the vanilla column, an on-body preview or an in-game capture (§10).
 - **Wake path.** A file wakes nobody. Each asset links to a **Hearth card**; `submit` posts on it, and every "Request changes" in Mint also posts the comment on that card, which wakes the card's agent. **Unverified interface:** how a desktop app posts a Hearth card comment (the `hearth` CLI or an API) is not checked yet; S15 checks it. Fallback: the agent reads `review_get` whenever it starts on the card.
 
 ### 3.6 Version history and diff
@@ -218,7 +220,7 @@ Ids S1-S13 keep their first-version meaning (retitled where the direction change
 | S10 | after RC | **Sandbox stage** on a test profile: spawn, drive params, `Animator.speed = 0` and step, set biome, time, weather. Recommended form: a dedicated cleared test-profile island with a fixed camera; a normal test island is the fallback. | 1b, R3/R4, 3c |
 | S11 | after 3c | **Hot reload of packs**, `content.reload <pack>` (a new data-reload command; ECOSYSTEM defers only code reload). | 3c, S10 |
 | S16 | after S10 | **In-game capture for the board:** `game_clip` (step plus shot per key, per biome and time), cropped into the board's in-game column. | S10, S11 |
-| S12 | after 3c | **Weapon-layer runtime** (decided): child renderers in `kmp-mod-content` whose frames our code sets each LateUpdate from the `mint-spec` sequence table, driven by the ability state that already syncs. | 3c |
+| S12 | after 3c | **Weapon-layer runtime** (decided): child renderers in `kmp-mod-content` whose frames our code sets each LateUpdate from the `mint-spec` sequence table, driven by the `mounted_gun` ability state. That state (spin-up, firing, overheat) is our own and does not sync yet: ECOSYSTEM mod 4 relays only "fire" to the host, so remote players' weapon layers need the state sent too (mod 4 co-op, M7). | 3c |
 | S13 | M7 | **Co-op preview:** two rig instances, the same pack (mods hash), the same states on both. | 3d |
 
 **Thinnest slice first** (the first thing Stephen sees): S1 thin cut (warhorse only) and S7 (spec + renderer + core ops) in parallel, then S6 core critics, S3 playback and a minimal S14 board. The goal is **one weapon-layer state, the chain-gun spin-up, on Stephen's board beside the vanilla warhorse gallop, at 1x and 5x, at true timing**. Then widen: the rest of the S14 board, S2, S4, S5, S8, S15.
@@ -322,7 +324,7 @@ Run by `critique` while Claude authors, and by `pack_export` / `pack_validate`. 
 
 | Critic | Exact now? | Severity |
 |---|---|---|
-| **PPU and canvas**: 32 PPU; canvas equals the donor's `m_Rect`; pivot equals the donor's | yes (S1) | hard |
+| **PPU and canvas**: 32 PPU; when the asset has a donor (body slots, projectiles and effects cloned from a vanilla prefab), canvas equals the donor's `m_Rect` and pivot equals the donor's. A weapon layer has no donor canvas: only 32 PPU and a whole-pixel pivot are checked | yes (S1) | hard |
 | **Integer pixels**: no fractional rects; every offset, scale and preview zoom whole | yes | hard |
 | **Filter**: point, no mipmaps, clamp; any pack setting asking otherwise is refused | yes | hard |
 | **Binary alpha**: partial alpha (anti-aliasing) | once alpha is measured from disk (SPRITES §9); a warning until then | hard |
@@ -346,6 +348,7 @@ Motion: frames map onto donor timings or our own key times at game rates; nothin
 - Mint ships no game art and bundles none. Packs contain only our PNGs, enforced by the near-copy hash check. The review store holds our renders; in-game captures in it may show game art and stay local.
 - Specs in git (`packs/<id>/src/`) are our own art: shapes, pixel runs and the few colour values they use.
 - **Game art never goes to an image generator or cloud art service** (PixelLab and similar), as reference, init image or style sample. Agents viewing local images through their own conversation is question 5.
+- Hearth card posts (S15) are text and our own renders only, because Hearth is hosted (§3.5).
 - Docs and research carry **names and numbers only**. Images in docs are our own art or our own UI, never extracted frames. Screenshots of the live game stay local and are never committed.
 - Exploration tools (UnityPy, AssetRipper) stay in `tools-dl/`, are never vendored, and nothing shipped calls them. They are the oracle for `kmp-assets` tests, which run only where a local install exists.
 
@@ -366,6 +369,7 @@ Motion: frames map onto donor timings or our own key times at game rates; nothin
 
 **Follow-ups, not applied here:**
 - `docs/design/ECOSYSTEM.md` question 5 ("who draws the art") is answered: the AI authors through Mint and Stephen validates. Its `tools/validate_packs.py` and `gen_steed_sheet.py` names become `kmp-mint` (S6, S5), and 3b's "frame-sheet template" becomes the spec skeleton.
+- `docs/design/ECOSYSTEM.md` mod 4 needs the weapon-layer state (spin-up, firing, overheat) sent to clients in co-op, so every peer's weapon layer (S12) plays the same state.
 - `research/MINT-AI-AUTHORING.md` §8 is now applied here; its "local agent only" wording for `compare` is superseded by question 5.
 
 ## Stephen's decisions (2026-12-11)
