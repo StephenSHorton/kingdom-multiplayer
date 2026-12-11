@@ -6,7 +6,8 @@
 
 ```
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\build.ps1 build --release --package kmp-loader --package kmp-rig
-copy target\release\version.dll "C:\Program Files (x86)\Steam\steamapps\common\Kingdom Two Crowns\version.dll"
+copy target\release\version.dll <your folder>\version.dll
+kmp-rig launch --count 2 --dll <your folder>\version.dll
 ```
 
 - Use `--package`, not `-p`. PowerShell reads `-p` as its own `-PipelineVariable`.
@@ -16,7 +17,7 @@ copy target\release\version.dll "C:\Program Files (x86)\Steam\steamapps\common\K
 
 | Command | What it does |
 |---|---|
-| `kmp-rig launch --count N [--ttl 900] [--base-port 47100] [--fps N] [--min-free-gb 12] [--boot-timeout 180] [--settle 15] [--foreground]` | Starts a detached supervisor, then waits until every instance reaches the menu: the title menu (`RunningGame`) with a saved campaign, or the biome select screen (`ShowingSplash`) with a fresh profile. Prints each instance's status and the resource figures. |
+| `kmp-rig launch --count N [--ttl 900] [--base-port 47100] [--fps N] [--min-free-gb 12] [--boot-timeout 180] [--settle 15] [--dll <path\to\version.dll>] [--foreground]` | Starts a detached supervisor, then waits until every instance reaches the menu: the title menu (`RunningGame`) with a saved campaign, or the biome select screen (`ShowingSplash`) with a fresh profile. Prints each instance's status and the resource figures. |
 | `kmp-rig status` | Shows the run phase, then for each instance: PID, whether it is alive, the control-channel `status` reply, and RAM, CPU and GPU memory. |
 | `kmp-rig cmd <i> '<json>'` | Sends one request line to instance `i` and prints the reply. |
 | `kmp-rig logs <i> [--player] [--tail N]` | Shows the tail of the instance's `kmp.log`, or its `Player.log` with `--player`. |
@@ -30,6 +31,7 @@ Agent note: a launch from a tool shell can hold that tool call open until the de
 - **One run at a time.** It holds the named mutex `Global\kingdom-multiplayer-rig` for the whole run.
 - **Never touches a game you are playing.** It refuses to start while any `KingdomTwoCrowns.exe` is running.
 - **Only the known build.** It checks the `GameAssembly.dll` sha256 against `TARGET.md` and stops on a mismatch. It also checks that `version.dll` is installed.
+- **Your loader, not someone else's.** Several agents build different `version.dll`s and the game folder holds one. Pass `--dll <path>`: the supervisor copies it into the game folder only after it holds the rig mutex and has checked that no game runs, verifies the sha256, and writes `dll.txt` (source, sha256, previous sha256) into the run folder. Without `--dll` it records the sha256 of whatever is installed. Never copy a `version.dll` into the game folder by hand while another run may hold the mutex.
 - **Registry put back.** It exports `HKCU\Software\noio\KingdomTwoCrowns` and restores it after the run. Unity's window settings and the game's PlayerPrefs live there, and all instances share them. `<rig>\registry-pending.txt` records the export until it is restored. If the supervisor crashes, the next run or `kmp-rig kill` restores it.
 - **Real saves checked.** It hashes every file under `%USERPROFILE%\AppData\LocalLow\noio` and `Steam\userdata\*\701160` before and after the run. Any change is listed in `isolation.txt`.
 - **Each instance gets its own:**

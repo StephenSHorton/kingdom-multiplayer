@@ -1,6 +1,6 @@
 //! kmp-rig: runs several Kingdom Two Crowns instances on one PC to test clients.
 //!
-//!   kmp-rig launch --count N [--base-port 47100] [--ttl 900] [--fps N] [--min-free-gb 12]
+//!   kmp-rig launch --count N [--base-port 47100] [--ttl 900] [--fps N] [--min-free-gb 12] [--dll <version.dll>]
 //!   kmp-rig status
 //!   kmp-rig cmd <i> '<json>'          e.g. kmp-rig cmd 0 '{"cmd":"status"}'
 //!   kmp-rig logs <i> [--player] [--tail N]
@@ -50,7 +50,7 @@ fn main() {
         Some("kill") => cmd_kill(),
         Some("shot") => cmd_shot(&args[1..]),
         _ => {
-            eprintln!("usage: kmp-rig launch --count N [--base-port P] [--ttl S] [--fps N] [--min-free-gb G] [--foreground]\n       kmp-rig status | cmd <i> <json> | logs <i> [--player] [--tail N] | shot <i> | kill");
+            eprintln!("usage: kmp-rig launch --count N [--base-port P] [--ttl S] [--fps N] [--min-free-gb G] [--dll PATH] [--foreground]\n       kmp-rig status | cmd <i> <json> | logs <i> [--player] [--tail N] | shot <i> | kill");
             2
         }
     };
@@ -78,6 +78,8 @@ struct LaunchOpts {
     min_free_gb: f64,
     boot_timeout: u64,
     settle: u64,
+    /// Loader build to install into the game folder after the rig mutex is taken.
+    dll: Option<PathBuf>,
 }
 
 fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
@@ -90,6 +92,16 @@ fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
         min_free_gb: num("--min-free-gb", 12.0)?,
         boot_timeout: num("--boot-timeout", 180.0)? as u64,
         settle: num("--settle", 15.0)? as u64,
+        dll: match opt(args, "--dll") {
+            Some(p) => {
+                let p = std::fs::canonicalize(p).map_err(|e| format!("--dll {p}: {e}"))?;
+                if !p.is_file() {
+                    return Err(format!("--dll {}: not a file", p.display()));
+                }
+                Some(p)
+            }
+            None => None,
+        },
     };
     if o.count == 0 || o.count > 16 {
         return Err("--count must be 1..16".into());
@@ -98,7 +110,7 @@ fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
 }
 
 fn launch_args(o: &LaunchOpts, run: &Path) -> Vec<String> {
-    vec![
+    let mut v: Vec<String> = vec![
         "supervise".into(),
         "--run-dir".into(),
         run.to_string_lossy().into_owned(),
@@ -116,7 +128,37 @@ fn launch_args(o: &LaunchOpts, run: &Path) -> Vec<String> {
         o.boot_timeout.to_string(),
         "--settle".into(),
         o.settle.to_string(),
-    ]
+    ];
+    if let Some(d) = &o.dll {
+        v.push("--dll".into());
+        v.push(d.to_string_lossy().into_owned());
+    }
+    v
+}
+
+/// Copies the requested loader build into the game folder. Called only while the rig mutex is
+/// held and no game process runs, so no other agent's run can see a half-written or foreign dll.
+/// Records the installed sha256 in `<run>/dll.txt`.
+fn install_dll(src: &Path, game: &Path, run: &Path, log: &Logger) -> Result<(), String> {
+    let want = sys::sha256_file(src)?;
+    let dst = game.join("version.dll");
+    let prev = sys::sha256_file(&dst).unwrap_or_else(|_| "absent".into());
+    if prev != want {
+        let tmp = game.join("version.dll.kmp-rig-tmp");
+        std::fs::copy(src, &tmp).map_err(|e| format!("copy {} -> {}: {e}", src.display(), tmp.display()))?;
+        std::fs::rename(&tmp, &dst).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("rename into {}: {e}", dst.display())
+        })?;
+    }
+    let got = sys::sha256_file(&dst)?;
+    if got != want {
+        return Err(format!("installed version.dll sha256 {got} != source {want}"));
+    }
+    let line = format!("source {}\nsha256 {got}\nprevious {prev}\n", src.display());
+    let _ = std::fs::write(run.join("dll.txt"), &line);
+    log.say(&format!("version.dll installed from {} (sha256 {got}, previous {prev})", src.display()));
+    Ok(())
 }
 
 fn new_run_dir() -> PathBuf {
@@ -376,6 +418,14 @@ fn supervise(o: &LaunchOpts, run: &Path) -> i32 {
         Ok(h) if h == EXPECTED_SHA => log.say("GameAssembly.dll sha256 matches TARGET.md"),
         Ok(h) => return fail(&mut st, &log, &format!("GameAssembly.dll sha256 {h} differs from TARGET.md; STOP"), mutex),
         Err(e) => return fail(&mut st, &log, &e, mutex),
+    }
+    if let Some(src) = &o.dll {
+        if let Err(e) = install_dll(src, &game, run, &log) {
+            return fail(&mut st, &log, &format!("--dll install failed: {e}"), mutex);
+        }
+    } else if let Ok(h) = sys::sha256_file(&game.join("version.dll")) {
+        let _ = std::fs::write(run.join("dll.txt"), format!("source (already installed)\nsha256 {h}\n"));
+        log.say(&format!("version.dll already installed (sha256 {h}); no --dll given"));
     }
     if !game.join("version.dll").is_file() {
         return fail(&mut st, &log, "version.dll (kmp-loader) is not installed in the game folder", mutex);
