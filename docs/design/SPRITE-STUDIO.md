@@ -76,9 +76,9 @@ Conventions: MCP tool names use underscores. The dotted names (`mint.wiring`, `c
 | `spec_get` | `asset`, `path?` | spec subtree | S7 |
 | `spec_patch` | `asset`, `ops: [{op: add\|replace\|remove, path, value}]` | new hash, which states and keys changed | S7 |
 | `palette_lock` | `asset`, `sets: [string]`, `extra?: [{name, rgba, reason}]` | locked palette; later writes with an unknown colour are refused | S7 |
-| `part_add` | `asset`, `part`, `parent: {anchor: name} \| {part: name}`, `layer: behind_rider\|front_rider\|own`, `pivot: [x, y]`, `offset: [dx, dy]` | part | S7 |
+| `part_add` | `asset`, `part`, `parent: {anchor: name} \| {part: name}`, `layer: behind_rider\|front_rider`, `pivot: [x, y]`, `offset: [dx, dy]`, `must_read?: bool`, `twin?: part` | part; `must_read` and `twin` feed the 1x size budget (§2.4) | S7 |
 | `variant_add` | `asset`, `part`, `variant`, `draw: [{shape: rect\|line\|poly\|ellipse\|run, ..., colour}]`, `outline?: {ink, skip_edges?: [bottom\|top\|left\|right]}`, `mirror?: x` | variant, its 1x size | S7 |
-| `sequence_set` | `asset`, `state`, `timing: donor \| {keys: [t]}`, `loop: bool`, `keys: [{t, parts: {part: {variant, dx, dy, visible}}}]` | resolved sequence | S7 |
+| `sequence_set` | `asset`, `state`, `timing: donor \| {keys: [t]}`, `loop: bool`, `keys: [{t, emit?: name, parts: {part: {variant, dx, dy, visible}}}]` | resolved sequence | S7 |
 | `rig_get` | `asset`, `state`, `body?: {state, key}` | per key, each part's final position (anchor + `body_map` row + weapon-key offset, §2.5) in whole px, and each emit point's position and direction; parts that leave the canvas are flagged | S7 |
 | `inbetween` | `asset`, `state`, `part`, `from_key`, `to_key` | proposed whole-pixel offsets and variant picks, never interpolated pixels; the agent accepts with `spec_patch` | S7 |
 
@@ -169,6 +169,8 @@ motion = [{code = "Ballista.reloadFrames"},
           {clip = "bomb_flickering_highlight", role = "flicker"},
           {clip = "coin_spin", role = "spin"},
           {clip = "fire_arrow", role = "exhaust"}]
+# recoil has no vanilla loop of its own: its band is the `loop` role's until the S9
+# read of Ballista.reloadFrames gives one (that entry then takes role = "recoil")
 ```
 
 Where each reference comes from (clip names from the census; sprite names from a read-only sprite-name scan of the local install, which measured atlas and canvas rect for the **first sprite of each group only**; opaque boxes are measured by `references_measure`):
@@ -190,9 +192,19 @@ The weapon layer plays on its own clock; the body plays the vanilla clip. Neithe
 
 - **Parent.** The layer's root is a child of the steed's **`Rider Offset Anchor`** (default, so the gun moves with the rider) or **`Passenger`** (a gun mounted behind the saddle), chosen per steed in `asset_new`'s `mount`. Both are Transform children the body clips move.
 - **Which warhorse clips move them** (census, oak&birch unless named): idle **0** Transform bindings, walk **2**, eat **1** (egypt 1; bamboo and deadlands **0**), gallop **4** (Foot Back, Foot Front, Passenger, Rider Offset Anchor), rearing **2**. Only gallop's four paths are named in the research; the paths of the walk, eat and rearing bindings are **not decoded yet** (S1 reads them). So in idle, and in eat on two biomes, the anchor does not move at all while the body bobs or drops its head.
-- **`body_map`.** One row per body sprite the mount can show, keyed in the spec by its catalog ref `(file, pathID)` and therefore per biome atlas variant (eat alone has 1 binding on oak&birch and 0 on bamboo; the census also reads the deadlands warhorse clips as 1 distinct sprite each, an unverified reading that may be an unresolved reference): a whole-pixel `dx, dy`, an optional forced variant per part (a tilted barrel while rearing, drawn not rotated) and optional hidden parts. Rows are seeded from the anchor curves where they exist and filled by the agent where they do not (idle breathing, eat).
+- **`body_map`.** One row per body sprite the mount can show, keyed in the spec by its catalog ref `(file, pathID)` and therefore per biome atlas variant (eat alone has 1 binding on oak&birch and 0 on bamboo; the census also reads the deadlands warhorse clips as 1 distinct sprite each, an unverified reading that may be an unresolved reference): a whole-pixel `dx, dy`, an optional forced variant per part (a tilted barrel while rearing, drawn not rotated) and optional hidden parts. Every row starts at `dx = dy = 0`: the layer is a child of the anchor, so the anchor curve already carries the clip's motion, exactly as it does for the rider's own layers (SPRITES §3, "Mounted monarch"), and copying the curve into the row would move the gun twice. A non-zero row is a correction the agent adds only where the gun must follow the drawn body rather than the anchor (a `Passenger` mount on a back that bobs in idle or drops in eat): its `dy` is the shift of the body sprite's top opaque row at the mount's x column against the clip's first sprite, a number from the cached frames, and `dx` stays 0 unless the same measurement on the back's edge says otherwise.
+- **Coordinates.** Spec offsets and points (`dx, dy`, part `offset` and `pivot`, emit `at` and `dir`) are game px with **+x forward (the steed's facing in the unflipped sprite) and +y up**, the same axes as the Transform they become (1 px = 1/32 unit). Pixel-grid ops and drawing (`px_*`, `variant_add` shapes, comment rects) use the variant's own image grid, origin top-left, +y down; `rig_get` reports both. A weapon layer's canvas is the union of its parts' variant boxes at their offsets, per key; "inside the canvas" in the critics means inside that box.
 - **Position per frame:** `anchor position (sampled from the body clip) + body_map[current body sprite] + weapon key offset`, all in whole game px, mirrored on X-flip. At runtime the current body sprite is read with `SpriteRenderer.get_sprite` in the same LateUpdate that sets our frame (S12). Live sprites have no pathID (§7), and pathIDs can change with a game build, so `pack_export` writes each row under the §7 live key (sprite name + `textureRect` + atlas page; **check on the first live run**). Fallback if that key is not unique: look rows up by the body's current state hash + key index, from `GetCurrentAnimatorStateInfo` (`shortNameHash`, `normalizedTime`) and the clip's key times in the pack.
-- **Weapon sequences** (rest, spin-up, fire, spin-down, overheat, reload, rack raise, launch, rack lower, recoil) have their own key times and loop flags, independent of the body clip. The weapon state machine is driven by the `mounted_gun` ability (spin-up, firing, overheat), never by the body's `Speed`. A weapon state never waits for a body key.
+- **Weapon sequences** have their own key times and loop flags, independent of the body clip. The sequence names are the `mounted_gun` state ids that ECOSYSTEM mod 4 syncs, one list for both:
+
+  | Weapon | Sequences (loop L, one-shot 1) | Emit keys |
+  |---|---|---|
+  | chain gun | `rest` L, `spin_up` 1, `fire` L, `spin_down` 1, `overheat` L (holds until cooled, then `spin_down`) | `fire`: alternating `muzzle_l` / `muzzle_r` with a -1 px recoil on the same key; `overheat`: `vent` |
+  | artillery | `rest` L, `brace` 1, `fire` 1 (recoil and barrel slide drawn in it), `reload` 1 | `fire`: `shell` |
+  | missile rack | `rest` L, `rack_raise` 1, `launch` 1, `rack_lower` 1, `reload` 1 | `launch`: the current raise variant's `exhaust` |
+
+  Recoil is a key offset inside `fire`, not its own sequence. The weapon state machine is driven by the `mounted_gun` ability, never by the body's `Speed`. A weapon state never waits for a body key. **Key timing:** our key intervals are whole multiples of the game's own frame times (1/30, 1/15, 1/12, 1/8 s, as the references use); `references_measure` records each motion reference's key interval beside its energy band, and the agent picks the interval of the reference of the same role.
+- **Fire cadence.** Bullets spawn on the `fire` sequence's emit keys, on the host, so flash and bullet come from one clock; the pack's fire rate is therefore the emit keys per second of `fire`, and `pack_export` refuses a pack whose stated `fire_rate` differs. (A design choice made here; say if the rate should instead drive the sequence.)
 - **Rides along.** In a body state with no weapon action, the weapon shows its `rest` sequence and follows the body through `body_map` alone. That is a row on the board, not a sequence to draw.
 
 ### 2.6 Named emit points
@@ -212,9 +224,9 @@ at      = [17, 3]
 ```
 
 - **Per key.** A point is attached to a part, so it follows that part's offset per key (recoil moves it with the barrel) and may be overridden per drawn variant (the artillery barrel slides back 3 px, the shell point slides with it; each rack raise variant has its own launch point and drawn direction).
-- **Fire keys.** A sequence key may carry `emit = "muzzle_l"`. The chain gun's fire loop alternates `muzzle_l` and `muzzle_r` on its flash keys, with a -1 px recoil on the same key.
+- **Fire keys.** A sequence key may carry `emit = "muzzle_l"` (the `emit` field of a `sequence_set` key). The chain gun's `fire` loop alternates `muzzle_l` and `muzzle_r` on its flash keys, with a -1 px recoil on the same key (§2.5 table).
 - **Roles.** `muzzle` (bullet spawn and muzzle flash), `shell` (artillery shell spawn at the barrel tip), `exhaust` (missile launch point on the rack, and the exhaust point on the in-flight missile sprite where `horse_puff`-style puffs spawn), `vent` (overheat puffs), `flash` (a flash sprite's anchor).
-- **Exported in the pack** (`emit` table: state, key, name, role, layer px, direction). The runtime turns a point into a world position as layer world position + point / 32 units, snapped to 1/32, mirrored on X-flip, and spawns the projectile, flash or puff there (S12, mod 4). How `ArrowAttack.FireArrow` takes its spawn origin is **unverified**: a live probe in mod 4. Fallback: move the ability's own fire-origin Transform to the emit point before each shot.
+- **Exported in the pack** (`emit` table: state, key, name, role, layer px, direction). The runtime turns a point into a world position as layer world position + point / 32 units, snapped to 1/32, mirrored on X-flip (whether the steed flips by parent scale, which mirrors a child layer for free, or by `SpriteRenderer.flipX`, which does not, is **unverified**: an S12 live probe decides whether our code mirrors), and spawns the projectile, flash or puff there (S12, mod 4). How `ArrowAttack.FireArrow` takes its spawn origin is **unverified**: a live probe in mod 4. Fallback: move the ability's own fire-origin Transform to the emit point before each shot.
 - **Checked:** every point lies inside the canvas and on or one pixel beyond its part's opaque edge, and a `muzzle` direction points out of the barrel (critic, §9). The board can overlay the points on every cell.
 
 ---
@@ -253,7 +265,7 @@ For a weapon steed on the vanilla warhorse body, the weapon layer must sit right
 | brace (artillery) | warhorse idle or rear frames mapped into the slot | AI-drawn | slot choice in 3a |
 | fire | Spit / ManualAttack slot, donor chosen by frame budget (§8) | AI-drawn | the warhorse's own spit may have no frames |
 | spin-up, spin-down (chain gun) | as idle or gallop | AI-drawn sequence | weapon layer only (decision 1) |
-| overheat, reload, cooldown | as idle | AI-drawn sequence | |
+| overheat, reload | as idle | AI-drawn sequence | names and loop flags per weapon in §2.5 |
 | rack raise, launch, rack lower (missile) | as idle or brace | AI-drawn, rotation as drawn variants | |
 | muzzle flash, vent puff | none | AI-drawn effect | |
 | projectile (bullet, shell, missile) | none | AI-drawn; may rotate (game rule) | missile in-flight loop |
@@ -306,7 +318,7 @@ Ids S1-S13 keep their first-version meaning (retitled where the direction change
 **What starts now without the game running:** everything marked "now" (S1-S8, S14, S15). S1 reads the install's files but never launches the game. S9 starts as soon as 1b exists. S10, S11, S12 and S16 wait for 3c.
 
 **Content order** (assumes question 1 = keep the vanilla body):
-1. Chain-gun weapon layer: every body state pose, spin-up, fire, overheat; muzzle flash.
+1. Chain-gun weapon layer: `rest` in every body state (rides along), `spin_up`, `fire`, `spin_down`, `overheat`; muzzle flash and vent puff.
 2. Artillery (barrel slide, recoil, smoke puff, brace pose) and missile rack (3-4 raise variants, launch flash).
 3. Projectiles and impacts: bullet (8x4 class like `arrow`), shell, missile with a 4-key exhaust loop, impacts on 4-key donors. Small, so they are good early critic tests.
 4. A new body, only if wanted: 62 drawings over 5 clips plus the fire slot, a body rig, the most review.
@@ -429,7 +441,7 @@ Run by `critique` while Claude authors, and by `pack_export` / `pack_validate`. 
 | **Our pixels only**: each frame hashed against the catalog's frame hashes; an exact or near copy of a game sprite is refused | yes | hard |
 | **References present** (§2.4): an asset with no donor has a `references` block with at least one scale, colour and motion reference, all resolvable in the catalog | yes | hard |
 | **1x size budget** (§2.4): `must_read` parts at least the minimum feature width (2 px, or the measured reference value), twin parts separated, opaque box inside the scale band and clear of the rider's face and crown in every `body_map` row | yes | hard for width and separation, warn for the box |
-| **`body_map` coverage** (§2.5): every body sprite the mount can show has a row; rows that move the gun more than the anchor explains are listed | yes (needs S1) | hard for a missing row, warn for the jump |
+| **`body_map` coverage** (§2.5): every body sprite the mount can show has a row; non-zero rows in a clip whose anchor already has a curve, and jumps of more than 1 px between consecutive keys, are listed | yes (needs S1) | hard for a missing row, warn for the jump |
 | **Emit points** (§2.6): every fire key names a point; each point inside the canvas, on or one pixel past its part's opaque edge, `muzzle` directions pointing out of the barrel | yes | hard |
 | **Recolour** (`_RecolorA/B/C`, coat-of-arms tinting) works on our art | no: blocked on the 3a live read | blocked |
 | **Recolour-key collision** (§8.1): with `recolour = "coat_of_arms"`, only the named parts use the key colours | no: blocked on the 3a key rule | blocked |
