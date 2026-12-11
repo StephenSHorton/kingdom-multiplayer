@@ -58,16 +58,10 @@ On clients the getters are pass-through.
 
 ### 1.2 `CRPCHeader.CallMethodRemotely(int functionID)`: send vs store (decoded from the disassembly)
 
-RVA 0x1CFD6C0, 1 param plus `this`. 311 direct callers, no copies (CONFIRMED). The control flow, read from block targets:
-
-```
-if (!HasWorldAuth || HasClientCaughtUp)        // client, or host with a caught-up client
-    { if (CheckFunctionID(id)) postbox.CrossCallCRPC(headerType, NetID, (byte)id); return; }
-// host, no caught-up client
-if (IsClientPresent && !HasClientCaughtUp && CheckFunctionID(id))
-    postbox.OverwriteFinalGrab(headerType, NetID, (byte)id);   // capture for late-join replay
-// host with no client at all: nothing is sent or stored
-```
+RVA 0x1CFD6C0, 1 param plus `this`. 311 direct callers, no copies (CONFIRMED). The control flow, read from block targets, in words:
+- **Send branch.** On a client (no world authority), or when `HasClientCaughtUp` is true, the method checks `CheckFunctionID`, calls `NetworkPostbox.CrossCallCRPC(headerType, NetID, id)` and returns.
+- **Store branch.** On a host with nobody caught up, when `IsClientPresent` is true, `HasClientCaughtUp` is false and `CheckFunctionID` passes, it calls `NetworkPostbox.OverwriteFinalGrab(headerType, NetID, id)`, which captures the call for late-join replay.
+- **Neither.** On a host with no client at all, nothing is sent or stored.
 
 CONFIRMED. The block offsets are +0x70 (caught-up test), +0x9A (send block), +0x14B (present test), +0x175 (second caught-up test) and +0x1D4 (`OverwriteFinalGrab`).
 
@@ -92,12 +86,12 @@ The capture pass goes first, so the `ByteBuffer` contents are untouched for the 
 ### 1.3 Replay of the captures (partly OPEN)
 
 - The capture sets are `_dynamicFinalGrabCapture` (+0x30), `_semiStatFinalGrabCapture` (+0x38), `_poolSpawnCapture` (+0x40) and `_poolDespawnCapture` (+0x48). Only `Initialise` and `RefreshStorage` clear them (CONFIRMED by every reference to those fields).
-- `RefreshStorage` callers: `Level.GenerateCurrentConfig`, `IslandSaveData.LoadWorldFromHostStream`, `NetworkBigBoss.Client_OnDisconnected` and `Initialise`. So on the host the captures pile up until the next level generation.
+- `RefreshStorage` has 8 direct calls in 5 methods (CONFIRMED): `Level.GenerateCurrentConfig`, `IslandSaveData.LoadWorldFromHostStream`, `NetworkBigBoss.Client_OnDisconnected`, `NetworkPostbox.Initialise` and `ProgramDirector+<_Run>d__30.MoveNext`. So on the host the captures pile up until the next level generation or island change.
 - The replay coroutines are `NetworkPostbox.CatchupFinalGrabs` and `CatchupPoolSpawns`. They resend through `CrossCallCRPC` and `UNetRouter.SendPoolSpawn/Despawn`, and both are started only by `NetworkPostbox.FinalCatchup()` (0x1D11560).
 - **`FinalCatchup` has no direct caller, no out-of-line copy and no MethodInfo-pointer global.** OPEN: the replay may be dead code, or it may be started through a path the static scan does not see.
   - M4 probe: log entry to `FinalCatchup` and `NetworkPostbox+<FinalCatchup>d__141.MoveNext` (0x1D28610) during a vanilla 2-player join over our transport.
   - If they never run, the joiner's state comes only from the island save (world sync), the catch-up sequence and live traffic after caught-up. The capture double pass is then harmless and unneeded.
-  - If they do run, the replay runs inside the joiner's join scope, so it goes to the joiner only (§2.5).
+  - If they do run, the replay runs inside the joiner's join scope, so it goes to the joiner only (§2.5). Captures from before this join (an earlier joiner, or play before anyone joined) would then replay stale. The plan adds: when a peer enters Joining, clear the four capture collections by calling `Clear` on each through `il2cpp_runtime_invoke`. Not `RefreshStorage`: it also resets the id counters.
 - The catch-up wait itself is CONFIRMED. `SendCatchup` sends a final `NullMessage`, then waits on `Wait.Until(...) | Wait.For(timeout)`. `RecvClientReady` (code 46) triggers `catchupRoutine`. On timeout it calls `UNetRouter.Disconnect` (see §1.5). On success it calls `SendEmblemData`, sets `+0x22 = 1`, then `Server_OnClientCaughtUp` and `SendCurrentRegionInfo`.
 
 ### 1.4 Peer table, serialized joins, join scope
@@ -133,10 +127,14 @@ For the peer in the join slot (peer j):
    `Server_OnClientCaughtUp` runs inside that MoveNext under the swap. Its `Game.P2StateChanged(true)` is redirected for j ≥ 2 (§3.2).
 
 **Island change re-syncs every client.**
-- CONFIRMED: `ProgramDirector+<_Run>d__30.MoveNext` calls `NetworkBigBoss.SendWorldInfo`, then `UNetRouter.SendWorldInfo`, which clears `+0x22` and sends `WorldInfoMessage`.
-- INFERRED: this is the per-island re-sync. Each client then requests world sync (84) and catch-up (42) again.
-- In N-mode, an island change puts every caught-up peer back to Queued(resync), served one by one through the same join slot.
-- The world save is rebuilt per world-sync request (vanilla). If that proves slow, a later change can reuse one save for all peers.
+- CONFIRMED: `UNetRouter.SendWorldInfo` (0x1D55710, 0 params) has exactly 2 callers:
+  - `UNetRouter.RecvClientHandshake`: the handshake path, already under join scope j.
+  - `NetworkBigBoss.SendWorldInfo`: called only from `ProgramDirector+<_Run>d__30.MoveNext`. This is the island path, and no join scope is active there.
+- CONFIRMED: it clears `+0x22` and sends `WorldInfoMessage`. INFERRED: each client then requests world sync (84) and catch-up (42) again.
+- CONFIRMED: `UNetRouter.NotifyLandChanged` (0x1D4D830) is called only from `NetworkBigBoss.NotifyLandChange`, which is called only from `ProgramDirector+<_Run>`. It sends a `NullMessage` when `IsClientPresent`.
+- **Hook:** a prefix on `NetworkBigBoss.SendWorldInfo` (the island caller only). It marks every peer `caught_up = false` and puts it in state Queued(resync). It then runs the original under a **broadcast-to-joined** scope, so `WorldInfoMessage` reaches every peer. `NotifyLandChanged` is broadcast to joined peers the same way; it needs no per-peer state. The handshake caller is left to join scope.
+- The peers' world-sync and catch-up requests are then served one at a time through the join slot.
+- The world save is rebuilt for each world-sync request (vanilla). If that proves slow, a later change can reuse one save for all peers.
 - This feeds the cap (§6).
 
 ### 1.5 Single-client teardown paths on the host (each needs a per-peer hook)
@@ -151,6 +149,8 @@ For the peer in the join slot (peer j):
 | `UNetRouter.Server_HandleOnDisconnect()` (0x1D55CE0) | Clears both flags, stops the catch-up and world-sync routines, `NotifyClientLeft`, `Server_OnClientDisconnected` (acts on `playerTwo`). | Called only when the **last** peer leaves. Other leaves run our per-peer leave (§3.5). | CONFIRMED effects |
 
 ### 1.6 Callers of the two flags, grouped by behaviour
+
+Appendix A lists every caller, sorted into these groups by a name rule. The grouping is INFERRED; the per-group counts are exact for that rule.
 
 The grouping is INFERRED, from method names plus whether the method also calls a send primitive (`CallMethodRemotely`, `CallStaticRPCRemotely`, `UNetRouter.Send*`, `PositionSync.Send*`). The counts are CONFIRMED (§1.1). Under the plan every group gets the answer from §1.1 automatically. The table shows that this answer is right for each group.
 
@@ -186,7 +186,13 @@ The swap covers **synchronous** work only. The handler sets, from the dump:
 - 54 static-RPC handlers, from every `StaticPostbox+StaticRPC` constructor;
 - the `UNetRouter` message handlers registered in `PrepareConnection`, `PrepareHostConnection` and `PrepareClientConnection`.
 
-Handlers whose bodies read a player slot, call `GetPlayer` / `IsP2Active`, or start a coroutine or haglet (CONFIRMED by scan; the scan covers named field reads, `[kingdom+0x88]` raw reads after the managers getter, and the named calls):
+Handlers whose bodies read a player slot, call `GetPlayer` / `IsP2Active`, or start a coroutine or haglet are listed below. CONFIRMED by scan. The scan covers named field reads, `[kingdom+0x88]` raw reads after the managers getter, and the named calls.
+
+Limits of the scan:
+- It covers the handler's **direct body only**; callees are not followed.
+- The 4 handlers in namespaced files (`Rulers.ItemBasedRulerAbility`, `AssembledBuildProject.*`) were scanned separately. The only hit was `AssembledBuildProject.ReceiveAssemblePartCall`, which starts a coroutine.
+- The 42 `UNetRouter` / `NetworkBigBoss` `Recv*`, `Server_*` and `Client_*` methods were scanned as well. `Server_OnClientConnected`, `Server_OnClientDisconnected` and `Client_OnDisconnected` read the P2 slot; that is the design in §1.4 and §3.6. `RecvCatchupRequest` starts the catch-up coroutine, which §1.4 wraps.
+- The lambda handlers (`Player`, `Ghost`, `WorkableWharf`, `GhostHintObjectText` `<BeginRegisteringRPCs>b__*`) are among the 304 and had no hit.
 
 | Handler | Reads | Runs on host for client input? | Swap covers it? |
 |---|---|---|---|
@@ -271,6 +277,39 @@ Rewrite rules:
 
 OPEN: static RPCs whose payloads carry player ids or net ids. The 54 static handlers are enumerated; the M4 capture marks which payloads vary with the player.
 
+### 2.4b The `playerId = 1` ambiguity outside dispatch
+
+The swap and the origin context exist only during inbound dispatch. Two cases fall outside it.
+
+**Host-originated sends.** `Payable.TransactionComplete`, `TeleporterExit.DoTeleport`, `Payable.SendInteractingPlayer`, `Crown.SendAssignDroppedCrown` and similar senders can fire from the host's own simulation.
+- Rule: the payload rewrite never uses context. It resolves the slot from the **`Player` object at the sender**, then writes `σ_j(slot)` for each recipient j.
+- A prefix on each sender in the §2.4 list records the call's `Player → slot`, taken from our side table.
+- Senders that take only an `int` resolve it through the calling object's stored player reference, for example `Payable.interactingPlayer`.
+- Where no object is reachable, the sender is logged and the message is broadcast with id 1 unchanged (P2's view). The M4 capture lists these senders.
+
+**Stored ids resolved later.** `Kingdom.GetPlayer` has 49 direct calls in 35 methods (CONFIRMED).
+- Callers besides the §2.1 handlers and the two deferred routines there:
+  - `AmbientRegion.GetWeight`;
+  - `Bomb.IsPlayerPresent`, `NumPlayersinFront`, `UpdateState`;
+  - `BombablePortal+<DropStones>d__55` and `+<IntoCaveRoutine>d__63`;
+  - `CameraMarshaller.ResetTargetForAllPlayers` and `ShakeForAllPlayers`;
+  - `ChariotAnimationHelper.OnAnimShake` and `PegasusAnimationHelper.OnAnimShake`;
+  - `CrownStealer.ShouldRetreat`;
+  - `DebugTools.*` (4);
+  - `Game+<SaveGameWithFailurePromptRoutine>d__126`;
+  - `HeatHaze.CalculateSpeedScale`;
+  - `HermesDock.TrySpawnMissingShades`;
+  - `InfoText.SetPosition`;
+  - `Payable.RefreshIndicatorPositions`.
+- INFERRED from the names: these loop over ids 0 and 1 ("for all players"). So they never see P3+; nothing is misrouted to P2.
+- Gameplay gaps for M6:
+  - `Bomb.*`: P3+ do not count as near a bomb;
+  - `BombablePortal` cave entry: P3+ are not moved into the cave;
+  - `CrownStealer.ShouldRetreat`: only P1/P2 crowns are considered.
+
+  Fix each with a postfix that also checks `_activePlayers[2..]`. The camera, ambience and UI callers need nothing, because they are per machine.
+- INFERRED from the list: no non-handler caller stores an id and later resolves it through `GetPlayer(1)`.
+
 ### 2.5 Send routing on the host
 
 Every outbound game message gets one scope:
@@ -299,7 +338,11 @@ Facts (CONFIRMED unless tagged):
 - About 40 types use the "Player" tag for trigger and collision checks (enemies, portals, droppables, triggers). So **P3+ clones must keep the tag** or the world will ignore them.
 - `Player` lifecycle is light: `Awake` (crown and skin setup), `OnEnable`/`OnDisable` (`Game.OnLose` add/remove), `Start` (two event subscriptions, `get_hasCrown`, `IsP2Active`, `Damageable.set_invulnerable`).
 
-Plan: a postfix on `Kingdom.OnLevelLoaded` (0x1BCBC20), on the host, in N-mode, for each joined slot s ≥ 2:
+Pk must exist before its admission runs `Server_OnClientConnected` under the swap (§1.4). So Pk is created twice:
+- at admission of slot s, right before `Server_HandleOnConnect`, if a level is loaded;
+- again for every joined slot, in a postfix on `Kingdom.OnLevelLoaded` (0x1BCBC20), because the island load may rebuild the scene (OPEN, §4.2).
+
+Steps, on the host, in N-mode, for slot s ≥ 2:
 
 1. `UnityEngine.Object.Instantiate(Object)` on `kingdom.playerTwo.gameObject`. Clone `playerTwo` on **both** host and clients, so the component order matches and `RegisterRPC` function ids line up (INFERRED: same prefab).
 2. **Destroy the clone's `Persistent` component at once**, so the clone is never written into the island save or the world-sync stream. INFERRED: `IslandSaveData` collects `Persistent` components. M4 probe: save in a test profile with a clone present and diff the save.
@@ -330,6 +373,21 @@ With `playerId = 1`, P3+ behave as P2 everywhere the game branches on the id. Th
 | `Payable` P2 highlight and indicator rows (E2) | P2..PN share the P2 row **on the host screen only** | accepted: cosmetic, host only | none |
 | `Blender` P2 stack, `AmbientManager` P2 weights | camera 1 only, which is inactive online (INFERRED) | none | none |
 | `Stats.Increment(p1, p2, id)` (F5) | P3+ actions credit the host's P2 stats | accepted. Clients earn their own stats locally (INFERRED vanilla). | none |
+
+### 3.1b What joiner k loads as its own monarch (OPEN)
+
+- The world-sync stream is the host's island save (`IslandSaveData`; CONFIRMED in WORLD-STATE).
+- Pk has no `Persistent` component, so the stream carries the **real P2's** player record.
+- Client k applies that record to its own `playerTwo` through `Player`'s `Persistent.IBehaviour.ApplyData`, which branches on `playerId` and re-registers 901 (A6).
+- Without a fix, client k starts with P2's position, wallet and crown state.
+
+**Plan (INFERRED; needs the probe).** The save for k is built under join scope k, inside `<SendWorldSyncRoutine>d__61.MoveNext`, so the swap already makes `playerTwo` = Pk there.
+- If the save collector reads players through `playerTwo`, the swap covers it.
+- If it reads them through the `Persistent` registry instead, give Pk a temporary `Persistent` and take the real P2's out of the registry while the save is built, then restore both.
+
+M4 probe: dump the player records in a world-sync stream built under the swap, and check which object each one came from.
+
+Until the probe runs this stays OPEN. Fallback: after client k applies the save, send k a kmp control message with Pk's position, wallet counts and crown state, which the client applies to its own `playerTwo`.
 
 ### 3.2 Join and leave events for slot ≥ 2
 
@@ -428,7 +486,7 @@ Game over reaches the clients through `Game.SendLoseToClient` (broadcast). The c
 
 ### 4.2 All players must be aboard to sail
 
-`BoatSailPosition.CanPay(Player)` (0x2278500, 1 param; virtual, so the body hook catches every call) does the following (CONFIRMED reads):
+`BoatSailPosition.CanPay(Player)` (0x2278500, 1 param). It overrides `Payable.CanPay`, so callers reach it through the vtable and the body hook catches every call. The usym table gives the same merged name record for 0x2278420, 0x2278500 and 0x2279090. `methods.tsv` names 0x2278500 `CanPay` and the other two `BoatSailRoutine(Player)` and `HintRoutine()`, so there is no second copy (CONFIRMED). The method does the following (CONFIRMED reads):
 1. checks the base `Payable.CanPay`;
 2. measures P1's distance to the sail position against `playerPayDistance`;
 3. if `IsP2Active`, measures `playerTwo`'s distance;
@@ -437,7 +495,7 @@ Game over reaches the clients through `Game.SendLoseToClient` (broadcast). The c
 **Plan: postfix.** If the result is true and N-mode is on, also require every slot ≥ 2 player in `_activePlayers` to be within `playerPayDistance` of the sail position. Otherwise return false. The `p1Hint`/`p2Hint` hint objects are not extended; P3+ get no hint arrow.
 
 Moving P3+ with the boat:
-- `Boat.SailAway(Player)` (0x2059270), `BoatSailPosition+<BoatSailRoutine>d__18.MoveNext` and `Game.SailAway(SailAwayGroup, int?)` read P1/P2 by name (Appendix B).
+- `Boat.SailAway(Player)` (0x2059270), `BoatSailPosition+<BoatSailRoutine>d__18.MoveNext` and `Game.SailAway(SailAwayGroup, int?)` read P1/P2 by name (TWO-PLAYER-ASSUMPTIONS Appendix B).
 - On the new island, `CampaignSaveData.ApplyStartPosition(Player p1, Player p2, Boat, WreckPlaceholder, bool, bool, bool)` (0x1F150D0, 7 params) places the two monarchs. Pk objects are rebuilt on every `Kingdom.OnLevelLoaded` (§3.1).
 - So: postfix `ApplyStartPosition` and place each Pk at P2's position plus a small offset. INFERRED that the scene reload drops the old clones.
 - OPEN: whether `Player` objects survive the island load (`DontDestroyOnLoad`) or are rebuilt. M4 probe: log the instance ids from `FindGameObjectsWithTag("Player")` before and after a sail in a test profile.
@@ -559,7 +617,9 @@ At N = 4 this gives regular waves ×1.5 and bosses ×1.3.
 
 ## 8. Hook list (all resolved by name; contract entries to add)
 
-Detour targets, each with its param count (excluding `this`) and the direct-call count vs `[CallerCount]`. Where the two match and usym shows no second copy, the detour catches every caller.
+Detour targets, each with its param count (excluding `this`) and the direct-call count vs `[CallerCount]`; the counts are CONFIRMED.
+
+A usym check for out-of-line copies was done for these targets, and each has one copy: `CallMethodRemotely`, both flag getters, `GetPlayer`, `GetCrownsLeft`, `SendPoolDespawn`, `AddEnemies`, `P2StateChanged`, `AssignDroppedCrown`, `BoatSailPosition.CanPay` and `IsP2Active`. The other targets are unchecked. M4 repeats the usym check for each target before its hook lands (the M1 caveat).
 
 | Target | Params | Calls / CallerCount | Use | Milestone |
 |---|---|---|---|---|
@@ -575,12 +635,13 @@ Detour targets, each with its param count (excluding `this`) and the direct-call
 | `UNetRouter.RecvLeaveNow` | 1 | 0 / 0 (handler) | per-peer drop | M4 |
 | `UNetRouter+<SendCatchup>d__98.MoveNext`, `+<SendWorldSyncRoutine>d__61.MoveNext`, `NetworkPostbox+<FinalCatchup>d__141 / <CatchupFinalGrabs>d__142 / <CatchupPoolSpawns>d__143 .MoveNext` | 0 | coroutines | join scope + swap; caught-up edge | M4 |
 | `NetworkPostbox.FinalCatchup` | 0 | 0 / 0 | probe only (§1.3) | M4 |
+| `NetworkBigBoss.SendWorldInfo`, `UNetRouter.NotifyLandChanged` | 0 / 0 | 1 / 1 each | island re-sync: broadcast and reset peers (§1.4) | M4 |
 | `SteamNetworkConnection.Receive` (or M3's seam) | 2 | 2 / 2 | ctx k + swap around dispatch | M4 |
 | `CRPCHeader.RegisterRPC` | 1 | 306 / 306 | function-name registry | M4 |
 | `Kingdom.OnLevelLoaded` | 0 | event | create Pk | M5 |
 | `Kingdom.SetupPlayerIDs` / `UpdatePlayerIDs` | 0 | 1 / 1 each | untag clones around the call | M5 |
 | `Game.P2StateChanged` | 1 | 3 / 3 | slot ≥ 2 join/leave | M5 |
-| `NetworkPostbox.RefreshStorage` | 0 | 8 / 8 | client id window reseed | M5 |
+| `NetworkPostbox.RefreshStorage` | 0 | 8 / 8 (5 methods) | client id window reseed | M5 |
 | `NetworkPostbox.SteedTypeToCode` + `Player.Ride` | 1 / 3 | 9 / 9, 4 / 4 | Pk default horse id | M5 |
 | `Hermit.DelayedMount` (+ its MoveNext), `SerpentLevelTrojanHorse.OnPlayerInsideRoutine` (+ MoveNext) | 1 / 0 | 1 / 1 | context-carrying coroutines | M5 |
 | `Kingdom.GetCrownsLeft` | 0 | 2 / 2 | any-crown loss | M6 |
@@ -612,3 +673,31 @@ Every offset is read through `il2cpp_field_get_offset` at runtime. The numbers a
 6. Which call applies a `PlayerModel` to a `Player`? (§3.4)
 7. World-sync freeze length and save size per join (§6).
 8. The reply list (§2.5), filled from a 2-player capture: host sends made during client-input dispatch whose client handler touches `playerTwo`.
+9. Which object the world-sync save's player record comes from when the save is built under the swap. (§3.1b)
+10. The usym copy check for each §8 target not yet checked.
+
+---
+
+## Appendix A. Every caller of the two flag getters
+
+The call counts come from a direct-call scan of every method in `dump/cpp2il-isil-annotated`. The grouping is by a name rule and is INFERRED. Names are as in the dump, with `_NestedType__` shown as `+`.
+
+### `HasClientCaughtUp`: 254 methods
+- **G2 capture sites** (3): `CRPCHeader.CallMethodRemotely`, `NetworkPostbox.SendPoolDespawn`, `NetworkPostbox.SendPoolSpawn`
+- **G5 join flow** (2): `IslandSaveData_NestedType_ObjectData..ctor`, `ProgramDirector+_Run_d__30.MoveNext`
+- **G6 client-side waits** (8): `Archer+WaitForCatchupAndSyncGuardSlot_d__242.MoveNext`, `Menu+_ShowTwoPlayersRequiredPrompt_d__330.MoveNext`, `Menu+_c.<_ShowTwoPlayersRequiredPrompt>b__330_0`, `Menu+_c.<_ShowTwoPlayersRequiredPrompt>b__330_1`, `PlayerCargoCollector+_c.<WaitForCatchupThenApplyState>b__24_0`, `QuestCompletedEnablerMP+_c.<WaitForCatchupThenUpdateVisuals>b__10_0`, `QuestStepEnabler+_c.<WaitForCatchupThenUpdateVisuals>b__8_0`, `SphinxPuzzleController+_c.<WaitForCatchupThenRefresh>b__21_0`
+- **G7 UI / platform / achievements** (4): `AchievementManager.ForceCheckAchievements`, `AchievementManager.HandleOnStatChanged`, `DebugTools.GetNetworkStatusText`, `Menu+_ShowMainPanel_d__262.MoveNext`
+- **G1 send gating** (107): `AnimationSync.SetAndSendAnimationBool`, `AnimationSync.SetAndSendAnimationFloat`, `AnimationSync.SetAndSendAnimationInt`, `AnimationSync.SetAndSendAnimationTrigger`, `AnimationSync.SetAndSendAnimatorSpeed`, `Apesh.SendShellHitSound`, `Apesh.SendStateUpdate`, `ArtemisCage.SendState`, `AssembledBuildProject.SendAssemblePartCall`, `Banker.SendColours`, `BataBull.SendStateUpdate`, `Boar.SendCameraShake`, `BunnyStatue.SendDropBunnyCargo`, `BunnyStatue.SendSpawnGreedBunny`, `BunnyStatue.SendSpawnParticles`, `BunnyStatue.SendState`, `BunnyStatue.SendUpdateProgress`, `BunnyTholos.SendState`, `BunnyTholos.SendTriggerCompletionEffects`, `CavePortalQuestReward.SendSpawnItem`, `ColorPaletteRandomizer.SendRandomizedColor`, `ConstructionBuildingComponent.SendConstructionCompleteRPC`, `Crusher.SendCameraShake`, `CurrencyBagHandler.SendUpdateCurrencyBag`, `CurrencyJar.SendDestroySelf`, `Damageable.SendHP`, `Damageable.SendHitSound`, `Damageable.SendInvulnerableState`, `DesertBreathWind.SendBeginEnding`, `DirectionSync.SendDirection`, `Director.SendCurrentTime`, `EggMound.SendDropEgg`, `EggMound.SendState`, `EggRegistration.SendActivate`, `EggRegistration.SendDeactivate`, `Embarkee.SendDisembarkCall`, `Embarkee.SendEmbarkCall`, `EventCrownManager.SendSelectCrown`, `EventCrownManager.SendUnlockCrown`, `FakeCurrencySpawn.SendHideFakeCurrency`, `FleetBoat.SendCurrentState`, `FleetBoat.SendUpdateParentLayer`, `Game.SendGreedDefeatToClient`, `Game.SendLandChangeToClient`, `Game.SendLoseToClient`, `Game.SendMapSync`, `Game.SendSailAwayToClient`, `Game.SendTimeUpToClient`, `GiantGoldenAppleTree.SendSpawnEnemyWave`, `GiantGoldenAppleTree.SendState`, `GreedBunny.SendUpdateRecoveryStage`, `GreedGolem.SendDropArmor`, `GreedGolem.SendDropGoldNugget`, `GreedGolem.SendState`, `GreedGolem.SendUnmarkForMining`, `GreedQueen.SendActivateBindings`, `GreedQueen.SendBindQueen`, `HephaestusForge.SendStateUpdate`, `HermesDock.SendSpawnEnemyWave`, `Hermit.SendHermitColours`, `Hermit.SendHermitStolen`, `Hind.SendFade`, `Hind.SendPlayBrokenHeartParticles`, `Hind.SendUpdateHeartParticles`, `IdolCollector.SendStateUpdate`, `Ignitable.SendBurningState`, `Kingdom.SendArcherCount`, `Kingdom.SendFleetBoatCount`, `Kingdom.SendJavelinThrowerCount`, `Kingdom.SendKnightCount`, `LokiStaff.SendTransformTarget`, `NetworkPostbox.RegisterObject`, `PayableBorderBanner.SendCanRecruit`, `PayableBorderBanner.SendIsRecruitSafe`, `PayableFishingRod.SendPlayFailedAttemptAudio`, `PayableFishingRod.SendState`, `PayableShield.SendShieldState`, `PayableShop.NotifyDroppableCollected`, `PayableTree.SendIsSelectable`, `PersephoneCage.SendFreePersephoneVisualUpdates`, `PersephoneCage.SendSpawnPersephone`, `PersephoneCage.SendState`, `PersephoneCage.SendTryUpdateAttackBlender`, `PersephoneCage.SendUpdateGreedThreatSound`, `PersephoneCage.SendUpdateSnowTornado`, `Player.SendWalletCurrencyCount`, `PlayerCargoCollector.SendStateUpdate`, `Pool.AttemptSpawnSync`, `PositionSync.SendFullPos`, `PositionSync.Update`, `PushableStatue.SendPlayCutscene`, `RandomizeSprite.SendRandomize`, `SerpentLevelTrojanHorse.SendSetFSMStateCall`, `SetMaskBreathSpawner.SendSpawnBreath`, `Shipyard.SendCurrentState`, `Shipyard.SendDestroyWorkable`, `Shipyard.SendSpawnWorkable`, `ShopPlanner.NotifyShopPlaced`, `SimpleHint.SendHint`, `SpitSteedAbility.SendTryHideAttackRenderers`, `TreeFlowers.SendVisibilityPercentage`, `World.NotifyBoarBushSpawned`, `WorldEatingSerpent.SendPlayMusicTrack`, `WorldEatingSerpent.SendPlaySound`, `WorldEatingSerpent.SendSetWaterBubblesStateCall`, `WorldEatingSerpent.SendTogglePlayerColliderCall`, `WorldEatingSerpentWeakPoint.SendUpdatePositionCall`
+- **G3 pool / registry** (2): `Pool.DespawnOrDestroy`, `Pool.SpawnGO`
+- **G8 other local logic (gates behaviour that ends in a send or a client-specific branch)** (128): `AnubisWarriorEnemy+DespawnRoutine_d__96.MoveNext`, `AquaticPopulationController+SpawningRoutine_d__8.MoveNext`, `Archer.EnterGuardSlot`, `Archer.ExitGuardSlot`, `Archer.SetGuardSlotClient`, `ArrowAttack.FireArrowInternal`, `Ballista.OnJobFinish`, `Ballista.TrackTarget`, `Banker.EndHideState`, `Banker.StartHideState`, `BataAnubisBlendActivation+_c.<InitRoutine>b__18_0`, `BataBull.HandleOnReceiveDamage`, `Boar.HandleOnDeath`, `BoarSpawnGroup.OnDestroy`, `BoatSailPosition.BoatArrived`, `Bolt.Launch`, `BombablePortal.SpitOutHermits`, `Boss.ChangeLevel`, `Boss+Bash_d__100.MoveNext`, `Boss+Puke_d__104.MoveNext`, `Boss+ThrowStealer_d__102.MoveNext`, `Boss+Throw_d__101.MoveNext`, `Cabin.Pay`, `Castle.CloseDoor`, `Castle.OpenDoor`, `Castle.SetStash`, `Catapult.CreateProjectile`, `Catapult.OnJobFinish`, `Catapult.QueueOilBarrel`, `Catapult.ReleaseProjectileFromAnimation`, `Catapult.SetState`, `Character.UpgradeTransitionFX`, `Character.set_outfitColor`, `Character.set_outfitSecondaryColor`, `Character.set_skinColor`, `Chest+SpillCurrency_d__26.MoveNext`, `CliffPortalState.ChangeState`, `CliffPortalState.OnEnterCave`, `Crown.OnDisable`, `Crown.set_heldByFoe`, `Deer+FollowPlayer_d__49.MoveNext`, `Director.AddDay`, `Droppable.Drop`, `DroppableShield.Start`, `EnemyManager.ClearDarkness`, `EnemyManager.ClearRedMoon`, `EnemyManager.SpawnWave`, `EnemyManager.StartDarkness`, `EnemyManager+StartRedMoon_d__122.MoveNext`, `Farmer+Behaviour_d__105.MoveNext`, `Farmland.SetDecayedFrame`, `Farmland.SetFrame`, `Farmland.SetRendererState`, `FireTower.CreateProjectile`, `FireTower.OnJobFinish`, `FireTower.ReleaseProjectile`, `FixedTransform.Fix`, `ForageableBush.ClearBerries`, `ForageableBush.ResetBerries`, `Forest.UpdateRegion`, `GenderSelector.SetGender`, `Grass.set_Stage`, `GreedBuybackTrader.OnPayHandler`, `HermesDock.Init`, `Hermit.HandleOnPickedUp`, `Hermit.Ride`, `Hermit+Building_d__67.MoveNext`, `Hermit+DelayedMount_d__72.MoveNext`, `Hermit+GetOnBoat_d__64.MoveNext`, `Hermit+Halt_d__66.MoveNext`, `Kingdom.CalculateBorderOnSide`, `Kingdom.set_IronBuildingUnlocked`, `Kingdom.set_StoneBuildingUnlocked`, `Lurker+DespawnRoutine_d__134.MoveNext`, `Merchant+Leave_d__59.MoveNext`, `Merchant+ReadyToDrop_d__51.MoveNext`, `Ninja.ThrowStar`, `Ninja+_doFishingAction_d__94.MoveNext`, `Ninja+_doPostFishing_d__97.MoveNext`, `Ninja+_onFishingFinished_d__99.MoveNext`, `OilFireArcherTower.OnJobCancel`, `OilFireArcherTower.OnJobStart`, `OilFireArcherTower.ShootArrow`, `OilFireArcherTower.ThrowFlask`, `OilFireArcherTower.UpdateDirection`, `Payable.ForceReselectPlayers`, `Payable.TransactionStarted`, `PayableBorder.set_payableOverride`, `PayableBush.ResetPayStatus`, `PayableGemGuard.OnGemCountChanged`, `PayableGemGuard.set_isSafe`, `PayableGemGuard+DelayLidClose_d__28.MoveNext`, `PayableShield.MakeAvailable`, `PayableShield.set_status`, `PayableShop.AddItem`, `PayableWorkshop.Pay`, `PersephoneCage+FreePersephoneVisualUpdates_d__54.MoveNext`, `Player.ApplyRemoteKnockback`, `Player.LoseCrown`, `Player.OnReceiveDamageHandler`, `Player.PickUpPassenger`, `Player.Rear`, `PlayerCargoCollector.DelayedInit`, `Player+PickupCrown_d__268.MoveNext`, `PopulationController.Update`, `QuestCompletedEnablerMP.InitialUpdateVisuals`, `QuestManager.LockQuestKeyword`, `QuestManager.SetQuestCompleted`, `QuestManager.SetQuestStep`, `QuestManager.UnlockQuestKeyword`, `QuestStepEnabler.InitialUpdateVisuals`, `SerpentLevelTrojanHorse.ReceiveCallToActionCall`, `SetDuatActivation+_c.<InitRoutine>b__21_0`, `ShopPlanner.AttemptPlaceShop`, `ShopPlanner+_c.<DespawnShop>b__57_0`, `SphinxPuzzleController.InitialRefresh`, `SpilledOilPool.Ignite`, `Steed.OnBirthFinished`, `Steed.SetMode`, `Steed.Stable`, `Steed.Start`, `TeleporterExit.DoTeleport`, `TowerKnight.OnShieldStatusChanged`, `Troll+DespawnRoutine_d__128.MoveNext`, `Wallet.SetCurrency`, `Wallet.SuckCurrency`, `WorkableTree.CollapseTree`, `World.Update`
+
+### `IsClientPresent`: 115 methods
+- **G2 capture sites** (3): `CRPCHeader.CallMethodRemotely`, `NetworkPostbox.SendPoolDespawn`, `NetworkPostbox.SendPoolSpawn`
+- **G5 join flow** (5): `Game.SetClientConnectingFinished`, `IslandSaveData_NestedType_ObjectData..ctor`, `ProgramDirector+_Run_d__30.MoveNext`, `UNetRouter.NotifyLandChanged`, `UNetRouter.SendWorldInfo`
+- **G6 client-side waits** (5): `Menu+_ShowTwoPlayersRequiredPrompt_d__330.MoveNext`, `Menu+_c.<_ShowTwoPlayersRequiredPrompt>b__330_0`, `Menu+_c.<_ShowTwoPlayersRequiredPrompt>b__330_1`, `TwoPlayersRequiredPrompt+_ShowTwoPlayersRequiredPrompt_d__12.MoveNext`, `TwoPlayersRequiredPrompt+_c.<_ShowTwoPlayersRequiredPrompt>b__12_0`
+- **G7 UI / platform / achievements** (13): `DebugTools.GetNetworkStatusText`, `Game.get_playingOrInMenuWithClient`, `LoginScreens.UpdateMenuButtonAvaliability`, `Menu.Update`, `Menu.UpdateMenuStatus`, `Menu+_ShowBlazonEditor_d__386.MoveNext`, `Menu+_ShowMainPanel_d__262.MoveNext`, `Menu+_ShowOptionsPanel_d__288.MoveNext`, `Menu+_ShowSaveFailurePrompt_d__355.MoveNext`, `PlayFabFriendsListScreen+ShowFriendsListScreen_d__32.MoveNext`, `PlayFabInvitePopup+ShowInvitePopup_d__11.MoveNext`, `RichPresence.SetRichPresence`, `SteamPlatformManager.OnGameOverlayActivated`
+- **G4 is-P2-here gameplay** (7): `CampaignSaveData.ApplyStartPosition`, `ChallengeManager.PerformRankUp`, `CurrencyBagHandler.OnP2JoinLeaveHandler`, `DogSpawn.OnTriggerEnter2D`, `Kingdom.CheckCrownsAfterCoop`, `Managers.get_IsP2Active`, `Managers.get_IsP2Playing`
+- **G1 send gating** (22): `Archer.SendOccupyGuardSlot`, `ConstructionBuildingComponent.SendIncrementBuildRPC`, `Damageable.SendHitFlash`, `Director.SendCurrentTime`, `Droppable.SendPolicyRPC`, `FishTrophies.SendActivateTrophy`, `Game.SendGreedDefeatToClient`, `Game.SendLandChangeToClient`, `Game.SendLoseToClient`, `Game.SendMapSync`, `Game.SendSailAwayToClient`, `Game.SendTimeUpToClient`, `Ghost.SendNewHint`, `Ghost.SendPlayer`, `GhostHintObjectText.SendMain`, `HermesDock.SendShadeSpawned`, `ItemBasedRulerAbility.SendSetItem`, `LokiStaff.SendTransformTarget`, `Lurker.SetSyncedBool`, `Merchant.SendCanPay`, `PositionSync.Update`, `ShopPlanner.SendPlaceShop`
+- **G3 pool / registry** (4): `Pool.Despawn`, `Pool.DoUpdate`, `Pool.FastDespawn`, `PoolManager.OnNetChange`
+- **G8 other local logic (gates behaviour that ends in a send or a client-specific branch)** (56): `AnubisWarriorEnemy.HandleOnDeath`, `AnubisWarriorEnemy+Behaviour_d__81.MoveNext`, `AquaticPopulationController+SpawningRoutine_d__8.MoveNext`, `Archer.ConvertToHunter`, `Archer.ConvertToSoldier`, `Arrow.HitObject`, `Banker.OnEnable`, `BeggarCamp.OnDestroy`, `CaveEnemySpawner.HandleOnDeath`, `CaveEnemySpawner.SpawnEnemy`, `Character.Promote`, `Character.set_outfitColor`, `Character.set_outfitSecondaryColor`, `Character.set_skinColor`, `CrownStealer.PickupLoot`, `CrownStealer.SetGoingDown`, `CrownStealer.SetPouncingAtPlayer`, `CrownStealer.SetTouchingGround`, `CrownStealer+Behaviour_d__87.MoveNext`, `Damageable.ReceiveDamage`, `FireTower.OnPayHandler`, `Forest.UpdateRegion`, `GenderSelector.SetGender`, `GreedQueen.OnAnimAttack`, `GreedQueen+AttackRoutine_d__58.MoveNext`, `HermesDock.Init`, `ItemOfPowerReward.RewardItemToPlayer`, `JavelinThrower.SetHasJavelin`, `LokiPuzzle.SetPuzzleState`, `Lurker.Jump`, `Lurker.OnPush`, `Lurker.PickupLoot`, `Lurker.Recover`, `MerchantSpawner.OnDestroy`, `Merchant+GoToCastle_d__50.MoveNext`, `Merchant+WaitForPayment_d__53.MoveNext`, `OilFlask.HitObject`, `PayableCrownStatue+DefeatGreedRoutine_d__15.MoveNext`, `Player.SetActionState`, `PlayfabManager.UpdateOnlineStatus`, `PopulationController.Update`, `ShopPlanner.AttemptPlaceShop`, `ShopPlanner+_c.<DespawnShop>b__57_0`, `StaticPostbox.CallStaticRPCRemotely`, `Troll.Jump`, `Troll.PickupLoot`, `Troll.Recover`, `Wallet.SetCurrency`, `Wallet.SuckCurrency`, `WarriorGhost.OnDisable`, `WarriorGhost.RemoveFromKnight`, `WarriorGhost.SetKnight`, `WarriorGhostLeader.Block`, `WarriorGhostLeader+SlashSingleTarget_d__83.MoveNext`, `WarriorGhostLeader+Slash_d__82.MoveNext`, `WorkableWharf.OnJobFinish`
+
