@@ -1,0 +1,4 @@
+# PC-protection: Stephen's PC restarted twice from parallel Rust builds (2026-12-10).
+[build]
+jobs = 4
+target-dir = "target"
