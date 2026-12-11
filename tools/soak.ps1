@@ -20,7 +20,8 @@ param(
   [int]$MaxPlayers = 0,        # 0 = max(4, Fakes + 1)
   [int]$Fps = 0,               # rig --fps (0 = game default, vsync)
   [string]$Dll = '',           # default: target\release\version.dll (snapshotted)
-  [string]$FakeArgs = ''       # extra kmp-fakeclient args, e.g. "--amp 8 --speed 4"
+  [string]$FakeArgs = '',      # extra kmp-fakeclient args, e.g. "--amp 8 --speed 4"
+  [int]$RigAttempts = 30       # launch attempts while another run holds the rig mutex (~70 s each)
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
@@ -109,7 +110,7 @@ try {
   if ($Fps -gt 0) { $rigArgs += @('--fps', "$Fps") }
   Say "kmp-rig $($rigArgs -join ' ')"
   # Another agent's run holds the rig mutex: the supervisor gives up after 60 s; retry.
-  for ($try = 1; $try -le 30; $try++) {
+  for ($try = 1; $try -le $RigAttempts; $try++) {
     $run = $null
     $rigProc = Start-Process -FilePath $rig -ArgumentList $rigArgs -NoNewWindow -PassThru -RedirectStandardOutput $rigOut -RedirectStandardError (Join-Path $soak 'rig-launch.err')
     $null = $rigProc.Handle  # PS 5.1: without a cached handle ExitCode reads empty

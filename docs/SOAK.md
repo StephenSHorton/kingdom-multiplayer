@@ -101,7 +101,7 @@ per-poll flush.
 ```
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\soak.ps1 -Fakes 2 -Duration 120 [-Pattern sweep]
     [-Port 47360] [-BasePort 47180] [-HostDelay 180] [-Baseline 30] [-After 15] [-SampleSec 5]
-    [-MaxPlayers 0] [-Fps 0] [-Dll path] [-FakeArgs "--amp 8"]
+    [-MaxPlayers 0] [-Fps 0] [-Dll path] [-FakeArgs "--amp 8"] [-RigAttempts 30]
 ```
 
 1. **Snapshot.** Copies `target\release\{version.dll, kmp-rig.exe, kmp-fakeclient.exe}` into
@@ -206,3 +206,17 @@ Per fake, steady:
 2. **Host CPU doubles with two clients** (35% to 72% of one core) while the frame rate stays at the
    vsync cap. In test mode part of that is the per-packet capture writes. `getter_overrides`
    reached 963k in about 2 minutes, which is the flag-getter hooks firing every frame.
+
+### soak-1796992211 (2026-12-11): 3 fakes, pace: not run
+
+- It waited 30 launch attempts (about 35 minutes) while another agent's rig run held the mutex, then
+  stopped with "kmp-rig launch never got the rig mutex".
+- It killed nothing: `rig\current` was the other run, and the script left it alone.
+- So these are still unmeasured:
+  - 3 or more fakes, which means slot 3 with ids 810+ (unprobed, STATUS M5 list);
+  - the `pace` pattern live;
+  - any player cap figure.
+- Next, once the rig is free:
+  - `tools\soak.ps1 -Fakes 3 -Pattern pace -Duration 120`;
+  - then step `-Fakes` up with `-MaxPlayers` until fps drops or the counters go nonzero. The rig
+    flag is ready for that; slots past 3 need the loader's id-block probe first.
