@@ -140,3 +140,71 @@ Several instances start without any workaround:
 - Each instance logs in to the same Steam account through the local Steam client.
 
 See STATUS.md, M2 notes, for the measured figures.
+
+## Steam lobby flow on the rig (M7)
+
+The design is in docs/design/STEAM-SESSION.md. With a test profile, the rig hosts a **real**
+friends-only Steam lobby, but the kmp session runs over 127.0.0.1 UDP: the port is written into the
+lobby tag `kmp_udp`. A second instance joins that lobby through the same gates a real player passes.
+
+1. `launch --count 2`, then `newgame` on both.
+2. `cmd 0 {"cmd":"steamcheck"}`. It loads the ISteamNetworkingMessages API and reports:
+   - the session-request callback;
+   - the raised send buffer;
+   - `layout_self_check (true, true, true)`.
+3. `cmd 0 {"cmd":"steamhost","transport":"udp","port":47310}`. This calls the game's own
+   `SteamPlatformManager.CreateLobby()`. kmp.log shows `steam: HOST lobby <id> (friends-only,
+   cap N, tags ...)`.
+4. `cmd 0 {"cmd":"lobby"}` reads the lobby back from Steam:
+   - `steam.member_limit` == cap;
+   - `steam.tags` holds every key;
+   - `steam.owner` == `steam.me`;
+   - `platform.activeLobbyID` is the synthetic lobby (`18400007e000001`);
+   - `counters.lobbies_created` 1.
+5. `cmd 1 {"cmd":"steamjoin","lobby":"<id>","simulate":true}`. This delivers `OnLobbyEntered`
+   for the real lobby, as Steam does after a join. The enter gate reads the tags and connects over
+   UDP, then the game's vanilla join runs. Wait for "Successfully caught up to host!" in instance
+   1's Player.log, then `cmd 1 newgame` (skin select). Without `simulate`, `steamjoin` calls
+   `JoinLobbyFromBoot`. One account in its own lobby may or may not get a `LobbyEnter_t` from
+   Steam; `lobby` on instance 1 shows which happened.
+6. Check that the game's own handshake uses the modded protocol version: the host Player.log line
+   "Client joined with correct game protocol version: 1263337737". Isolation test:
+   `cmd 1 {"cmd":"protover","v":9}` before the join. The host then logs "Denied incoming join due
+   to invalid client protocol version".
+7. `cmd 0 {"cmd":"invitetest"}` gives `translated: 18400007e000001 -> <real lobby>`. Invitee 0
+   is nobody, and no overlay opens.
+8. Refusal: `cmd 1 {"cmd":"steamjoin","lobby":"<id>","simulate":true,"response":4}`. The game
+   shows "Can't join: game is full (N/N)" (`last_msg`, counters `enter_refused`).
+9. `cmd 0 {"cmd":"steamleave"}` runs the game's `LeaveActiveLobby`. Steam's lobby is left and the
+   kmp session is cleared, so a second `steamhost` works in the same process.
+
+## Real Steam test (two accounts, two PCs) - UNVERIFIED
+
+This is the only test of the real Steam transport and join. Stephen runs it with a friend; no agent
+can. Both PCs: install the same release (same `version.dll`), `coop_hooks = true` in kmp.toml, same
+`max_players` (for example 4). Logs are `%APPDATA%\..\LocalLow\noio\KingdomTwoCrowns\Player.log`
+and the mod's `kmp.log`.
+
+1. Host: start a campaign, then use the game's online co-op menu to host. kmp.log shows
+   `steam: HOST lobby <id> (friends-only, cap 4, ...)` and
+   `kmp session ... over steam`.
+2. Host: invite the friend through the game's invite button (or Shift+Tab, then invite). The
+   Steam overlay invite must name this game.
+3. Friend: accept the invite. Their kmp.log shows `JoinLobby(<id>): lobby data is ours, joining`,
+   then `entered lobby ... kmp handshake to owner`. The game joins and catches up ("Successfully
+   caught up to host!"). Both pause menus show "Name  2/4".
+4. Walk, pay, drop coins: both see each other move.
+5. A third account (if there is one) joins the same way: "Name +1  3/4".
+6. Friend leaves through the menu. The host's slot frees (`peer ... left`), and the friend can
+   join again.
+7. Vanilla isolation: the friend sets `coop_hooks = false` (game vanilla) and joins through the
+   invite. Their game sits in the lobby until it shows its own connection-failed message. Host
+   kmp.log: `old-API P2P session request ... refused` and, after 20 s, `never completed the kmp
+   handshake: refused`. The host's game keeps running.
+8. The other way round: the host goes vanilla and the friend is modded. The friend's join is
+   refused before entering: "Can't join: that game is not running kingdom-multiplayer".
+9. Full: set `max_players = 2` on the host, with two players already in. A third join gets
+   "Can't join: game is full (2/2)".
+
+Send both kmp.logs and Player.logs back. The `lobby` command is not available outside test
+profiles, so the logs are the evidence.

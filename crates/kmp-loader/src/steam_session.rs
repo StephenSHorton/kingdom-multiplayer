@@ -88,6 +88,11 @@ struct State {
     /// Client: kmp session close scheduled after the game left the synthetic lobby.
     close_at: u64,
     last_invite: Option<(u64, u64)>,
+    /// Host: CreateLobby asked, OnLobbyCreated not seen yet (Steam may deliver the creator's
+    /// LobbyEnter_t first: pass it through, never refuse our own new lobby).
+    creating: bool,
+    /// Client: lobby data said ours; the main thread re-runs the game's join for it.
+    join_ready: Option<u64>,
     c: Counters,
 }
 
@@ -171,10 +176,14 @@ fn hit(i: usize) {
 unsafe extern "C-unwind" fn h_create(ty: i32, max: i32, mi: *const c_void) -> u64 {
     let (t2, m2) = catch_unwind(|| {
         hit(0);
+        if !enabled() {
+            return (ty, max);
+        }
         let cap = crate::config_max_players() as i32;
         info!("steam: CreateLobby(type {ty}, max {max}) -> (friends-only, max {cap})");
         with(|s| {
             s.c.create_cap_raised += 1;
+            s.creating = true;
         });
         (LOBBY_FRIENDS_ONLY, cap)
     })
@@ -186,6 +195,9 @@ unsafe extern "C-unwind" fn h_create(ty: i32, max: i32, mi: *const c_void) -> u6
 unsafe extern "C-unwind" fn h_join(lobby: u64, mi: *const c_void) -> u64 {
     let go = catch_unwind(|| {
         hit(1);
+        if !enabled() {
+            return true;
+        }
         prejoin_gate(lobby, mi as usize)
     })
     .unwrap_or(true);
@@ -230,6 +242,16 @@ fn prejoin_gate(lobby: u64, mi: usize) -> bool {
             }
         }
     })
+}
+
+/// A joiner leaves the real lobby, except one it owns: on the rig every instance is the same
+/// Steam account, and leaving would take the host instance out of its own lobby.
+fn leave_as_client(a: &mut SteamLobbyApi, lobby: u64) {
+    if a.owner(lobby) == a.local_user() {
+        info!("steam: not leaving lobby {lobby:x}: this account owns it (same-account test run)");
+        return;
+    }
+    a.leave(lobby);
 }
 
 /// Translates the synthetic lobby back to the real one; None = drop the call.
@@ -287,12 +309,13 @@ unsafe extern "C-unwind" fn h_created(this: Ptr, cb: *const u8, mi: *const c_voi
     tramp!(T_CREATED, CbPtrFn)(this, cb, mi);
     let _ = catch_unwind(AssertUnwindSafe(|| {
         hit(4);
-        if cb.is_null() {
+        if cb.is_null() || !enabled() {
             return;
         }
         let result = std::ptr::read_unaligned(cb as *const i32);
         let lobby = std::ptr::read_unaligned(cb.add(8) as *const u64);
         if result != 1 {
+            with(|s| s.creating = false);
             info!("steam: OnLobbyCreated failed (EResult {result}); nothing to do");
             return;
         }
@@ -306,7 +329,7 @@ unsafe extern "C-unwind" fn h_created(this: Ptr, cb: *const u8, mi: *const c_voi
 unsafe extern "C-unwind" fn h_entered(this: Ptr, cb: *const u8, mi: *const c_void) {
     let skip = catch_unwind(AssertUnwindSafe(|| {
         hit(5);
-        if cb.is_null() {
+        if cb.is_null() || !enabled() {
             return false;
         }
         let lobby = std::ptr::read_unaligned(cb as *const u64);
@@ -326,7 +349,7 @@ unsafe extern "C-unwind" fn h_entered(this: Ptr, cb: *const u8, mi: *const c_voi
 unsafe extern "C-unwind" fn h_data(this: Ptr, cb: *const u8, mi: *const c_void) {
     let skip = catch_unwind(AssertUnwindSafe(|| {
         hit(6);
-        if cb.is_null() {
+        if cb.is_null() || !enabled() {
             return false;
         }
         let lobby = std::ptr::read_unaligned(cb as *const u64);
@@ -346,7 +369,7 @@ unsafe extern "C-unwind" fn h_data(this: Ptr, cb: *const u8, mi: *const c_void) 
 unsafe extern "C-unwind" fn h_p2preq(this: Ptr, id: u64, mi: *const c_void) {
     let refuse = catch_unwind(|| {
         hit(7);
-        if coop::peer_of(id).is_some() {
+        if !enabled() || coop::peer_of(id).is_some() {
             return false;
         }
         with(|s| {
@@ -373,7 +396,7 @@ unsafe extern "C-unwind" fn h_p2preq(this: Ptr, id: u64, mi: *const c_void) {
 unsafe extern "C-unwind" fn h_panel(this: Ptr, local: Ptr, remote: Ptr, mi: *const c_void) {
     let r = catch_unwind(AssertUnwindSafe(|| {
         hit(8);
-        let (line, _) = status_text()?;
+        let (line, _) = status_text(true)?;
         let sh = crate::shared()?;
         with(|s| s.c.panel_rewrites += 1);
         Some(sh.rt.new_string(&line))
@@ -408,6 +431,7 @@ fn host_cfg(rt_name: Option<String>) -> Option<SessionConfig> {
 
 /// Host: the game created a Steam lobby and ran its own host start. Tag it, start our session.
 unsafe fn on_lobby_created(rt: &Runtime, pm: Ptr, lobby: u64) {
+    with(|s| s.creating = false);
     if lock(&coop::NET).is_some() {
         error!("steam: lobby {lobby:x} created while a kmp session exists; not taking it over");
         return;
@@ -481,6 +505,10 @@ unsafe fn on_lobby_entered(rt: &Runtime, pm: Ptr, lobby: u64, response: u32) -> 
     if lobby == coop::FAKE_LOBBY {
         return false; // coop.rs entering the synthetic lobby: the vanilla join path
     }
+    if with(|s| s.creating) {
+        info!("steam: OnLobbyEntered({lobby:x}) before OnLobbyCreated: our own new lobby, passed through");
+        return false;
+    }
     if with(|s| s.hosting.as_ref().map(|h| h.lobby) == Some(lobby)) {
         // Steam tells the creator it entered its own lobby. The game would skip it while
         // activeLobbyID was the real lobby; we moved that to the synthetic one, so skip here.
@@ -507,7 +535,7 @@ unsafe fn on_lobby_entered(rt: &Runtime, pm: Ptr, lobby: u64, response: u32) -> 
             s.c.enter_refused += 1;
             if response == steam_lobby::enter::SUCCESS {
                 if let Some(a) = s.api.as_mut() {
-                    a.leave(lobby);
+                    leave_as_client(a, lobby);
                 }
             }
         });
@@ -567,7 +595,10 @@ fn on_lobby_data(lobby: u64, member: u64, ok: bool) -> bool {
     match verdict {
         Some(PreJoin::Join) => {
             info!("steam: lobby {lobby:x} data arrived: ours, joining");
-            join_now(lobby);
+            with(|s| {
+                s.prejoin = None;
+                s.join_ready = Some(lobby);
+            });
         }
         Some(PreJoin::Refuse(m)) => {
             info!("steam: lobby {lobby:x} data arrived: refused before joining: {m}");
@@ -585,17 +616,24 @@ fn on_lobby_data(lobby: u64, member: u64, ok: bool) -> bool {
     true
 }
 
-/// Runs the real JoinLobby for a lobby the pre-join check let through.
-fn join_now(lobby: u64) {
-    let mi = with(|s| {
-        let mi = s.prejoin.take().map(|p| p.2).unwrap_or(0);
+/// Runs the join for a lobby the pre-join check let through: the game's own
+/// `JoinLobbyFromBoot` (managed invoke, main thread), which reaches our JoinLobby hook again
+/// with `allow_join` set. The game listens for `LobbyEnter_t` as a Callback (not a CallResult on
+/// the handle), so a deferred join is delivered like any other.
+unsafe fn join_now(rt: &Runtime, lobby: u64) {
+    with(|s| {
+        s.prejoin = None;
         s.allow_join = lobby;
-        mi
     });
-    // SAFETY: the trampoline of the hooked wrapper; called on the main thread like the game does.
-    let r = unsafe { tramp!(T_JOIN, JoinFn)(lobby, mi as *const c_void) };
+    let r = match platform(rt) {
+        Some(pm) => {
+            let mut id = lobby;
+            invoke_inst(rt, pm, "JoinLobbyFromBoot", &mut [&mut id as *mut u64 as *mut c_void]).map(|_| ())
+        }
+        None => Err("SteamPlatformManager.Inst null".into()),
+    };
     with(|s| s.allow_join = 0);
-    info!("steam: JoinLobby({lobby:x}) -> call {r:x}");
+    info!("steam: JoinLobby({lobby:x}) after the lobby-data check -> {r:?}");
 }
 
 /// coop.rs: the game left the synthetic lobby (LeaveActiveLobby). Leave the real one too and
@@ -619,7 +657,7 @@ pub fn on_fake_lobby_left() {
     } else if joined != 0 {
         with(|s| {
             if let Some(a) = s.api.as_mut() {
-                a.leave(joined);
+                leave_as_client(a, joined);
             }
             s.joined = 0;
             s.close_at = tick_ms() + 3000;
@@ -629,8 +667,17 @@ pub fn on_fake_lobby_left() {
 }
 
 /// Status line for the panel: (text, players).
-fn status_text() -> Option<(String, usize)> {
-    let g = lock(&coop::NET);
+/// `try_only`: from inside a game call (h_panel): never wait on NET there.
+fn status_text(try_only: bool) -> Option<(String, usize)> {
+    let g = if try_only {
+        match coop::NET.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        }
+    } else {
+        lock(&coop::NET)
+    };
     let n: &Net = g.as_ref()?;
     match &n.sess {
         Sess::Host(h) => {
@@ -722,17 +769,25 @@ pub unsafe fn tick(rt: &Runtime) {
     });
     if let Some(l) = timed_out {
         info!("steam: no lobby data for {l:x} after {PREJOIN_TIMEOUT_MS} ms; joining, the enter check decides");
-        join_now(l);
+        join_now(rt, l);
     }
-    // Message for the player.
+    if let Some(l) = with(|s| s.join_ready.take()) {
+        join_now(rt, l);
+    }
+    // Message for the player (only refusals reach here: no kmp session). The refused join
+    // also ends the game's "joining" state.
     if let Some(m) = with(|s| s.pending_msg.take()) {
-        let how = show_message(rt, &m);
+        let idle = lock(&coop::NET).is_none();
+        if idle {
+            set_lobby_processing(rt, false);
+        }
+        let how = if idle { show_message(rt, &m) } else { "log only (in a session)" };
         with(|s| s.last_msg = format!("{m} [{how}]"));
     }
     tick_host_members(now);
     tick_client(rt, now);
     // Panel refresh when the head count changes.
-    if let Some((_, players)) = status_text() {
+    if let Some((_, players)) = status_text(false) {
         let cap = crate::config_max_players();
         let changed = with(|s| {
             let c = s.last_panel != (players, cap);
@@ -836,7 +891,7 @@ unsafe fn tick_client(rt: &Runtime, now: u64) {
         };
         with(|s| {
             if let Some(a) = s.api.as_mut() {
-                a.leave(joined);
+                leave_as_client(a, joined);
             }
             s.joined = 0;
         });
@@ -943,7 +998,11 @@ pub unsafe fn install(rt: &Runtime) -> Vec<String> {
                 info!("steam: hooked {line}");
                 report.push(line);
             }
-            Err(e) => error!("steam: cannot hook {}.{}: {e}", s.class, s.method),
+            Err(e) => {
+                // Hooks already in place pass through (their state never leaves "not hosting").
+                error!("steam: cannot hook {}.{}: {e}; Steam lobby flow OFF, protocol version left vanilla", s.class, s.method);
+                return report;
+            }
         }
     }
     match set_game_protocol(rt, None) {
@@ -1107,7 +1166,7 @@ fn cmd_lobby(req: &Json) -> Json {
             j.set("platform", p);
         }
     }
-    j.set("status_line", status_text().map(|s| s.0));
+    j.set("status_line", status_text(false).map(|s| s.0));
     {
         let g = lock(&coop::NET);
         if let Some(n) = g.as_ref() {
