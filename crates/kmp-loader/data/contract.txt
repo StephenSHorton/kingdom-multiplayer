@@ -163,3 +163,31 @@ method opt UnityEngine.CoreModule.dll UnityEngine GameObject GetComponentsInChil
 class  opt Assembly-CSharp.dll - Persistent
 method opt UnityEngine.CoreModule.dll UnityEngine Object DestroyImmediate 1
 field  opt Assembly-CSharp.dll - Player _steed
+# --- M5 (nplayer.rs): skins, client id windows, per-peer leave, test drivers
+method opt Assembly-CSharp.dll - UNetRouter RecvP2SelectSkin 1
+method opt Assembly-CSharp.dll - UNetRouter RecvLeaveNow 1
+method opt Assembly-CSharp.dll - UNetRouter Disconnect 2
+method opt Assembly-CSharp.dll - UNetRouter Server_HandleOnDisconnect 0
+method opt Assembly-CSharp.dll - NetworkBigBoss Server_OnClientDisconnected 0
+method opt Assembly-CSharp.dll - NetworkBigBoss Disconnect 1
+method opt Assembly-CSharp.dll - NetworkBigBoss get_joinAvailable 0
+method opt Assembly-CSharp.dll - NetworkPostbox RefreshStorage 0
+method opt Assembly-CSharp.dll - NetworkPostbox DeregisterObject 3
+field  opt Assembly-CSharp.dll - NetworkPostbox NextDynamicID
+field  opt Assembly-CSharp.dll - NetworkPostbox NextSemiStaticID
+field  opt Assembly-CSharp.dll - NetworkPostbox DynamicObjects
+field  opt Assembly-CSharp.dll - NetworkPostbox SemiStaticObjects
+method opt Assembly-CSharp.dll - CampaignSaveData get_current 0
+field  opt Assembly-CSharp.dll - CampaignSaveData player2Appearance
+field  opt Assembly-CSharp.dll - Player _model
+method opt Assembly-CSharp.dll - Player SetupPlayerModel 0
+method opt Assembly-CSharp.dll - Player UpdatePayState 3
+method opt Assembly-CSharp.dll - Player get_selectedPayable 0
+method opt Assembly-CSharp.dll - Player CancelTransaction 0
+method opt Assembly-CSharp.dll - Player DropFloatingCurrency 0
+method opt Assembly-CSharp.dll - Player DumpPassenger 1
+class  opt Assembly-CSharp.dll - Payable
+method opt Assembly-CSharp.dll - BiomeSelect ChangeSelectedSkin 2
+method opt UnityEngine.CoreModule.dll UnityEngine Debug LogException 1
+method opt UnityEngine.CoreModule.dll UnityEngine Object Destroy 1
+method opt UnityEngine.CoreModule.dll UnityEngine GameObject SetActive 1

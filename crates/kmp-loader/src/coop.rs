@@ -163,8 +163,14 @@ fn pump(n: &mut Net) {
                         push_event(n, format!("peer {peer} joined ({name}, mod {mod_version})"));
                     }
                     HostEvent::PeerLeft { peer, reason } => {
-                        n.accepted.remove(&peer);
-                        push_event(n, format!("peer {peer} left: {reason:?}"));
+                        // The game-side teardown runs on the main thread (nplayer process_leaves);
+                        // `accepted` is cleared there too, after the peer's last packets.
+                        let slot = n.np.on_left(peer);
+                        if slot.is_none() {
+                            n.accepted.remove(&peer);
+                        }
+                        n.inbox.retain(|(from, _, _)| peer_of(*from) != Some(peer));
+                        push_event(n, format!("peer {peer} left (slot {slot:?}): {reason:?}"));
                     }
                     HostEvent::Message { from, kind, payload } if kind == kmp_net::kind::GAME && !payload.is_empty() => {
                         if payload[0] == crate::nplayer::CTRL_CH {
@@ -630,6 +636,17 @@ unsafe extern "C-unwind" fn h_conn_send(this: Ptr, code: u8, msg: Ptr, check: bo
     if route {
         let _ = catch_unwind(|| crate::nplayer::conn_send_begin(code));
     }
+    // If the real Send throws, the end below never runs: the guard drops the half record so a
+    // later flush does not take this message for its tail.
+    struct SendGuard(bool);
+    impl Drop for SendGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                let _ = catch_unwind(crate::nplayer::conn_send_abort);
+            }
+        }
+    }
+    let guard = SendGuard(route);
     tramp!(T_CSEND, ConnSendFn)(this, code, msg, check, mi);
     if ok {
         let _ = catch_unwind(|| {
@@ -646,6 +663,8 @@ unsafe extern "C-unwind" fn h_conn_send(this: Ptr, code: u8, msg: Ptr, check: bo
             }
         });
     }
+    // conn_send_end took the record; the guard finds nothing left.
+    drop(guard);
 }
 
 struct HookSpec {
@@ -704,6 +723,7 @@ pub unsafe fn install(rt: &Runtime) -> Result<usize, String> {
     let _ = INSTALL_REPORT.set(report);
     INSTALLED.store(true, Ordering::Release);
     register_commands();
+    crate::nplayer::register_commands();
     Ok(n)
 }
 
@@ -834,6 +854,9 @@ struct NewGame {
     biome_steps: i32,
     presses: u32,
     change: i32,
+    /// Right-steps on the skin screen before the select (a joiner picking its own skin).
+    skin_steps: i32,
+    seen_shown: bool,
 }
 static NEWGAME: Mutex<Option<NewGame>> = Mutex::new(None);
 
@@ -845,7 +868,15 @@ fn cmd_newgame(req: &Json) -> Json {
         let Some(bs) = rt.get_field::<Ptr>(loader, "_biomeSelect").filter(|p| !p.is_null()) else { return err("Loader._biomeSelect is null") };
         let shown = invoke_inst(rt, bs, "get_IsShown", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)).map(|v| v != 0);
         let steps = req.num("biome").unwrap_or(0.0) as i32;
-        *lock(&NEWGAME) = Some(NewGame { deadline: tick_ms() + 120_000, next: tick_ms() + 300, biome_steps: steps, presses: 0, change: req.num("change").unwrap_or(-1.0) as i32 });
+        *lock(&NEWGAME) = Some(NewGame {
+            deadline: tick_ms() + 120_000,
+            next: tick_ms() + 300,
+            biome_steps: steps,
+            presses: 0,
+            change: req.num("change").unwrap_or(-1.0) as i32,
+            skin_steps: req.num("skin").unwrap_or(0.0) as i32,
+            seen_shown: false,
+        });
         info!("coop: newgame armed (biome steps {steps}, biome select shown={shown:?})");
         Json::obj().with("armed", true).with("biome_select_shown", shown)
     }
@@ -873,8 +904,29 @@ unsafe fn tick_newgame(rt: &Runtime) {
     let Some(loader) = singleton(rt, "Loader") else { return };
     let Some(bs) = rt.get_field::<Ptr>(loader, "_biomeSelect").filter(|p| !p.is_null()) else { return };
     let shown = invoke_inst(rt, bs, "get_IsShown", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)).map(|v| v != 0).unwrap_or(false);
+    // A joining client plays inside ProgramDirector JoiningGame for the whole session (its
+    // _Run block hides the loader and runs Game.Run there; vanilla, not a stuck state). Its skin
+    // select is done once the selector closed after we pressed it.
+    if state == 0x200 && !shown && (ng.seen_shown || ng.presses > 0) {
+        info!("coop: newgame done: joiner skin select closed after {} presses (ProgramDirector JoiningGame is the client's in-game state)", ng.presses);
+        *g = None;
+        return;
+    }
     if !shown {
         return;
+    }
+    ng.seen_shown = true;
+    if ng.skin_steps > 0 && get_bool(rt, bs, "<SkinSelected>k__BackingField") != Some(true) {
+        while ng.skin_steps > 0 {
+            // Side.Right = 1; animate = false
+            let mut side: i32 = 1;
+            let mut anim: u8 = 0;
+            match invoke_inst(rt, bs, "ChangeSelectedSkin", &mut [&mut side as *mut i32 as *mut c_void, &mut anim as *mut u8 as *mut c_void]) {
+                Ok(_) => info!("coop: newgame: ChangeSelectedSkin(Right)"),
+                Err(e) => warn!("coop: ChangeSelectedSkin failed: {e}"),
+            }
+            ng.skin_steps -= 1;
+        }
     }
     while ng.biome_steps > 0 {
         // Side.Right = 1
@@ -954,6 +1006,12 @@ fn cmd_invoke(req: &Json) -> Json {
 }
 
 // --- host
+
+/// The kmp session was closed (client `leave`): the wrapper hooks go back to pass-through.
+pub(crate) fn session_closed() {
+    ACTIVE.store(false, Ordering::Release);
+    LOBBY_ENTERED.store(false, Ordering::Release);
+}
 
 fn start_session(sess: Sess, port: u16) {
     let mut g = lock(&NET);
@@ -1074,14 +1132,31 @@ unsafe fn tick_client(rt: &Runtime) {
     info!("coop: SteamPlatformManager.OnLobbyEntered(synthetic lobby) -> {r:?}");
 }
 
+static HOLD_LOGGED: AtomicU64 = AtomicU64::new(0);
+
 /// Host: hand new peers to the game's own session-request handler; mirror the game's
 /// "client caught up" flag into the kmp session (peers() / status).
 unsafe fn tick_host(rt: &Runtime) {
     // Per-peer caught-up is now an edge inside the joiner's catch-up (nplayer.rs), not a mirror
     // of the one router flag; admissions of later peers and the swap invariant run here too.
     crate::nplayer::tick_host(rt);
-    let next = lock(&NET).as_mut().and_then(|n| n.pending_accept.pop_front());
+    let next = lock(&NET).as_ref().and_then(|n| n.pending_accept.front().copied());
     let Some(peer) = next else { return };
+    // The game denies a join while the host is in an unjoinable segment (NetworkBigBoss
+    // joinAvailable false: cave, sail away, campaign exit) and the client then gives up. Hold the
+    // peer on our side until the host is joinable instead.
+    if crate::nplayer::join_available(rt) != Some(true) {
+        let now = tick_ms();
+        if now.saturating_sub(HOLD_LOGGED.load(Ordering::Relaxed)) > 5000 {
+            HOLD_LOGGED.store(now, Ordering::Relaxed);
+            info!("coop: peer {peer} held: host not joinable (NetworkBigBoss.joinAvailable false)");
+        }
+        return;
+    }
+    if let Some(n) = lock(&NET).as_mut() {
+        n.pending_accept.pop_front();
+    }
+    crate::nplayer::send_hello(peer, 1);
     let Some(pm) = platform(rt) else {
         error!("coop: SteamPlatformManager.Inst is null; cannot accept peer {peer}");
         return;

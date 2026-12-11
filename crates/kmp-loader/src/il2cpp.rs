@@ -68,6 +68,10 @@ api! {
     il2cpp_class_get_type: fn(Ptr) -> Ptr;
     il2cpp_type_get_object: fn(Ptr) -> Ptr;
     il2cpp_method_is_generic: fn(Ptr) -> bool;
+    // M5: re-log managed exceptions our scoped dispatch catches (il2cpp_runtime_invoke swallows them).
+    il2cpp_format_exception: fn(Ptr, *mut c_char, i32) -> ();
+    il2cpp_method_get_param: fn(Ptr, u32) -> Ptr;
+    il2cpp_type_get_name: fn(Ptr) -> *const c_char;
 }
 
 pub const FIELD_ATTRIBUTE_STATIC: i32 = 0x10;
@@ -190,6 +194,59 @@ impl Runtime {
             return Err(format!("managed exception {name} in {}", self.method_name(m)));
         }
         Ok(r)
+    }
+
+    /// Type name of parameter `i` of method `m` (e.g. "System.String").
+    pub unsafe fn param_type_name(&self, m: Ptr, i: u32) -> String {
+        let t = (self.api.il2cpp_method_get_param)(m, i);
+        if t.is_null() {
+            return String::new();
+        }
+        // The returned buffer is malloc'ed by il2cpp; a few bytes per call, test drivers only.
+        to_string((self.api.il2cpp_type_get_name)(t))
+    }
+
+    /// Like `invoke`, but hands back the managed exception object (for re-logging) with its text.
+    pub unsafe fn invoke_ex(&self, m: Ptr, obj: Ptr, args: &mut [*mut c_void]) -> Result<Ptr, (String, Ptr)> {
+        let mut exc: Ptr = std::ptr::null_mut();
+        let argp = if args.is_empty() { std::ptr::null_mut() } else { args.as_mut_ptr() };
+        let r = (self.api.il2cpp_runtime_invoke)(m, obj, argp, &mut exc);
+        if !exc.is_null() {
+            return Err((format!("{} in {}", self.format_exception(exc), self.method_name(m)), exc));
+        }
+        Ok(r)
+    }
+
+    /// `il2cpp_format_exception`: "Type: message" (no stack trace).
+    pub unsafe fn format_exception(&self, exc: Ptr) -> String {
+        if exc.is_null() {
+            return String::new();
+        }
+        let mut buf = [0 as c_char; 1024];
+        (self.api.il2cpp_format_exception)(exc, buf.as_mut_ptr(), buf.len() as i32 - 1);
+        buf[buf.len() - 1] = 0;
+        let s = to_string(buf.as_ptr());
+        if s.is_empty() {
+            let k = (self.api.il2cpp_object_get_class)(exc);
+            if k.is_null() {
+                "managed exception".into()
+            } else {
+                to_string((self.api.il2cpp_class_get_name)(k))
+            }
+        } else {
+            s
+        }
+    }
+
+    /// Hands a managed exception to `UnityEngine.Debug.LogException(Exception)`, so it lands in
+    /// Player.log with its stack trace as it would have without our scoped dispatch.
+    pub unsafe fn log_exception(&self, exc: Ptr) -> bool {
+        if exc.is_null() {
+            return false;
+        }
+        let Some(k) = self.class("UnityEngine.CoreModule.dll", "UnityEngine", "Debug") else { return false };
+        let Some(m) = self.methods_named(k, "LogException", 1).into_iter().next() else { return false };
+        self.invoke(m, std::ptr::null_mut(), &mut [exc]).is_ok()
     }
 
     /// Finds `image/ns.class::method(argc)` and invokes it statically.

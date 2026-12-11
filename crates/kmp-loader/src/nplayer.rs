@@ -41,6 +41,10 @@ pub const OP_HELLO: u8 = 1;
 pub const OP_PUPPET: u8 = 2;
 /// client -> host: `[op][i16 wire id]` (puppet registered; relays for it may start)
 pub const OP_READY: u8 = 3;
+/// host -> client: `[op][u8 global slot][i32 MonarchType]` (that player's chosen skin)
+pub const OP_SKIN: u8 = 4;
+/// host -> client: `[op][u8 global slot][i16 wire id]` (that player left; remove its puppet)
+pub const OP_GONE: u8 = 5;
 
 /// P2's fixed CRPC ids (monarch, default horse, ruler abilities, items); NetworkPostbox constants.
 pub const P2_BLOCK: [i16; 9] = [901, 924, 955, 956, 957, 958, 967, 977, 979];
@@ -109,7 +113,14 @@ pub fn msg_len(m: &[u8]) -> Option<usize> {
     let var = |o: usize| rd_i16(m, o).filter(|v| *v >= 0).map(|v| v as usize);
     let n = match code {
         30 | 31 => 5,
-        42 | 46 | 84 => 1,
+        // 41 handshake ack, 42 catch-up request, 45 catch-up complete, 46 client ready, 84 world
+        // sync request: code only. Sizes below are the ones seen in our captures
+        // (kmp-fakeclient proto.rs walks every recorded capture.bin with the same table).
+        41 | 42 | 45 | 46 | 84 => 1,
+        // 40 client handshake: i32 protocol version, i32 platform.
+        40 => 9,
+        60 => 5,
+        43 => 67,
         62 => 6,
         70 => 5 + var(3)?,
         90 | 100 => 6 + var(4)?,
@@ -212,6 +223,13 @@ pub struct NpStats {
     pub partial_walks: u64,
     pub ready_msgs: u64,
     pub dropped_before_admit: u64,
+    /// World traffic (dynamic CRPCs, pool messages) held back from a joiner before its world sync.
+    pub held_prewsync: u64,
+    /// Broadcast PLAYER_MODEL (43) messages not sent to clients in slot >= 2 (they are about P2).
+    pub p2model_filtered: u64,
+    /// Inbound client-range ids (>= 15000) outside the sender's id window.
+    pub id_window_violations: u64,
+    pub leaves: u64,
 }
 
 #[derive(Default)]
@@ -226,10 +244,20 @@ pub struct NpNet {
     pub admit_queue: VecDeque<u16>,
     /// Puppet wire ids each peer has registered.
     pub ready: HashMap<u16, HashSet<i16>>,
+    /// Peers that have been sent their world sync (code 85); world traffic waits for it.
+    pub wsync_sent: HashSet<u16>,
+    /// Peers that left (kmp), for the main thread's per-peer teardown.
+    pub left_queue: VecDeque<u16>,
     pub st: NpStats,
     // client
     pub my_slot: Option<u8>,
+    /// Client: the host's player cap (sizes the client id windows).
+    pub cap: u16,
     pub puppet_queue: VecDeque<(u8, i16, f32)>,
+    /// Client: (slot, MonarchType) skins to apply to puppets.
+    pub skin_queue: VecDeque<(u8, i32)>,
+    /// Client: slots whose puppet must go.
+    pub gone_queue: VecDeque<u8>,
 }
 
 impl NpNet {
@@ -244,9 +272,43 @@ impl NpNet {
         v
     }
 
+    /// Lowest free client slot. Slot 1 (the real P2) is offered again once its peer left.
     fn free_slot(&self, cap: u16) -> Option<u8> {
         let top = (cap.saturating_sub(1)).min(MAX_SLOT as u16) as u8;
-        (2..=top).find(|s| !self.slots.values().any(|x| x == s))
+        (1..=top).find(|s| !self.slots.values().any(|x| x == s))
+    }
+
+    /// Network thread: forget a peer (kmp leave or timeout). Returns its slot if it had one.
+    /// The main thread does the game-side teardown from `left_queue`.
+    pub fn on_left(&mut self, peer: u16) -> Option<u8> {
+        let slot = self.slots.get(&peer).copied();
+        self.admit_queue.retain(|p| *p != peer);
+        if slot.is_some() && self.admitted.contains(&peer) {
+            self.left_queue.push_back(peer);
+        } else {
+            // Never admitted: nothing exists in the game for it yet.
+            self.slots.remove(&peer);
+        }
+        self.st.leaves += 1;
+        slot
+    }
+
+    /// Recipient filter for one message: world traffic waits for the joiner's world sync, and
+    /// broadcast PLAYER_MODEL messages (about the real P2) reach only slot-1 clients.
+    fn keep_for(&mut self, p: u16, code: u8, scope: Scope) -> bool {
+        if code == 85 {
+            self.wsync_sent.insert(p);
+            return true;
+        }
+        if self.joining == Some(p) && !self.wsync_sent.contains(&p) && matches!(code, 90 | 100 | 110 | 111 | 112) {
+            self.st.held_prewsync += 1;
+            return false;
+        }
+        if code == 43 && scope == Scope::Bcast && self.slots.get(&p).copied().unwrap_or(1) >= 2 {
+            self.st.p2model_filtered += 1;
+            return false;
+        }
+        true
     }
 
     /// Network thread: a kmp peer's bare STEAM_CONNECT. Returns true if it is the first peer
@@ -254,6 +316,7 @@ impl NpNet {
     pub fn on_connect(&mut self, peer: u16, cap: u16) -> Option<bool> {
         if self.first.is_none() {
             self.first = Some(peer);
+            self.wsync_sent.remove(&peer);
             self.slots.insert(peer, 1);
             self.admitted.insert(peer);
             self.joining = Some(peer);
@@ -326,6 +389,8 @@ pub struct Ctx {
     pub peer: u16,
     pub slot: u8,
     pub join: bool,
+    /// Every send made inside goes to `peer` only (replies such as its own PLAYER_MODEL).
+    pub reply: bool,
 }
 
 thread_local! {
@@ -347,7 +412,7 @@ fn in_join_scope() -> bool {
 
 pub fn scope_for(code: u8) -> Scope {
     match ctx_top() {
-        Some(c) if c.join => Scope::Only(c.peer),
+        Some(c) if c.join || c.reply => Scope::Only(c.peer),
         Some(c) if code == 31 => Scope::Only(c.peer),
         _ if code == 30 => Scope::All,
         _ => Scope::Bcast,
@@ -620,6 +685,8 @@ pub static C_P2STATE_SKIP: AtomicU64 = AtomicU64::new(0);
 pub static C_FINAL_CATCHUP: AtomicU64 = AtomicU64::new(0);
 pub static C_INVARIANT: AtomicU64 = AtomicU64::new(0);
 pub static C_REC_MISMATCH: AtomicU64 = AtomicU64::new(0);
+pub static C_EXC_RELOGGED: AtomicU64 = AtomicU64::new(0);
+pub static C_STALE_CUR: AtomicU64 = AtomicU64::new(0);
 static LAST_EXC: Mutex<String> = Mutex::new(String::new());
 
 type ReceiveFn = unsafe extern "C-unwind" fn(Ptr, Ptr, i32, *const c_void);
@@ -644,7 +711,7 @@ fn receive_plan() -> Option<(Ctx, Option<Ptr>)> {
     let join = n.np.joining == Some(peer);
     drop(g);
     let pk = if slot >= 2 { Some(pk_of(slot)?) } else { None };
-    Some((Ctx { peer, slot, join }, pk))
+    Some((Ctx { peer, slot, join, reply: false }, pk))
 }
 
 /// The join scope for the joiner's catch-up / world-sync coroutines.
@@ -658,13 +725,13 @@ fn join_plan() -> Option<(Ctx, Option<Ptr>)> {
     let slot = *n.np.slots.get(&peer)?;
     drop(g);
     let pk = if slot >= 2 { Some(pk_of(slot)?) } else { None };
-    Some((Ctx { peer, slot, join: true }, pk))
+    Some((Ctx { peer, slot, join: true, reply: false }, pk))
 }
 
 fn note_exc(e: &str) {
     C_DISPATCH_EXC.fetch_add(1, Ordering::Relaxed);
     *lock(&LAST_EXC) = e.to_string();
-    warn!("np: managed exception during scoped dispatch: {e}");
+    warn!("np: managed exception during scoped dispatch (re-logged to Player.log): {e}");
 }
 
 /// Runs `method` on `this` through `il2cpp_runtime_invoke` (a managed exception comes back as a
@@ -679,11 +746,15 @@ unsafe fn scoped_invoke(rt: &Runtime, plan: (Ctx, Option<Ptr>), bypass: u8, meth
     }
     C_SCOPED_DISPATCH.fetch_add(1, Ordering::Relaxed);
     BYPASS.with(|b| b.set(bypass));
-    let r = rt.invoke(method, this, args);
+    let r = rt.invoke_ex(method, this, args);
     // Clears BYPASS and leaves the scope (also on unwind).
     drop(guard);
-    if let Err(e) = &r {
+    if let Err((e, exc)) = &r {
         let _ = catch_unwind(|| note_exc(e));
+        // il2cpp_runtime_invoke swallowed it: hand it to Unity's logger as vanilla would have.
+        if rt.log_exception(*exc) {
+            C_EXC_RELOGGED.fetch_add(1, Ordering::Relaxed);
+        }
     }
     Ok(r.unwrap_or(std::ptr::null_mut()))
 }
@@ -741,6 +812,9 @@ unsafe extern "C-unwind" fn h_wsync_next(this: Ptr, mi: *const c_void) -> bool {
 unsafe extern "C-unwind" fn h_crpc(this: Ptr, id: i16, f: u8, mi: *const c_void) {
     let r = catch_unwind(|| {
         let c = ctx_top()?;
+        if id >= 16000 {
+            check_window(c.slot, id);
+        }
         let host = sigma(c.slot, id);
         match block_owner(host) {
             // A peer may only drive its own block (its view of another player is a puppet).
@@ -759,6 +833,21 @@ unsafe extern "C-unwind" fn h_crpc(this: Ptr, id: i16, f: u8, mi: *const c_void)
             tramp!(T_CRPC, CrpcFn)(this, h, f, mi)
         }
         _ => tramp!(T_CRPC, CrpcFn)(this, id, f, mi),
+    }
+}
+
+/// Host: a client-range id from slot `slot` must lie in that slot's window (all clients run the
+/// mod and reseed their counters); anything else is counted and logged.
+fn check_window(slot: u8, id: i16) {
+    let (a, b) = id_window(slot, crate::config_max_players());
+    if id < a || id > b {
+        let mut g = lock(&NET);
+        if let Some(n) = g.as_mut() {
+            n.np.st.id_window_violations += 1;
+            if n.np.st.id_window_violations <= 5 {
+                warn!("np: slot {slot} sent client id {id} outside its window {a}..={b}");
+            }
+        }
     }
 }
 
@@ -856,6 +945,7 @@ pub unsafe fn install(rt: &Runtime) -> Vec<String> {
     if let Some(c) = k("Game") {
         hook(c, "Game", "P2StateChanged", 1, h_p2state as *const () as usize, &T_P2STATE, None);
     }
+    report.extend(install_m5(rt));
     // All of them or none: a partial set would route traffic without the matching context.
     let all = ok && [&T_RECEIVE, &T_CATCHUP, &T_WSYNC, &T_CRPC, &T_PRESENT, &T_CAUGHT, &T_P2STATE].iter().all(|t| t.load(Ordering::Acquire) != 0);
     INSTALLED.store(all, Ordering::Release);
@@ -873,8 +963,20 @@ static CUR: Mutex<Option<(u8, Scope)>> = Mutex::new(None);
 static FLUSHED: AtomicBool = AtomicBool::new(false);
 
 pub fn conn_send_begin(code: u8) {
-    *lock(&CUR) = Some((code, scope_for(code)));
+    if lock(&CUR).replace((code, scope_for(code))).is_some() {
+        // A previous Send threw before its end ran (the guard should have cleared it).
+        C_STALE_CUR.fetch_add(1, Ordering::Relaxed);
+    }
     FLUSHED.store(false, Ordering::Release);
+}
+
+/// Called by the Send hook's drop guard: if the real Send threw, its record never ended, and a
+/// later flush must not take this message for the batch tail.
+pub fn conn_send_abort() {
+    if lock(&CUR).take().is_some() {
+        C_STALE_CUR.fetch_add(1, Ordering::Relaxed);
+        FLUSHED.store(false, Ordering::Release);
+    }
 }
 
 pub fn conn_send_end(code: u8, before: (i16, i32), after: (i16, i32)) {
@@ -920,14 +1022,20 @@ pub fn route_send(ch: i32, data: &[u8]) -> Option<bool> {
     };
     let mut sends: Vec<(u16, Vec<u8>)> = Vec::new();
     if parts.len() == 1 && parts[0].1 == usize::MAX {
+        let code = data.get(2).copied().unwrap_or(0);
         for p in n.np.recipients(parts[0].2) {
-            sends.push((p, data.to_vec()));
+            if n.np.keep_for(p, code, parts[0].2) {
+                sends.push((p, data.to_vec()));
+            }
         }
     } else {
         let mut per: HashMap<u16, Vec<Vec<u8>>> = HashMap::new();
         for (o, l, sc) in &parts {
             let m = &data[*o..*o + *l];
             for p in n.np.recipients(*sc) {
+                if !n.np.keep_for(p, m[0], *sc) {
+                    continue;
+                }
                 let slot = n.np.slots.get(&p).copied().unwrap_or(1);
                 if let Some(v) = rewrite_for(slot, n.np.ready.get(&p), m) {
                     per.entry(p).or_default().push(v);
@@ -994,8 +1102,23 @@ pub(crate) fn on_ctrl(n: &mut coop::Net, from: u16, b: &[u8]) {
             coop::push_event(n, format!("peer {from}: puppet {id} ready"));
         }
         (Sess::Client(_), Some(&OP_HELLO)) if b.len() >= 2 => {
+            let first = n.np.my_slot.is_none();
             n.np.my_slot = Some(b[1]);
-            coop::push_event(n, format!("host: my global slot is {}", b[1]));
+            if let Some(&c) = b.get(2) {
+                n.np.cap = c as u16;
+            }
+            if first {
+                coop::push_event(n, format!("host: my global slot is {} (cap {})", b[1], n.np.cap));
+            }
+        }
+        (Sess::Client(_), Some(&OP_SKIN)) if b.len() >= 6 => {
+            let mt = i32::from_le_bytes([b[2], b[3], b[4], b[5]]);
+            n.np.skin_queue.push_back((b[1], mt));
+            coop::push_event(n, format!("host: slot {} skin is MonarchType {mt}", b[1]));
+        }
+        (Sess::Client(_), Some(&OP_GONE)) if b.len() >= 2 => {
+            n.np.gone_queue.push_back(b[1]);
+            coop::push_event(n, format!("host: slot {} left", b[1]));
         }
         (Sess::Client(_), Some(&OP_PUPPET)) if b.len() >= 8 => {
             let id = i16::from_le_bytes([b[2], b[3]]);
@@ -1011,6 +1134,12 @@ pub(crate) fn on_ctrl(n: &mut coop::Net, from: u16, b: &[u8]) {
         }
         _ => coop::push_event(n, format!("peer {from}: unknown control message {:?}", b.first())),
     }
+}
+
+fn skin_msg(slot: u8, mt: i32) -> Vec<u8> {
+    let mut v = vec![OP_SKIN, slot];
+    v.extend_from_slice(&mt.to_le_bytes());
+    v
 }
 
 fn puppet_msg(slot: u8, id: i16, x: f32) -> Vec<u8> {
@@ -1055,20 +1184,29 @@ unsafe fn on_caught_up(rt: &Runtime, k: u16) {
         (sk, others)
     };
     ANY_CAUGHT.store(true, Ordering::Release);
-    let mut sends = vec![(k, vec![OP_HELLO, slot_k])];
+    let cap = crate::config_max_players().min(255) as u8;
+    let mut sends = vec![(k, vec![OP_HELLO, slot_k, cap])];
     for (p, sp) in others {
         if let Some(x) = host_x(rt, sp) {
             sends.push((k, puppet_msg(sp, sigma(slot_k, monarch_id(sp)), x)));
+            if let Some(mt) = skin_of(rt, sp) {
+                sends.push((k, skin_msg(sp, mt)));
+            }
         }
         if let Some(x) = host_x(rt, slot_k) {
             sends.push((p, puppet_msg(slot_k, sigma(sp, monarch_id(slot_k)), x)));
+            if let Some(mt) = skin_of(rt, slot_k) {
+                sends.push((p, skin_msg(slot_k, mt)));
+            }
         }
     }
     info!("np: peer {k} slot {slot_k} caught up; sending {} control message(s)", sends.len());
     ctrl_send(sends);
 }
 
-/// Host: admit the next queued peer (slot >= 2) through the game's own connect path.
+/// Host: admit the next queued peer through the game's own connect path. Slot >= 2 gets a
+/// host monarch (Pk) and runs under the playerTwo swap; slot 1 (the real P2, offered again once
+/// its first peer left) runs the vanilla path without a swap.
 unsafe fn admit_next(rt: &Runtime) {
     let (k, slot) = {
         let g = lock(&NET);
@@ -1090,12 +1228,10 @@ unsafe fn admit_next(rt: &Runtime) {
         return wait("N-player hooks not installed");
     }
     let (Some(r), Some(p2)) = (router(rt), player(rt, true)) else { return wait("no router / no playerTwo") };
-    let boss = coop::static_obj(rt, "NetworkBigBoss", "get_Instance");
-    let avail = boss.and_then(|b| invoke_inst(rt, b, "get_joinAvailable", &mut []).ok()).and_then(|b| rt.unbox::<u8>(b)).map(|v| v != 0);
-    if avail != Some(true) {
-        return wait("NetworkBigBoss.joinAvailable is false");
+    if join_available(rt) != Some(true) {
+        return wait("NetworkBigBoss.joinAvailable is false (unjoinable segment: cave, sail, exit)");
     }
-    if slot < 2 {
+    if slot < 1 {
         error!("np: peer {k} has no slot; dropping it from the queue");
         if let Some(n) = lock(&NET).as_mut() {
             n.np.admit_queue.pop_front();
@@ -1105,45 +1241,72 @@ unsafe fn admit_next(rt: &Runtime) {
     if let Some(n) = lock(&NET).as_mut() {
         n.np.admit_queue.pop_front();
     }
-    REAL_P2.store(p2 as usize, Ordering::Release);
-    let pk = match pk_of(slot) {
-        Some(p) => p,
-        None => match clone_monarch(rt, p2, 1, base(slot), &format!("Player {} (kmp)", slot + 1), None) {
-            Ok(p) => {
-                let h = (rt.api.il2cpp_gchandle_new)(p, false);
-                lock(&PK).push((slot, p as usize, h));
-                p
-            }
-            Err(e) => {
-                // The peer is already off the queue: free its slot so it does not stay reserved
-                // forever (the peer stays connected but is never admitted).
-                error!("np: cannot create the host monarch for slot {slot}: {e}; peer {k} not admitted");
-                if let Some(n) = lock(&NET).as_mut() {
-                    n.np.slots.remove(&k);
-                    coop::push_event(n, format!("peer {k}: refused (no host monarch for slot {slot})"));
+    if slot >= 2 {
+        REAL_P2.store(p2 as usize, Ordering::Release);
+    }
+    let pk = if slot < 2 {
+        None
+    } else {
+        match pk_of(slot) {
+            Some(p) => Some(p),
+            None => match clone_monarch(rt, p2, 1, base(slot), &format!("Player {} (kmp)", slot + 1), None) {
+                Ok(p) => {
+                    let h = (rt.api.il2cpp_gchandle_new)(p, false);
+                    lock(&PK).push((slot, p as usize, h));
+                    if let Some(mt) = skins_get(slot) {
+                        let _ = apply_model(rt, p, mt);
+                    }
+                    Some(p)
                 }
-                return;
-            }
-        },
+                Err(e) => {
+                    // The peer is already off the queue: free its slot so it does not stay reserved
+                    // forever (the peer stays connected but is never admitted).
+                    error!("np: cannot create the host monarch for slot {slot}: {e}; peer {k} not admitted");
+                    if let Some(n) = lock(&NET).as_mut() {
+                        n.np.slots.remove(&k);
+                        coop::push_event(n, format!("peer {k}: refused (no host monarch for slot {slot})"));
+                    }
+                    return;
+                }
+            },
+        }
     };
     {
         let mut g = lock(&NET);
         if let Some(n) = g.as_mut() {
             n.np.admitted.insert(k);
             n.np.joining = Some(k);
+            n.np.wsync_sent.remove(&k);
             n.accepted.insert(k);
-            coop::push_event(n, format!("peer {k}: admitted as slot {slot} (net id {})", base(slot)));
+            coop::push_event(n, format!("peer {k}: admitted as slot {slot} (net id {})", monarch_id(slot)));
         }
     }
+    // The slot first (the client sizes its id window from it before its world loads), then
     // AcceptP2PConnection's reply to the bare STEAM_CONNECT: a batch holding NullMessage code 20.
+    send_hello(k, slot);
     route_raw(k, &[1, 0, 20]);
     // Server_HandleOnConnect for the joiner: its "already connected" check reads the raw flag.
+    // The raw caught-up flag still says "the previous joiner is caught up"; inside the join
+    // scope the getters answer from it, so clear it (vanilla: false until this joiner's catch-up
+    // sets it). Without this the host sent world CRPCs to a joiner that had no world yet.
     set_bool(rt, r, "host_hasClientConnected", false);
-    let guard = enter_guard(rt, Ctx { peer: k, slot, join: true }, Some(pk));
+    set_bool(rt, r, "host_hasClientCaughtUp", false);
+    let guard = enter_guard(rt, Ctx { peer: k, slot, join: true, reply: false }, pk);
     let res = invoke_inst(rt, r, "Server_HandleOnConnect", &mut []);
     drop(guard);
     set_bool(rt, r, "host_hasClientConnected", true);
     info!("np: peer {k} slot {slot}: Server_HandleOnConnect under join scope -> {res:?}");
+}
+
+pub(crate) unsafe fn join_available(rt: &Runtime) -> Option<bool> {
+    let boss = coop::static_obj(rt, "NetworkBigBoss", "get_Instance")?;
+    invoke_inst(rt, boss, "get_joinAvailable", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)).map(|v| v != 0)
+}
+
+/// Host: tells peer `k` its global slot and the player cap (client id windows, status).
+pub(crate) fn send_hello(k: u16, slot: u8) {
+    let cap = crate::config_max_players().min(255) as u8;
+    ctrl_send(vec![(k, vec![OP_HELLO, slot, cap])]);
 }
 
 fn route_raw(p: u16, bytes: &[u8]) {
@@ -1160,6 +1323,7 @@ fn route_raw(p: u16, bytes: &[u8]) {
 
 /// Host main-thread tick.
 pub unsafe fn tick_host(rt: &Runtime) {
+    process_leaves(rt);
     if !ROUTING.load(Ordering::Acquire) {
         return;
     }
@@ -1182,7 +1346,7 @@ pub unsafe fn tick_host(rt: &Runtime) {
 
 /// Host: runs the game's session-request handler for the first peer under its join scope.
 pub unsafe fn first_accept_scope<R>(rt: &Runtime, peer: u16, f: impl FnOnce() -> R) -> R {
-    let guard = enter_guard(rt, Ctx { peer, slot: 1, join: true }, None);
+    let guard = enter_guard(rt, Ctx { peer, slot: 1, join: true, reply: false }, None);
     let r = f();
     drop(guard);
     r
@@ -1190,6 +1354,10 @@ pub unsafe fn first_accept_scope<R>(rt: &Runtime, peer: u16, f: impl FnOnce() ->
 
 /// Client main-thread tick: create queued puppets once the local world is up.
 pub unsafe fn tick_client(rt: &Runtime) {
+    if tick_leave(rt) {
+        return;
+    }
+    tick_client_m5(rt);
     let next = lock(&NET).as_mut().and_then(|n| n.np.puppet_queue.front().copied());
     let Some((slot, id, x)) = next else { return };
     let Some(src) = player(rt, true) else { return };
@@ -1205,6 +1373,12 @@ pub unsafe fn tick_client(rt: &Runtime) {
         Ok(p) => {
             let h = (rt.api.il2cpp_gchandle_new)(p, false);
             lock(&PUPPETS).push((slot, id, p as usize, h));
+            if let Some(mt) = lock(&CLIENT_SKINS).as_ref().and_then(|m| m.get(&slot).copied()) {
+                match apply_model(rt, p, mt) {
+                    Ok(()) => info!("np: puppet slot {slot} built with MonarchType {mt}"),
+                    Err(e) => warn!("np: puppet slot {slot} skin {mt} failed: {e}"),
+                }
+            }
             ctrl_send(vec![(kmp_net::HOST_PEER, ready_msg(id))]);
         }
         Err(e) => error!("np: puppet for slot {slot} (id {id}) failed: {e}"),
@@ -1215,6 +1389,620 @@ fn ready_msg(id: i16) -> Vec<u8> {
     let mut v = vec![OP_READY];
     v.extend_from_slice(&id.to_le_bytes());
     v
+}
+
+// ------------------------------------------------------------------ M5: skins, id windows, leave
+
+/// Host: slot (>= 2) -> MonarchType that player picked. Slot 1's skin is the real P2's
+/// appearance in the campaign save.
+static SKINS: Mutex<Option<HashMap<u8, i32>>> = Mutex::new(None);
+
+fn skins_get(slot: u8) -> Option<i32> {
+    lock(&SKINS).as_ref().and_then(|m| m.get(&slot).copied())
+}
+
+fn skins_set(slot: u8, mt: i32) {
+    lock(&SKINS).get_or_insert_with(HashMap::new).insert(slot, mt);
+}
+
+/// `CampaignSaveData.current.player2Appearance` (an inline 0x58-byte struct; model at +0).
+unsafe fn p2_appearance_addr(rt: &Runtime) -> Option<usize> {
+    let c = coop::static_obj(rt, "CampaignSaveData", "get_current")?;
+    field_addr(rt, c, "player2Appearance")
+}
+
+const APPEARANCE_LEN: usize = 0x58;
+
+/// Host: the MonarchType of a slot's player as everyone should see it.
+unsafe fn skin_of(rt: &Runtime, slot: u8) -> Option<i32> {
+    match slot {
+        0 => None,
+        1 => p2_appearance_addr(rt).map(|a| *(a as *const i32)),
+        s => skins_get(s),
+    }
+}
+
+/// Puts `mt` on a monarch object the way its own setup does: `Player._model`, then
+/// `SetupPlayerModel` (rider visual on the steed, crown, torch, colours). No steed is created.
+unsafe fn apply_model(rt: &Runtime, p: Ptr, mt: i32) -> Result<(), String> {
+    let a = field_addr(rt, p, "_model").ok_or("Player._model not found")?;
+    *(a as *mut i32) = mt;
+    invoke_inst(rt, p, "SetupPlayerModel", &mut []).map(|_| ())
+}
+
+unsafe fn model_of(rt: &Runtime, p: Ptr) -> Option<i32> {
+    field_addr(rt, p, "_model").map(|a| *(a as *const i32))
+}
+
+/// Host: tell every caught-up client except `skip` that `slot` now wears `mt`.
+fn broadcast_skin(slot: u8, mt: i32, skip: u16) {
+    let targets: Vec<u16> = lock(&NET).as_ref().map(|n| n.np.caught.iter().copied().filter(|p| *p != skip).collect()).unwrap_or_default();
+    ctrl_send(targets.into_iter().map(|p| (p, skin_msg(slot, mt))).collect());
+}
+
+static T_SKIN: AtomicUsize = AtomicUsize::new(0);
+static T_REFRESH: AtomicUsize = AtomicUsize::new(0);
+static T_LEAVENOW: AtomicUsize = AtomicUsize::new(0);
+static T_DISCONNECT: AtomicUsize = AtomicUsize::new(0);
+static T_PAYSTATE: AtomicUsize = AtomicUsize::new(0);
+pub static C_SKIN_SLOT2: AtomicU64 = AtomicU64::new(0);
+pub static C_LEAVENOW_SKIPPED: AtomicU64 = AtomicU64::new(0);
+pub static C_DISCONNECT_SKIPPED: AtomicU64 = AtomicU64::new(0);
+pub static C_WINDOW_RESEED: AtomicU64 = AtomicU64::new(0);
+
+type ReaderFn = unsafe extern "C-unwind" fn(Ptr, Ptr, *const c_void);
+type DisconnectFn = unsafe extern "C-unwind" fn(Ptr, Ptr, bool, *const c_void);
+type PayStateFn = unsafe extern "C-unwind" fn(Ptr, bool, bool, bool, *const c_void);
+type VoidFn = unsafe extern "C-unwind" fn(Ptr, *const c_void);
+
+/// Host: `UNetRouter.RecvP2SelectSkin(reader)`. Vanilla writes the pick into the campaign's P2
+/// appearance and broadcasts both player models. For a slot >= 2 peer that would re-skin the real
+/// P2 everywhere, so: run it with every send going to that peer only (it needs the PLAYER_MODEL
+/// reply for its own monarch), take the pick out of the campaign save, put P2's appearance back,
+/// and give the pick to Pk and to the other clients' puppets.
+unsafe extern "C-unwind" fn h_skin(this: Ptr, reader: Ptr, mi: *const c_void) {
+    let tr = tramp!(T_SKIN, ReaderFn);
+    let c = catch_unwind(|| ctx_top().filter(|_| ROUTING.load(Ordering::Acquire))).ok().flatten();
+    let Some(c) = c else { return tr(this, reader, mi) };
+    let Some(s) = crate::shared() else { return tr(this, reader, mi) };
+    let rt = &s.rt;
+    if c.slot >= 2 {
+        let saved: Option<(usize, [u8; APPEARANCE_LEN])> = catch_unwind(|| {
+            let a = p2_appearance_addr(rt)?;
+            let mut b = [0u8; APPEARANCE_LEN];
+            std::ptr::copy_nonoverlapping(a as *const u8, b.as_mut_ptr(), APPEARANCE_LEN);
+            Some((a, b))
+        })
+        .ok()
+        .flatten();
+        let guard = enter_guard(rt, Ctx { reply: true, join: false, ..c }, None);
+        tr(this, reader, mi);
+        drop(guard);
+        let _ = catch_unwind(|| {
+            C_SKIN_SLOT2.fetch_add(1, Ordering::Relaxed);
+            let Some((a, b)) = saved else {
+                warn!("np: slot {} skin select: campaign P2 appearance not found", c.slot);
+                return;
+            };
+            let mt = *(a as *const i32);
+            std::ptr::copy_nonoverlapping(b.as_ptr(), a as *mut u8, APPEARANCE_LEN);
+            skins_set(c.slot, mt);
+            if let Some(pk) = pk_of(c.slot) {
+                if let Err(e) = apply_model(rt, pk, mt) {
+                    warn!("np: slot {} skin {mt} on Pk failed: {e}", c.slot);
+                }
+            }
+            info!("np: slot {} picked MonarchType {mt}; P2's campaign appearance restored", c.slot);
+            broadcast_skin(c.slot, mt, c.peer);
+        });
+        return;
+    }
+    tr(this, reader, mi);
+    let _ = catch_unwind(|| {
+        if c.slot == 1 {
+            if let Some(mt) = skin_of(rt, 1) {
+                // The other clients see P2 as a puppet; they never apply PLAYER_MODEL about P2.
+                broadcast_skin(1, mt, c.peer);
+            }
+        }
+    });
+}
+
+/// Client id window for `slot` (1..cap-1): client-created dynamic and semi-static ids are drawn
+/// from `[start, end]`, so objects made by different clients never share an id on the host.
+pub fn id_window(slot: u8, cap: u16) -> (i16, i16) {
+    let cap = cap.clamp(2, 64) as i32;
+    let slot = (slot.max(1) as i32).min(cap - 1);
+    let w = (32767 - 16000) / (cap - 1);
+    let start = 16000 + (slot - 1) * w;
+    (start as i16, (start + w - 1) as i16)
+}
+
+/// Client: keeps NetworkPostbox's id counters inside this client's window. Runs after every
+/// `RefreshStorage` (island load, world sync) and on each tick.
+unsafe fn reseed_window(rt: &Runtime, why: &str) {
+    let (slot, cap) = match lock(&NET).as_ref() {
+        Some(n) if matches!(n.sess, Sess::Client(_)) => match n.np.my_slot {
+            Some(s) => (s, n.np.cap.max(2)),
+            None => return,
+        },
+        _ => return,
+    };
+    let Some(pb) = postbox(rt) else { return };
+    let (start, end) = id_window(slot, cap);
+    for f in ["NextDynamicID", "NextSemiStaticID"] {
+        if let Some(a) = field_addr(rt, pb, f) {
+            let cur = *(a as *const i16);
+            if cur < start || cur > end {
+                *(a as *mut i16) = start;
+                C_WINDOW_RESEED.fetch_add(1, Ordering::Relaxed);
+                info!("np: {f} {cur} -> {start} (slot {slot} window {start}..={end}, {why})");
+            }
+        }
+    }
+}
+
+unsafe extern "C-unwind" fn h_refresh(this: Ptr, mi: *const c_void) {
+    tramp!(T_REFRESH, VoidFn)(this, mi);
+    let _ = catch_unwind(|| {
+        if let Some(s) = crate::shared() {
+            reseed_window(&s.rt, "RefreshStorage");
+        }
+    });
+}
+
+/// Host: `UNetRouter.RecvLeaveNow` makes the host leave the whole session. With other clients
+/// still playing, a client's LEAVE_NOW only ends that client: the kmp leave handles it.
+unsafe extern "C-unwind" fn h_leavenow(this: Ptr, reader: Ptr, mi: *const c_void) {
+    let skip = catch_unwind(|| {
+        let c = ctx_top()?;
+        let others = lock(&NET).as_ref().map(|n| n.np.admitted.iter().any(|p| *p != c.peer)).unwrap_or(false);
+        others.then_some(c.peer)
+    });
+    if let Ok(Some(peer)) = skip {
+        C_LEAVENOW_SKIPPED.fetch_add(1, Ordering::Relaxed);
+        let _ = catch_unwind(|| info!("np: LEAVE_NOW from peer {peer} with other clients present: that peer only"));
+        return;
+    }
+    tramp!(T_LEAVENOW, ReaderFn)(this, reader, mi)
+}
+
+/// Host: `UNetRouter.Disconnect(callback, intentional)` from inside a join scope (the joiner's
+/// catch-up timed out) would end the session for every client. Drop that joiner only.
+unsafe extern "C-unwind" fn h_disconnect(this: Ptr, cb: Ptr, intentional: bool, mi: *const c_void) {
+    let skip = catch_unwind(|| {
+        let c = ctx_top().filter(|c| c.join)?;
+        if !ROUTING.load(Ordering::Acquire) {
+            return None;
+        }
+        let others = lock(&NET).as_ref().map(|n| n.np.caught.iter().any(|p| *p != c.peer)).unwrap_or(false);
+        others.then_some(c.peer)
+    });
+    if let Ok(Some(peer)) = skip {
+        C_DISCONNECT_SKIPPED.fetch_add(1, Ordering::Relaxed);
+        let _ = catch_unwind(|| {
+            warn!("np: UNetRouter.Disconnect inside peer {peer}'s join scope (catch-up timeout?) with other clients playing: dropping that peer only");
+            kick_peer(peer);
+        });
+        return;
+    }
+    tramp!(T_DISCONNECT, DisconnectFn)(this, cb, intentional, mi)
+}
+
+fn kick_peer(peer: u16) {
+    let mut g = lock(&NET);
+    let Some(n) = g.as_mut() else { return };
+    if let Sess::Host(h) = &mut n.sess {
+        let _ = h.kick(peer, kmp_net::RejectReason::Kicked, "join failed");
+    }
+    n.np.on_left(peer);
+    coop::push_event(n, format!("peer {peer}: kicked (join failed)"));
+}
+
+// --- pay driver: the real input path with the pay key held (test drivers)
+
+struct PayHold {
+    player: usize,
+    until: u64,
+    down_sent: bool,
+}
+static PAY_HOLD: Mutex<Option<PayHold>> = Mutex::new(None);
+pub static C_PAY_FRAMES: AtomicU64 = AtomicU64::new(0);
+
+/// `Player.UpdatePayState(payKey, payKeyDown, usingTouch)`, called by the player's own update
+/// with the input state. While `pay` is armed for this monarch, the pay key reads as held.
+unsafe extern "C-unwind" fn h_paystate(this: Ptr, key: bool, down: bool, touch: bool, mi: *const c_void) {
+    let forced = catch_unwind(AssertUnwindSafe(|| {
+        let mut g = lock(&PAY_HOLD);
+        let h = g.as_mut()?;
+        if h.player != this as usize {
+            return None;
+        }
+        if tick_ms() > h.until {
+            *g = None;
+            return None;
+        }
+        let first = !h.down_sent;
+        h.down_sent = true;
+        C_PAY_FRAMES.fetch_add(1, Ordering::Relaxed);
+        Some(first)
+    }))
+    .ok()
+    .flatten();
+    match forced {
+        Some(first) => tramp!(T_PAYSTATE, PayStateFn)(this, true, first, touch, mi),
+        None => tramp!(T_PAYSTATE, PayStateFn)(this, key, down, touch, mi),
+    }
+}
+
+pub unsafe fn install_m5(rt: &Runtime) -> Vec<String> {
+    let mut report = Vec::new();
+    let mut hook = |class: &str, method: &str, argc: i32, h: usize, slot: &'static AtomicUsize| {
+        let ptr = rt.class(ACS, "", class).and_then(|k| rt.method(k, method, argc)).and_then(|m| rt.method_pointer(m)).filter(|p| rt.in_module(*p));
+        match ptr {
+            Some(p) => match crate::detour::install_into(p, h, slot) {
+                Ok(hk) => {
+                    let line = format!("{class}.{method} at GameAssembly+0x{:X} (stole {})", p - rt.base, hk.stolen);
+                    info!("np: hooked {line}");
+                    report.push(line);
+                }
+                Err(e) => error!("np: cannot hook {class}.{method}: {e}"),
+            },
+            None => error!("np: {class}.{method}/{argc} not found"),
+        }
+    };
+    hook("UNetRouter", "RecvP2SelectSkin", 1, h_skin as *const () as usize, &T_SKIN);
+    hook("NetworkPostbox", "RefreshStorage", 0, h_refresh as *const () as usize, &T_REFRESH);
+    hook("UNetRouter", "RecvLeaveNow", 1, h_leavenow as *const () as usize, &T_LEAVENOW);
+    hook("UNetRouter", "Disconnect", 2, h_disconnect as *const () as usize, &T_DISCONNECT);
+    hook("Player", "UpdatePayState", 3, h_paystate as *const () as usize, &T_PAYSTATE);
+    report
+}
+
+// --- per-peer leave (host)
+
+/// Deactivates and destroys a cloned monarch, taking its ids out of NetworkPostbox first.
+unsafe fn destroy_clone(rt: &Runtime, p: Ptr, id: i16, name: &str) {
+    for m in ["CancelTransaction", "DropFloatingCurrency"] {
+        if let Err(e) = invoke_inst(rt, p, m, &mut []) {
+            warn!("np: {name}: {m} failed: {e}");
+        }
+    }
+    let mut force: u8 = 0;
+    let _ = invoke_inst(rt, p, "DumpPassenger", &mut [&mut force as *mut u8 as *mut c_void]);
+    let Ok(go) = invoke_inst(rt, p, "get_gameObject", &mut []) else { return };
+    if let Some(pb) = postbox(rt) {
+        let mut ty: i32 = 1;
+        let mut sid = id;
+        let r = invoke_inst(rt, pb, "DeregisterObject", &mut [go, &mut sid as *mut i16 as *mut c_void, &mut ty as *mut i32 as *mut c_void]);
+        let mut horse = None;
+        for ps in components_in_children(rt, go, "PositionSync") {
+            if let Ok(g) = invoke_inst(rt, ps, "get_gameObject", &mut []) {
+                if g != go {
+                    horse = Some(g);
+                }
+            }
+        }
+        if let Some(hg) = horse {
+            let mut hid = id + 1;
+            let _ = invoke_inst(rt, pb, "DeregisterObject", &mut [hg, &mut hid as *mut i16 as *mut c_void, &mut ty as *mut i32 as *mut c_void]);
+        }
+        info!("np: {name}: deregistered id {id} (+1 horse: {}) -> {:?}", horse.is_some(), r.map(|_| ()));
+    }
+    let mut off: u8 = 0;
+    let _ = invoke_inst(rt, go, "SetActive", &mut [&mut off as *mut u8 as *mut c_void]);
+    if let Some(m) = unity_class(rt, "Object").and_then(|k| rt.methods_named(k, "Destroy", 1).into_iter().next()) {
+        let _ = rt.invoke(m, std::ptr::null_mut(), &mut [go]);
+    }
+    info!("np: {name}: removed");
+}
+
+/// Host main thread: game-side teardown for peers that left.
+unsafe fn process_leaves(rt: &Runtime) {
+    loop {
+        let item = {
+            let mut g = lock(&NET);
+            let Some(n) = g.as_mut() else { return };
+            let Some(peer) = n.np.left_queue.pop_front() else { return };
+            let slot = n.np.slots.remove(&peer);
+            let was_joining = n.np.joining == Some(peer);
+            n.np.admitted.remove(&peer);
+            n.np.caught.remove(&peer);
+            n.np.ready.remove(&peer);
+            n.np.wsync_sent.remove(&peer);
+            n.accepted.remove(&peer);
+            if was_joining {
+                n.np.joining = None;
+            }
+            // Others must forget this player's puppet (ids as each of them sees them).
+            let others: Vec<(u16, u8)> = n.np.caught.iter().map(|p| (*p, n.np.slots.get(p).copied().unwrap_or(1))).collect();
+            let remaining = n.np.admitted.len();
+            coop::push_event(n, format!("peer {peer} (slot {slot:?}) leaving; {remaining} client(s) remain"));
+            (peer, slot, was_joining, others, remaining)
+        };
+        let (peer, slot, was_joining, others, remaining) = item;
+        ANY_CAUGHT.store(lock(&NET).as_ref().map(|n| !n.np.caught.is_empty()).unwrap_or(false), Ordering::Release);
+        if let Some(sl) = slot {
+            let gone: Vec<(u16, Vec<u8>)> = others
+                .iter()
+                .map(|(p, ps)| {
+                    let mut v = vec![OP_GONE, sl];
+                    v.extend_from_slice(&sigma(*ps, monarch_id(sl)).to_le_bytes());
+                    (*p, v)
+                })
+                .collect();
+            ctrl_send(gone);
+        }
+        let router = router(rt);
+        if remaining == 0 {
+            // Last client gone: the vanilla single-client teardown, then a clean slate so the
+            // next client takes the vanilla first-peer path again.
+            if let Some(r) = router {
+                let res = invoke_inst(rt, r, "Server_HandleOnDisconnect", &mut []);
+                info!("np: last client (peer {peer}) left: Server_HandleOnDisconnect -> {res:?}");
+            }
+            let pks: Vec<(u8, usize, usize)> = std::mem::take(&mut *lock(&PK));
+            for (s, p, h) in pks {
+                destroy_clone(rt, p as Ptr, base(s), &format!("Player {} (kmp)", s + 1));
+                (rt.api.il2cpp_gchandle_free)(h);
+            }
+            if let Some(n) = lock(&NET).as_mut() {
+                n.np.first = None;
+                n.np.slots.clear();
+                n.np.joining = None;
+                n.np.admit_queue.clear();
+            }
+            ROUTING.store(false, Ordering::Release);
+            ANY_CAUGHT.store(false, Ordering::Release);
+            continue;
+        }
+        match slot {
+            Some(1) => {
+                // The real P2's client left while others play: the vanilla per-client part of
+                // the disconnect (P2 hidden, its transaction cancelled, P2StateChanged(false)),
+                // not Server_HandleOnDisconnect (that one ends the whole connection).
+                let boss = coop::static_obj(rt, "NetworkBigBoss", "get_Instance");
+                let res = boss.map(|b| invoke_inst(rt, b, "Server_OnClientDisconnected", &mut []));
+                info!("np: slot 1 (peer {peer}) left: Server_OnClientDisconnected -> {res:?}");
+            }
+            Some(s) if s >= 2 => {
+                let entry = {
+                    let mut pk = lock(&PK);
+                    let i = pk.iter().position(|x| x.0 == s);
+                    i.map(|i| pk.remove(i))
+                };
+                if let Some((_, p, h)) = entry {
+                    destroy_clone(rt, p as Ptr, base(s), &format!("Player {} (kmp)", s + 1));
+                    (rt.api.il2cpp_gchandle_free)(h);
+                }
+                lock(&SKINS).as_mut().map(|m| m.remove(&s));
+            }
+            _ => {}
+        }
+        if was_joining {
+            // Its catch-up / world-sync routines may still run for nobody; the raw flags go back
+            // to "someone is connected and caught up" for the remaining clients.
+            if let Some(r) = router {
+                set_bool(rt, r, "host_hasClientConnected", true);
+                set_bool(rt, r, "host_hasClientCaughtUp", true);
+            }
+            warn!("np: peer {peer} left during its join");
+        }
+    }
+}
+
+// --- client: puppets leave, skins, id windows
+
+unsafe fn tick_client_m5(rt: &Runtime) {
+    let (gone, skins) = {
+        let mut g = lock(&NET);
+        let Some(n) = g.as_mut() else { return };
+        (n.np.gone_queue.drain(..).collect::<Vec<u8>>(), std::mem::take(&mut n.np.skin_queue))
+    };
+    for slot in gone {
+        let entry = {
+            let mut pp = lock(&PUPPETS);
+            pp.iter().position(|x| x.0 == slot).map(|i| pp.remove(i))
+        };
+        if let Some((_, id, p, h)) = entry {
+            destroy_clone(rt, p as Ptr, id, &format!("Player {} (kmp puppet)", slot + 1));
+            (rt.api.il2cpp_gchandle_free)(h);
+        }
+        lock(&CLIENT_SKINS).as_mut().map(|m| m.remove(&slot));
+    }
+    let mut keep = VecDeque::new();
+    for (slot, mt) in skins {
+        lock(&CLIENT_SKINS).get_or_insert_with(HashMap::new).insert(slot, mt);
+        let p = lock(&PUPPETS).iter().find(|x| x.0 == slot).map(|x| x.2 as Ptr);
+        match p {
+            Some(p) => match apply_model(rt, p, mt) {
+                Ok(()) => info!("np: puppet slot {slot} now MonarchType {mt}"),
+                Err(e) => warn!("np: puppet slot {slot} skin {mt} failed: {e}"),
+            },
+            // The puppet is not built yet: tick_client applies CLIENT_SKINS when it is.
+            None => keep.push_back((slot, mt)),
+        }
+    }
+    drop(keep);
+    reseed_window(rt, "tick");
+}
+
+/// Client: slot -> MonarchType for puppets (applied when the puppet is created).
+static CLIENT_SKINS: Mutex<Option<HashMap<u8, i32>>> = Mutex::new(None);
+
+// --- client leave (test driver and the graceful path)
+
+static LEAVE_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Client: destroy every puppet and forget the session's per-player state.
+unsafe fn clear_client_state(rt: &Runtime) {
+    let pp: Vec<(u8, i16, usize, usize)> = std::mem::take(&mut *lock(&PUPPETS));
+    for (s, id, p, h) in pp {
+        destroy_clone(rt, p as Ptr, id, &format!("Player {} (kmp puppet)", s + 1));
+        (rt.api.il2cpp_gchandle_free)(h);
+    }
+    *lock(&CLIENT_SKINS) = None;
+}
+
+/// Main thread, client: `leave` armed -> the game's own disconnect now, the kmp session close a
+/// few seconds later (so the game's last messages go out first).
+pub unsafe fn tick_leave(rt: &Runtime) -> bool {
+    let at = LEAVE_AT.load(Ordering::Acquire);
+    if at == 0 || tick_ms() < at {
+        return false;
+    }
+    LEAVE_AT.store(0, Ordering::Release);
+    clear_client_state(rt);
+    if let Some(mut n) = lock(&NET).take() {
+        if let Sess::Client(c) = &mut n.sess {
+            c.close();
+        }
+    }
+    coop::session_closed();
+    info!("np: left: kmp session closed, puppets removed");
+    true
+}
+
+// --- test drivers (ctl)
+
+fn err(e: impl Into<String>) -> Json {
+    Json::obj().with("ok", false).with("error", e.into())
+}
+
+unsafe fn local_player(rt: &Runtime) -> Option<Ptr> {
+    let client = lock(&NET).as_ref().map(|n| matches!(n.sess, Sess::Client(_))).unwrap_or(false);
+    player(rt, client)
+}
+
+unsafe fn wallet_coins(rt: &Runtime, p: Ptr) -> Option<i32> {
+    let w = invoke_inst(rt, p, "get_wallet", &mut []).ok().filter(|w| !w.is_null())?;
+    let mut c: i32 = 0;
+    invoke_inst(rt, w, "GetCurrency", &mut [&mut c as *mut i32 as *mut c_void]).ok().and_then(|b| rt.unbox::<i32>(b))
+}
+
+fn cmd_leave(_: &Json) -> Json {
+    let Some(s) = crate::shared() else { return err("runtime not up") };
+    let rt = &s.rt;
+    unsafe {
+        let client = lock(&NET).as_ref().map(|n| matches!(n.sess, Sess::Client(_))).unwrap_or(false);
+        if !client {
+            return err("not a kmp client");
+        }
+        let boss = coop::static_obj(rt, "NetworkBigBoss", "get_Instance");
+        let r = boss.map(|b| invoke_inst(rt, b, "Disconnect", &mut [std::ptr::null_mut()]));
+        LEAVE_AT.store(tick_ms() + 3000, Ordering::Release);
+        info!("np: leave: NetworkBigBoss.Disconnect(null) -> {r:?}; kmp session closes in 3 s");
+        Json::obj().with("game_disconnect", format!("{r:?}"))
+    }
+}
+
+/// `pay {ms?}`: holds the local monarch's pay key (the real input path) for `ms`.
+fn cmd_pay(req: &Json) -> Json {
+    let Some(s) = crate::shared() else { return err("runtime not up") };
+    let rt = &s.rt;
+    unsafe {
+        let Some(p) = local_player(rt) else { return err("local monarch not found") };
+        let ms = req.num("ms").unwrap_or(4000.0) as u64;
+        let sel = invoke_inst(rt, p, "get_selectedPayable", &mut []).ok().filter(|x| !x.is_null());
+        let sel_name = sel.map(|x| format!("{} at x {:?}", rt.class_name_of(x), pos_x(rt, x)));
+        *lock(&PAY_HOLD) = Some(PayHold { player: p as usize, until: tick_ms() + ms, down_sent: false });
+        info!("np: pay: holding the pay key for {ms} ms (selected payable {sel_name:?}, coins {:?})", wallet_coins(rt, p));
+        Json::obj().with("selected", sel_name).with("coins", wallet_coins(rt, p)).with("x", pos_x(rt, p).map(|x| x as f64))
+    }
+}
+
+/// `payables {class?}`: the nearest Payable objects to the local monarch (class, x, distance).
+fn cmd_payables(req: &Json) -> Json {
+    let Some(s) = crate::shared() else { return err("runtime not up") };
+    let rt = &s.rt;
+    let class = req.str("class").unwrap_or("Payable");
+    unsafe {
+        let Some(k) = rt.class(ACS, "", class) else { return err(format!("{class} not found")) };
+        let Some(t) = rt.type_object(k) else { return err("type object") };
+        let Some(ok) = unity_class(rt, "Object") else { return err("UnityEngine.Object") };
+        let Some(m) = rt.methods_named(ok, "FindObjectsOfType", 1).into_iter().find(|m| !(rt.api.il2cpp_method_is_generic)(*m)) else { return err("FindObjectsOfType") };
+        let arr = match rt.invoke(m, std::ptr::null_mut(), &mut [t]) {
+            Ok(a) if !a.is_null() => a,
+            _ => return err("FindObjectsOfType failed"),
+        };
+        let me = local_player(rt).and_then(|p| pos_x(rt, p)).unwrap_or(0.0);
+        let n = (rt.api.il2cpp_array_length)(arr) as usize;
+        let mut v: Vec<(f32, String, f32)> = Vec::new();
+        for i in 0..n.min(2000) {
+            let o = *((arr as usize + 0x20 + i * 8) as *const Ptr);
+            if let Some(x) = pos_x(rt, o) {
+                v.push(((x - me).abs(), rt.class_name_of(o), x));
+            }
+        }
+        v.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let top: Vec<Json> = v.iter().take(req.num("n").unwrap_or(15.0) as usize).map(|(d, c, x)| Json::obj().with("class", c.clone()).with("x", (*x as f64 * 100.0).round() / 100.0).with("dist", (*d as f64 * 100.0).round() / 100.0)).collect();
+        Json::obj().with("count", n).with("me_x", me as f64).with("nearest", top)
+    }
+}
+
+/// `ids {from, to}`: which ids in [from, to] NetworkPostbox has registered (both id types), plus
+/// the local id counters. The probe for the P3+ fixed-id blocks (800-898).
+fn cmd_ids(req: &Json) -> Json {
+    let Some(s) = crate::shared() else { return err("runtime not up") };
+    let rt = &s.rt;
+    let from = req.num("from").unwrap_or(700.0) as i32;
+    let to = req.num("to").unwrap_or(899.0) as i32;
+    unsafe {
+        let Some(pb) = postbox(rt) else { return err("NetworkPostbox.Instance is null") };
+        let mut out = Json::obj();
+        for dict in ["SemiStaticObjects", "DynamicObjects"] {
+            let Some(d) = rt.get_field::<Ptr>(pb, dict).filter(|p| !p.is_null()) else {
+                out.set(dict, "missing");
+                continue;
+            };
+            let count = invoke_inst(rt, d, "get_Count", &mut []).ok().and_then(|b| rt.unbox::<i32>(b));
+            let mut hits = Vec::new();
+            for id in from..=to {
+                let mut k = id as i16;
+                let has = invoke_inst(rt, d, "ContainsKey", &mut [&mut k as *mut i16 as *mut c_void]).ok().and_then(|b| rt.unbox::<u8>(b)).map(|v| v != 0);
+                if has == Some(true) {
+                    hits.push(Json::from(id));
+                }
+            }
+            out.set(dict, Json::obj().with("count", count).with("ids_in_range", hits));
+        }
+        for f in ["NextDynamicID", "NextSemiStaticID"] {
+            out.set(f, rt.get_field::<i16>(pb, f).map(|v| v as i32));
+        }
+        let (slot, cap) = lock(&NET).as_ref().map(|n| (n.np.my_slot, n.np.cap)).unwrap_or((None, 0));
+        if let Some(sl) = slot {
+            let (a, b) = id_window(sl, cap.max(2));
+            out.set("window", format!("{a}..={b}"));
+        }
+        out
+    }
+}
+
+/// `throwtest`: runs a managed method that throws (Int32.Parse of a non-number) through the
+/// scoped dispatch, so the re-logging of swallowed exceptions can be checked in Player.log.
+fn cmd_throwtest(_: &Json) -> Json {
+    let Some(s) = crate::shared() else { return err("runtime not up") };
+    let rt = &s.rt;
+    unsafe {
+        let Some(k) = rt.class("mscorlib.dll", "System", "Int32") else { return err("System.Int32 not found") };
+        let Some(m) = rt.methods_named(k, "Parse", 1).into_iter().find(|m| rt.param_type_name(*m, 0) == "System.String") else { return err("Int32.Parse(String) not found") };
+        let before = C_EXC_RELOGGED.load(Ordering::Relaxed);
+        let arg = rt.new_string("kmp-throwtest-not-a-number");
+        let r = scoped_invoke(rt, (Ctx { peer: 0, slot: 1, join: false, reply: false }, None), 0, m, std::ptr::null_mut(), &mut [arg]);
+        Json::obj().with("scoped_invoke", format!("{:?}", r.map(|_| ()))).with("relogged", C_EXC_RELOGGED.load(Ordering::Relaxed) - before).with("last_exception", lock(&LAST_EXC).clone())
+    }
+}
+
+pub fn register_commands() {
+    for c in [
+        crate::ctl::Command { name: "leave", main_thread: true, handler: cmd_leave, help: "client: leave the co-op session (game disconnect, then kmp close after 3 s)" },
+        crate::ctl::Command { name: "pay", main_thread: true, handler: cmd_pay, help: "{ms?}: hold the local monarch's pay key (Player.UpdatePayState input) for ms" },
+        crate::ctl::Command { name: "payables", main_thread: true, handler: cmd_payables, help: "{class?, n?}: nearest Payable objects to the local monarch" },
+        crate::ctl::Command { name: "ids", main_thread: true, handler: cmd_ids, help: "{from?, to?}: registered NetworkPostbox ids in a range + id counters" },
+        crate::ctl::Command { name: "throwtest", main_thread: true, handler: cmd_throwtest, help: "throw a managed exception through the scoped dispatch (re-log check)" },
+    ] {
+        crate::ctl::register(c);
+    }
 }
 
 // ------------------------------------------------------------------ status
@@ -1231,7 +2019,14 @@ pub unsafe fn players_json(rt: &Runtime) -> Json {
     };
     let mut v: Vec<Json> = Vec::new();
     let mut add = |slot: u8, what: &str, p: Option<Ptr>| {
-        v.push(Json::obj().with("slot", slot as i32).with("src", what).with("x", p.and_then(|p| pos_x(rt, p)).map(|x| x as f64)));
+        v.push(
+            Json::obj()
+                .with("slot", slot as i32)
+                .with("src", what)
+                .with("x", p.and_then(|p| pos_x(rt, p)).map(|x| x as f64))
+                .with("coins", p.and_then(|p| wallet_coins(rt, p)))
+                .with("model", p.and_then(|p| model_of(rt, p))),
+        );
     };
     add(0, if host { "playerOne (local)" } else { "playerOne (host)" }, player(rt, false));
     if host {
@@ -1260,6 +2055,7 @@ pub(crate) fn net_json(n: &coop::Net) -> Json {
         .with("first", np.first)
         .with("joining", np.joining)
         .with("my_slot", np.my_slot.map(|s| s as i32))
+        .with("cap", np.cap)
         .with(
             "peers",
             slots
@@ -1288,6 +2084,17 @@ pub(crate) fn net_json(n: &coop::Net) -> Json {
             .with("partial_walks", np.st.partial_walks)
             .with("ready_msgs", np.st.ready_msgs)
             .with("dropped_before_admit", np.st.dropped_before_admit)
+            .with("held_prewsync", np.st.held_prewsync)
+            .with("p2model_filtered", np.st.p2model_filtered)
+            .with("id_window_violations", np.st.id_window_violations)
+            .with("leaves", np.st.leaves)
+            .with("exceptions_relogged", C_EXC_RELOGGED.load(Ordering::Relaxed))
+            .with("stale_send_records", C_STALE_CUR.load(Ordering::Relaxed))
+            .with("skin_picks_slot2plus", C_SKIN_SLOT2.load(Ordering::Relaxed))
+            .with("leavenow_skipped", C_LEAVENOW_SKIPPED.load(Ordering::Relaxed))
+            .with("disconnect_skipped", C_DISCONNECT_SKIPPED.load(Ordering::Relaxed))
+            .with("window_reseeds", C_WINDOW_RESEED.load(Ordering::Relaxed))
+            .with("pay_frames", C_PAY_FRAMES.load(Ordering::Relaxed))
             .with("scoped_dispatch", C_SCOPED_DISPATCH.load(Ordering::Relaxed))
             .with("swapped_dispatch", C_SWAPPED_DISPATCH.load(Ordering::Relaxed))
             .with("dispatch_exceptions", C_DISPATCH_EXC.load(Ordering::Relaxed))
@@ -1427,5 +2234,74 @@ mod tests {
         np.on_connect(1, 3);
         assert_eq!(np.on_connect(2, 3), Some(false));
         assert_eq!(np.on_connect(3, 3), None); // cap 3 = host + 2 clients
+    }
+
+    #[test]
+    fn walk_knows_the_client_handshake_code_40() {
+        // A joiner's handshake packet as captured (handshake 40 + heartbeat 30); the same bytes
+        // kmp-fakeclient's proto tests send.
+        let pkt = [0x02, 0x00, 0x28, 0x09, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x1e, 0x9b, 0x15, 0x07, 0x00];
+        assert_eq!(walk(&pkt), (vec![(2, 9), (11, 5)], true));
+    }
+
+    #[test]
+    fn id_windows_are_disjoint_and_fit_i16() {
+        for cap in [2u16, 3, 4, 5, 8, 12] {
+            let mut prev_end = 15999i32;
+            for slot in 1..cap {
+                let (a, b) = id_window(slot as u8, cap);
+                assert!(a as i32 > prev_end, "cap {cap} slot {slot}");
+                assert!(b >= a);
+                prev_end = b as i32;
+            }
+            assert!(prev_end <= 32767);
+        }
+        assert_eq!(id_window(1, 4).0, 16000); // slot 1 keeps the vanilla client start
+        assert_eq!(id_window(2, 4), (21589, 27177));
+    }
+
+    #[test]
+    fn joiner_gets_no_world_traffic_before_its_world_sync() {
+        let mut np = NpNet::default();
+        np.on_connect(5, 4);
+        np.caught.insert(5);
+        np.joining = None;
+        np.on_connect(6, 4);
+        np.admitted.insert(6);
+        np.joining = Some(6);
+        assert!(!np.keep_for(6, 100, Scope::Only(6)));
+        assert!(!np.keep_for(6, 110, Scope::Only(6)));
+        assert!(np.keep_for(6, 41, Scope::Only(6))); // handshake ack passes
+        assert!(np.keep_for(6, 85, Scope::Only(6))); // the world sync itself
+        assert!(np.keep_for(6, 100, Scope::Only(6))); // after it, world traffic flows
+        assert_eq!(np.st.held_prewsync, 2);
+        // A broadcast PLAYER_MODEL (about P2) skips slot-2 clients.
+        assert!(np.keep_for(5, 43, Scope::Bcast));
+        assert!(!np.keep_for(6, 43, Scope::Bcast));
+        assert!(np.keep_for(6, 43, Scope::Only(6)));
+    }
+
+    #[test]
+    fn leave_frees_the_slot_for_a_rejoin() {
+        let mut np = NpNet::default();
+        np.on_connect(5, 4);
+        np.caught.insert(5);
+        np.joining = None;
+        assert_eq!(np.on_connect(6, 4), Some(false));
+        np.admitted.insert(6);
+        // Queued but never admitted: forgotten at once, no teardown.
+        assert_eq!(np.on_connect(7, 4), Some(false));
+        assert_eq!(np.on_left(7), Some(3));
+        assert!(np.left_queue.is_empty());
+        assert!(!np.slots.contains_key(&7));
+        // Admitted: queued for the main thread's teardown.
+        assert_eq!(np.on_left(6), Some(2));
+        assert_eq!(np.left_queue.front(), Some(&6));
+        np.slots.remove(&6);
+        np.admitted.remove(&6);
+        // Slot 1's peer leaving frees slot 1 for the next joiner.
+        np.slots.remove(&5);
+        assert_eq!(np.on_connect(8, 4), Some(false));
+        assert_eq!(np.slots.get(&8), Some(&1));
     }
 }
