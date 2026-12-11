@@ -36,7 +36,7 @@ $logPath = Join-Path $soak 'soak.log'
 function Say($m) { $l = "[{0:HH:mm:ss}] {1}" -f (Get-Date), $m; Write-Host $l; try { [IO.File]::AppendAllText($logPath, "$l`r`n") } catch {} }
 function Sha($p) { (Get-FileHash -Algorithm SHA256 $p).Hash.ToLower() }
 
-if ($MaxPlayers -eq 0) { $MaxPlayers = [Math]::Max(4, $Fakes + 1) }
+if ($MaxPlayers -eq 0) { $MaxPlayers = [Math]::Min(12, [Math]::Max(4, $Fakes + 1)) }  # 12 = hard limit
 if ($Dll -eq '') { $Dll = Join-Path $rel 'version.dll' }
 
 # ---- snapshot binaries (builds by other agents must not change them mid-run)

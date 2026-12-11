@@ -117,7 +117,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\soak.ps1 -Fakes 2 -Dur
    - The script retries while another agent's run holds the mutex.
    - `-ProfilePrefix` (default `soak`) gives the host its own profile (`profiles/soak0`), so it
      starts a fresh campaign even when another agent seeded `rig0` with a save.
-   - `-MaxPlayers 0` means `max(4, Fakes + 1)`; 12 is the hard limit (kmp-rig refuses more). `--max-players` is a kmp-rig option that writes
+   - `-MaxPlayers 0` means `min(12, max(4, Fakes + 1))`; 12 is the hard limit (kmp-rig refuses more). `--max-players` is a kmp-rig option that writes
      `max_players` into the instance's kmp.toml.
 3. **Host.** Sends `newgame`, waits for `newgame done`, waits `-HostDelay` s (TESTING.md), sends
    `host`, then waits for `join_available`.
@@ -317,7 +317,10 @@ now comes from `kmp_net::wire::modded_game_proto`, shared by kmp-loader and kmp-
   1.6 s apart, heartbeat RTT p50 20-25 ms.
 - Host `send_errors` (5 / 32 / 56 / 47): `UnknownPeer` on relays to peers that had just left, at
   the end when all fakes close at once (the event ring shows them after the `leaving` lines). They
-  scale with N because of the leave fan-out. Not shown to be steady-state; not investigated further.
+  scale with N because of the leave fan-out. While peers were connected no relay was lost: in
+  every run's steady window each fake's relayed-in rate is 98.6-99.4% of the other fakes'
+  position-send rate (`fakes.json` `steady`), the same at 4, 8 and 11 fakes (the gap is the window
+  edges, not growing with N), and the 12-instance run read host `send_errors` 0 mid-session.
 - Relay fan-out is N·(N−1)·9.5 msg/s as predicted (11 fakes: 1045 predicted, 1015 measured). Host
   game traffic at 12 players: ~3.2 KB/s out, ~1.3 KB/s in.
 - **Frame time never got near doubling.** It rose ~0.4-0.55 ms (to ~2.2 ms, ~450 fps uncapped) and
@@ -325,7 +328,16 @@ now comes from `kmp_net::wire::modded_game_proto`, shared by kmp-loader and kmp-
   slots 0..11 (`nplayer::MAX_SLOT` 11; ids 800..898), so `MAX_PLAYERS` = 12. The 13-player run
   shows the hard cap working: the 12th fake got kmp `Full` and the other 11 played on.
 
+### soak-1797014608: aborted at launch (my own fault)
+
+- A `tail -f` I ran on `soak.log` locked the file, so the script's first log write after the rig
+  launch threw and it tore down. isolation.txt clean (registry restored, audio peak 0, no process
+  left). The log writer now ignores write errors.
+
 ### Real instances: 12 game processes, one session (run-1797016961)
+
+- Loader 1dcae0a4... (the same build as the ladder: default still 4, `--max-players 12` passed).
+  The final build 472b2004... (default 8) ran only the 7-fake confirmation soak.
 
 - `kmp-rig launch --count 12 --fps 30 --max-players 12 --profile-prefix kmpx`, then
   `drive.py join 12`. RAM: 12 instances took ~15 GB private (system free 36 → 28 GB); GPU
