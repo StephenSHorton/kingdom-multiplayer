@@ -383,6 +383,27 @@ unsafe fn leave(rt: &Runtime, tok: Tok) {
     });
 }
 
+/// Leaves the scope when dropped, so a panic (or a foreign unwind) between `enter` and the end of
+/// the scoped call can never leave `playerTwo` swapped or a context pushed: the per-tick
+/// invariant only repairs `playerTwo` while `SWAP_DEPTH` is 0, so a leaked swap would never heal.
+struct ScopeGuard<'a> {
+    rt: &'a Runtime,
+    tok: Option<Tok>,
+}
+
+impl Drop for ScopeGuard<'_> {
+    fn drop(&mut self) {
+        BYPASS.with(|b| b.set(0));
+        if let Some(t) = self.tok.take() {
+            unsafe { leave(self.rt, t) };
+        }
+    }
+}
+
+unsafe fn enter_guard(rt: &Runtime, ctx: Ctx, pk: Option<Ptr>) -> ScopeGuard<'_> {
+    ScopeGuard { rt, tok: Some(enter(rt, ctx, pk)) }
+}
+
 unsafe fn p2_addr(rt: &Runtime, kingdom: Ptr) -> Option<usize> {
     let off = OFF_P2.load(Ordering::Relaxed);
     if off != 0 {
@@ -649,8 +670,8 @@ fn note_exc(e: &str) {
 /// Runs `method` on `this` through `il2cpp_runtime_invoke` (a managed exception comes back as a
 /// value, so the swap is always undone) under `ctx`. The hook sees `bypass` and calls through.
 unsafe fn scoped_invoke(rt: &Runtime, plan: (Ctx, Option<Ptr>), bypass: u8, method: Ptr, this: Ptr, args: &mut [*mut c_void]) -> Result<Ptr, String> {
-    let tok = match catch_unwind(AssertUnwindSafe(|| enter(rt, plan.0, plan.1))) {
-        Ok(t) => t,
+    let guard = match catch_unwind(AssertUnwindSafe(|| enter_guard(rt, plan.0, plan.1))) {
+        Ok(g) => g,
         Err(_) => return Err("enter panicked".into()),
     };
     if plan.1.is_some() {
@@ -659,8 +680,8 @@ unsafe fn scoped_invoke(rt: &Runtime, plan: (Ctx, Option<Ptr>), bypass: u8, meth
     C_SCOPED_DISPATCH.fetch_add(1, Ordering::Relaxed);
     BYPASS.with(|b| b.set(bypass));
     let r = rt.invoke(method, this, args);
-    BYPASS.with(|b| b.set(0));
-    let _ = catch_unwind(AssertUnwindSafe(|| leave(rt, tok)));
+    // Clears BYPASS and leaves the scope (also on unwind).
+    drop(guard);
     if let Err(e) = &r {
         let _ = catch_unwind(|| note_exc(e));
     }
@@ -979,6 +1000,12 @@ pub(crate) fn on_ctrl(n: &mut coop::Net, from: u16, b: &[u8]) {
         (Sess::Client(_), Some(&OP_PUPPET)) if b.len() >= 8 => {
             let id = i16::from_le_bytes([b[2], b[3]]);
             let x = f32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+            // A puppet may only take an id from a P3+ block: registering it under any other id
+            // (901, a world object) would replace that object in NetworkPostbox.
+            if !is_puppet_id(id) || b[1] > MAX_SLOT || Some(b[1]) == n.np.my_slot {
+                coop::push_event(n, format!("host: puppet for slot {} as id {id} refused (not a puppet id / own slot)", b[1]));
+                return;
+            }
             n.np.puppet_queue.push_back((b[1], id, x));
             coop::push_event(n, format!("host: puppet for slot {} as id {id} at x {x:.2}", b[1]));
         }
@@ -1088,7 +1115,13 @@ unsafe fn admit_next(rt: &Runtime) {
                 p
             }
             Err(e) => {
-                error!("np: cannot create the host monarch for slot {slot}: {e}");
+                // The peer is already off the queue: free its slot so it does not stay reserved
+                // forever (the peer stays connected but is never admitted).
+                error!("np: cannot create the host monarch for slot {slot}: {e}; peer {k} not admitted");
+                if let Some(n) = lock(&NET).as_mut() {
+                    n.np.slots.remove(&k);
+                    coop::push_event(n, format!("peer {k}: refused (no host monarch for slot {slot})"));
+                }
                 return;
             }
         },
@@ -1106,9 +1139,9 @@ unsafe fn admit_next(rt: &Runtime) {
     route_raw(k, &[1, 0, 20]);
     // Server_HandleOnConnect for the joiner: its "already connected" check reads the raw flag.
     set_bool(rt, r, "host_hasClientConnected", false);
-    let tok = enter(rt, Ctx { peer: k, slot, join: true }, Some(pk));
+    let guard = enter_guard(rt, Ctx { peer: k, slot, join: true }, Some(pk));
     let res = invoke_inst(rt, r, "Server_HandleOnConnect", &mut []);
-    leave(rt, tok);
+    drop(guard);
     set_bool(rt, r, "host_hasClientConnected", true);
     info!("np: peer {k} slot {slot}: Server_HandleOnConnect under join scope -> {res:?}");
 }
@@ -1149,9 +1182,9 @@ pub unsafe fn tick_host(rt: &Runtime) {
 
 /// Host: runs the game's session-request handler for the first peer under its join scope.
 pub unsafe fn first_accept_scope<R>(rt: &Runtime, peer: u16, f: impl FnOnce() -> R) -> R {
-    let tok = enter(rt, Ctx { peer, slot: 1, join: true }, None);
+    let guard = enter_guard(rt, Ctx { peer, slot: 1, join: true }, None);
     let r = f();
-    leave(rt, tok);
+    drop(guard);
     r
 }
 

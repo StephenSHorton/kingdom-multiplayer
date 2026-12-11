@@ -29,6 +29,8 @@ pub enum HookError {
     RelocOutOfRange { offset: usize },
     NoNearMemory,
     Protect,
+    /// A suspended thread stayed inside the bytes to patch on every attempt; nothing was written.
+    Busy,
 }
 
 impl std::fmt::Display for HookError {
@@ -282,7 +284,11 @@ pub unsafe fn write_code(target: usize, bytes: &[u8], expect: &[u8], single_insn
             }
         }
     } else {
-        write_suspended(target, bytes);
+        if !write_suspended(target, bytes) {
+            let mut tmp = 0u32;
+            VirtualProtect(target as *mut c_void, n, old, &mut tmp);
+            return Err(HookError::Busy);
+        }
         WriteMode::Suspended
     };
     let mut tmp = 0u32;
@@ -295,7 +301,9 @@ pub unsafe fn write_code(target: usize, bytes: &[u8], expect: &[u8], single_insn
 const MAX_THREADS: usize = 4096;
 
 /// Suspends every other thread, waits until none is inside `(target, target+len)`, writes, resumes.
-unsafe fn write_suspended(target: usize, bytes: &[u8]) {
+/// Returns false (nothing written) if some thread was inside the range on every attempt: writing
+/// anyway could resume that thread in the middle of the new bytes.
+unsafe fn write_suspended(target: usize, bytes: &[u8]) -> bool {
     // Allocated BEFORE any thread is suspended.
     let mut handles: Vec<HANDLE> = Vec::with_capacity(MAX_THREADS);
     let me = GetCurrentThreadId();
@@ -303,7 +311,7 @@ unsafe fn write_suspended(target: usize, bytes: &[u8]) {
     let lo = target as u64;
     let hi = (target + bytes.len()) as u64;
     let mut ctx: Box<Context64> = Box::new(Context64 { bytes: [0; 1232] });
-    for attempt in 0..200u32 {
+    for _attempt in 0..200u32 {
         handles.clear();
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
         if snap != INVALID_HANDLE_VALUE && !snap.is_null() {
@@ -338,19 +346,20 @@ unsafe fn write_suspended(target: usize, bytes: &[u8]) {
                 }
             }
         }
-        if !inside || attempt == 199 {
+        if !inside {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), target as *mut u8, bytes.len());
         }
         for &h in &handles {
             ResumeThread(h);
             CloseHandle(h);
         }
-        if !inside || attempt == 199 {
-            return;
+        if !inside {
+            return true;
         }
         SUSPEND_RETRIES.fetch_add(1, Ordering::Relaxed);
         Sleep(1);
     }
+    false
 }
 
 /// Restores the original bytes (the trampoline memory is leaked on purpose: a thread may still
