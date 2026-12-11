@@ -1,0 +1,123 @@
+# Co-op rules and difficulty (M6)
+
+Code: `crates/kmp-loader/src/rules.rs`. Plan: [N-PLAYER.md](N-PLAYER.md) §3.5, §4 and §5. This file records what was built, the choices made, and what was proven live.
+
+## When the rules act
+
+Every rule is decided **on the host**. It acts only while this instance is a kmp host with at least one caught-up client (a "session"). Before the first client catches up, in solo play and with the seam hooks off (normal launches, `coop_hooks = false`), every hook calls the game unchanged.
+
+Hooks are installed with the M3 seam hooks at `post_init` (before game code runs), are resolved by name, and each has one native body (usym check: `Kingdom.GetCrownsLeft`, `BoatSailPosition.CanPay`, `EnemyManager.AddEnemies`, `EnemyManager.GetEnemies(5)`, `DogSpawn.OnTriggerEnter2D`, `SteedSpawn.SpawnSteed`). A hook that fails to install leaves its rule off and logs an error; the others still work. Every hook body runs in `catch_unwind` and falls back to the game's own answer.
+
+## Config (`kmp.toml`, host side)
+
+```toml
+[rules]
+any_crown_loss = true
+all_aboard = true
+extras_host_only = true
+
+[difficulty]
+enabled = true
+baseline_players = 2
+wave_per_extra_player = 0.25
+boss_per_extra_player = 0.15
+stealer_per_extra_player = 0.0
+max_multiplier = 2.0
+```
+
+- The config parser now reads floats (`0.25`). A value out of range (per-player factor outside 0..5, `max_multiplier` outside 1..10, `baseline_players` outside 1..64) is ignored with a warning, and the default stays.
+- The ctl command `rules {set:{...}}` changes these at runtime (tests).
+- Not built, so there is no key for them: spawn interval (`Wave.SpawnDuration` is a shared asset field), coin or income scaling, a separate blood-moon factor. Red-moon waves are built by the same `GetEnemies`, so they get the same per-category factor.
+
+## 1. Lose when any crown is lost
+
+The game decides a crown loss in `Enemy.HandleCrownLoss(Damageable, Crown, IUnitController)`. It runs when a foe carries a crown off. It loses when:
+- not in an MP challenge and `Kingdom.GetCrownsLeft() == 0`;
+- in an MP challenge and `GetCrownsLeft() <= 1`;
+- or P2 is not active and P1 has no crown.
+
+It then picks the outcome (cave loss, `LossReload` with a Greed queen, or `Game.Lose`), and the game broadcasts the loss to clients.
+
+`GetCrownsLeft` has exactly two callers, both in `HandleCrownLoss`. The vanilla body counts only P1 and P2, each through `hasCrown` or `droppedP1Crown`/`droppedP2Crown` not held by a foe.
+
+**Rule (postfix on `GetCrownsLeft`, session only).** Our answer is 0 when **more monarchs lack a crown than dropped crowns lie on the ground**, and the monarch count otherwise.
+- Monarchs: host, real P2 (if a client holds slot 1), and every admitted P3+ (host-side Pk).
+- A dropped crown counts while it is active, a regular crown (`crownType == Regular`), and not `heldByFoe`.
+
+So:
+- a crown lying on the ground keeps its owner in play;
+- once a foe holds it, the game's own lose branch fires (0 == 0, and 0 ≤ 1 in a challenge) and its own outcome selection runs.
+
+Why a count and not "whose crown is this": Pk monarchs carry `playerId = 1` (N-PLAYER §3.1), so `Crown.AssignDroppedCrown(1)` stores a Pk's crown in the single `droppedP2Crown` slot and sets the owner as P2. The per-slot side table from §3.1 is therefore not needed for the lose rule. The count is independent of who owns which crown. Every call logs the vanilla and the ruled value, each monarch's crown state, and every crown object (x, type, foe, active, owner).
+
+Still open: picking up a Pk's dropped crown again. That needs the §3.1 side table for `GetDroppedCrown` and is M5 work. The any-crown rule does not need it.
+
+## 2. All aboard to sail
+
+`BoatSailPosition.CanPay(Player)` (a `Payable.CanPay` override, so every vtable call lands in the one body) checks, in order:
+1. the base `Payable.CanPay`;
+2. a boat at the wharf (`_boat != null`);
+3. P1's x distance to the sail point against `playerPayDistance`;
+4. P2's distance if P2 is active.
+
+**Rule (postfix, session only).** If vanilla says yes, every monarch (host, P2, P3+) must also be within `playerPayDistance` of the sail point (`x + playerPayPointOffset.x`). The decision is logged on each change, with the distance per slot.
+
+Moving P3+ with the boat to the next island, and placing them there (`CampaignSaveData.ApplyStartPosition`), is not built. That is post-sail Pk placement and per-peer re-sync (M5).
+
+## 3. Dog and special steed: host only
+
+Stephen's decision: "Only one player (host) gets dog + special steed; P3+ get default mounts."
+
+**Choice:** `extras_host_only = true` (the default) applies this literally, including to vanilla P2. `false` restores vanilla P2's own dog and special steed. P3+ never get either.
+
+**Dog.** The dump shows how a dog is freed:
+- `DogSpawn.OnTriggerEnter2D` (host only; it checks `HasWorldAuth`) fires when a thrown coin (`DroppableCurrency`) hits the cage.
+- It disables the cage's collider and calls `FreeDog(coin.dropper == playerTwo ? 1 : 0)`.
+- It then sends `RecvDogFree` to the client.
+
+Hooking `FreeDog` would leave the collider disabled and the clients out of step. The rule is therefore a **prefix on `OnTriggerEnter2D`**. A coin whose dropper is P2 (with `extras_host_only`) or any P3+ is ignored before the trigger does anything: nothing is freed, nothing is sent, and the cage stays usable for the host.
+
+Without the rule, a P3+ coin would free *P1's* dog: the dropper is not `playerTwo`, so the index is 0.
+
+**Special steed.** `SteedType` has P1 and P2 variants of the per-player special steeds (Griffin, Warhorse, Wolf, Stag, Kelpie, Reindeer_Norselands). The rule is a prefix on `SteedSpawn.SpawnSteed(Steed prefab)`: with `extras_host_only`, a prefab whose `steedType` is a P2 variant is not spawned. The values are resolved by name from the `SteedType` enum at install. World steeds (Bear, Unicorn and others) stay shared.
+
+**Default mount for P3+.** A P3+ monarch is a clone of P2 together with P2's ridden horse (M4 `clone_monarch`). With `extras_host_only`, P2 never holds a special steed from a spawn, so the clone gets P2's default horse.
+- Open (M5): if P2 rides a shared world steed when Pk is cloned, the clone copies that steed.
+- Not hooked: `ChallengeData.GetChallengeDefaultSteed` (challenge islands only). It runs at challenge start, before any session exists.
+
+## 4. Difficulty scaling
+
+Vanilla co-op does not scale waves with players: neither `GetEnemies` nor `AddEnemies` reads a player count (N-PLAYER §5).
+
+**Formula** (pure, unit-tested), with N = players including the host (1 + caught-up clients) and `extra = max(0, N - baseline_players)`:
+
+`factor(category) = min(1 + per_extra_player(category) * extra, max_multiplier)`; exactly 1.0 when `extra == 0` or difficulty is off.
+
+| Category | `EnemyType` names | Default per extra player |
+|---|---|---|
+| regular | TrollWeak, TrollMedium, ToughTroll, Ogre, Squid, Knight, Archer, Lurker | 0.25 |
+| boss | Boss, KillerBoss, GauntletBoss, Crusher | 0.15 |
+| stealer | Stealer, BossWithStealer | 0.0 (each extra crown is already a new way to lose) |
+| other | Object | never scaled |
+
+With the defaults: N=3 gives ×1.25 regular and ×1.15 bosses; N=4 gives ×1.5 and ×1.3; N≥6 reaches the ×2.0 cap.
+
+**Where.** A prefix on `EnemyManager.AddEnemies(EnemyType, AnimationCurve, int day, float multiplier, List<EnemyBlueprint>, ref string)` multiplies `multiplier` (the 5th argument, on the stack) by the category's factor. It is called once per category by `GetEnemies(Wave, int, int, int, bool)`. The `EnemyType` values are resolved by name at install.
+
+`GetEnemies` is wrapped to log every wave it builds. The log line gives the wave name, the day, N, the three factors, each scaled `AddEnemies` call (multiplier in × factor), and the resulting enemy count per type.
+
+The live count is read when each wave is built, so a join or leave takes effect from the next wave. The `Awake`-copied difficulty fields and the save are untouched.
+
+## Test commands (ctl, docs/TESTING.md)
+
+| cmd | what |
+|---|---|
+| `rules {set?, force_n?}` | Config, session players, wave factors, monarch crowns, crown objects, `has_lost`, ProgramDirector state, counters, last crown/wave/boat decision lines. |
+| `wavecalc {players?:[1,3,..], name?}` | Builds one wave with `GetEnemies` for each player count in the same process, without spawning it, and lists the enemies per type. The comparison uses the same world, seed and day. |
+| `wavespawn {name?}` | Spawns a wave now (`SpawnWaveImmediate`; `debugWave`, else the named or first regular `Wave` asset). |
+| `crownloss {slot, phase}` | Host only. `drop`: that monarch loses its crown (`Player.LoseCrownDebug`). `steal`: **forced** steal. A foe takes the nearest dropped crown (`set_heldByFoe(true)`) and the game's own `Enemy.HandleCrownLoss` runs on a live `Enemy`, so the rule hook decides. |
+| `boat {force_boat?}` | For each `BoatSailPosition`: sail x, pay distance, distance per slot, vanilla `CanPay(host)` (rule bypassed) and the ruled one. `force_boat` points `_boat` at a live object for the single synchronous probe and restores it at once (labelled forced). |
+
+## Live results
+
+See the "M6 live" section below (filled in from the rig runs).

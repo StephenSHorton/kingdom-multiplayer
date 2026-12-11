@@ -701,6 +701,10 @@ pub unsafe fn install(rt: &Runtime) -> Result<usize, String> {
     }
     // M4: N-player host hooks (dispatch context, join scope, id remap, flag getters).
     report.extend(crate::nplayer::install(rt));
+    // M6: rules + difficulty (pass-through outside a hosted session).
+    if let Some(sh) = crate::shared() {
+        report.extend(crate::rules::install(rt, &sh.cfg.rules));
+    }
     let _ = INSTALL_REPORT.set(report);
     INSTALLED.store(true, Ordering::Release);
     register_commands();

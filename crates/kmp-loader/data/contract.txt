@@ -163,3 +163,35 @@ method opt UnityEngine.CoreModule.dll UnityEngine GameObject GetComponentsInChil
 class  opt Assembly-CSharp.dll - Persistent
 method opt UnityEngine.CoreModule.dll UnityEngine Object DestroyImmediate 1
 field  opt Assembly-CSharp.dll - Player _steed
+# --- M6 rules + difficulty (rules.rs). Enum values (EnemyType, SteedType) are read by name.
+method opt Assembly-CSharp.dll - Kingdom GetCrownsLeft 0
+method opt Assembly-CSharp.dll - Enemy HandleCrownLoss 3
+field  opt Assembly-CSharp.dll - Enemy damageable
+method opt Assembly-CSharp.dll - Player get_hasCrown 0
+method opt Assembly-CSharp.dll - Player LoseCrownDebug 0
+method opt Assembly-CSharp.dll - Crown get_heldByFoe 0
+method opt Assembly-CSharp.dll - Crown set_heldByFoe 1
+method opt Assembly-CSharp.dll - Crown get_owningPlayer 0
+field  opt Assembly-CSharp.dll - Crown crownType
+method opt Assembly-CSharp.dll - BoatSailPosition CanPay 1
+field  opt Assembly-CSharp.dll - BoatSailPosition _boat
+field  opt Assembly-CSharp.dll - Payable playerPayDistance
+field  opt Assembly-CSharp.dll - Payable playerPayPointOffset
+method opt Assembly-CSharp.dll - Managers get_IsP2Active 0
+method opt Assembly-CSharp.dll - EnemyManager AddEnemies 6
+method opt Assembly-CSharp.dll - EnemyManager GetEnemies 5
+method opt Assembly-CSharp.dll - EnemyManager GetEnemies 2
+method opt Assembly-CSharp.dll - EnemyManager SpawnWaveImmediate 1
+field  opt Assembly-CSharp.dll - EnemyManager debugWave
+field  opt Assembly-CSharp.dll - Managers enemies
+field  opt Assembly-CSharp.dll - Managers game
+field  opt Assembly-CSharp.dll - Managers director
+method opt Assembly-CSharp.dll - Director get_CurrentDayForSpawning 0
+method opt Assembly-CSharp.dll - Game get_HasLost 0
+field  opt Assembly-CSharp.dll - Wave type
+field  opt Assembly-CSharp.dll - EnemyBlueprint type
+method opt Assembly-CSharp.dll - DogSpawn OnTriggerEnter2D 1
+field  opt Assembly-CSharp.dll - Droppable dropper
+method opt Assembly-CSharp.dll - SteedSpawn SpawnSteed 1
+field  opt Assembly-CSharp.dll - Steed steedType
+method opt UnityEngine.CoreModule.dll UnityEngine Resources FindObjectsOfTypeAll 1

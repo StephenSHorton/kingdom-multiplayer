@@ -8,8 +8,11 @@ import pathlib, re, sys, collections
 
 root = pathlib.Path(__file__).resolve().parent.parent
 contract = root / 'crates' / 'kmp-loader' / 'data' / 'contract.txt'
-methods_tsv = root / 'dump' / 'index' / 'methods.tsv'
-ilspy = root / 'dump' / 'ilspy-cs'
+import os
+# KMP_DUMP: a dump/ folder elsewhere (a git worktree has none of its own).
+dump = pathlib.Path(os.environ['KMP_DUMP']) if os.environ.get('KMP_DUMP') else root / 'dump'
+methods_tsv = dump / 'index' / 'methods.tsv'
+ilspy = dump / 'ilspy-cs'
 
 def argc(sig):
     inner = sig[sig.index('(') + 1:sig.rindex(')')].strip()

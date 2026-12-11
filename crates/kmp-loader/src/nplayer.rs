@@ -436,6 +436,11 @@ fn pk_of(slot: u8) -> Option<Ptr> {
     lock(&PK).iter().find(|x| x.0 == slot).map(|x| x.1 as Ptr)
 }
 
+/// Host: every Pk by slot (M6 rules count them as monarchs).
+pub fn pk_list() -> Vec<(u8, Ptr)> {
+    lock(&PK).iter().map(|x| (x.0, x.1 as Ptr)).collect()
+}
+
 unsafe fn unity_class(rt: &Runtime, name: &str) -> Option<Ptr> {
     rt.class("UnityEngine.CoreModule.dll", "UnityEngine", name)
 }
