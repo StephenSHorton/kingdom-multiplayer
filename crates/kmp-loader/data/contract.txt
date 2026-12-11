@@ -193,5 +193,7 @@ field  opt Assembly-CSharp.dll - EnemyBlueprint type
 method opt Assembly-CSharp.dll - DogSpawn OnTriggerEnter2D 1
 field  opt Assembly-CSharp.dll - Droppable dropper
 method opt Assembly-CSharp.dll - SteedSpawn SpawnSteed 1
+method opt Assembly-CSharp.dll - Game SendLoseToClient 0
+method opt Assembly-CSharp.dll - Game Recv_ClientsideLose 0
 field  opt Assembly-CSharp.dll - Steed steedType
 method opt UnityEngine.CoreModule.dll UnityEngine Resources FindObjectsOfTypeAll 1

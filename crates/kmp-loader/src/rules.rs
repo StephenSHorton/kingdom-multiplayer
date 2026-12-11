@@ -410,12 +410,30 @@ static T_ADD: AtomicUsize = AtomicUsize::new(0);
 static T_GETEN: AtomicUsize = AtomicUsize::new(0);
 static T_DOG: AtomicUsize = AtomicUsize::new(0);
 static T_STEED: AtomicUsize = AtomicUsize::new(0);
+static T_LOSE_SEND: AtomicUsize = AtomicUsize::new(0);
+static T_LOSE_RECV: AtomicUsize = AtomicUsize::new(0);
+/// Observation only: the game's own lose RPC (host `SendLoseToClient`, client `Recv_ClientsideLose`).
+static C_LOSE_SENT: AtomicUsize = AtomicUsize::new(0);
+static C_LOSE_RECV: AtomicUsize = AtomicUsize::new(0);
 
 type CrownsFn = unsafe extern "C-unwind" fn(Ptr, *const c_void) -> i32;
 type CanPayFn = unsafe extern "C-unwind" fn(Ptr, Ptr, *const c_void) -> bool;
 type AddFn = unsafe extern "C-unwind" fn(Ptr, i32, Ptr, i32, f32, Ptr, *mut Ptr, *const c_void);
 type GetEnFn = unsafe extern "C-unwind" fn(Ptr, Ptr, i32, i32, i32, u8, *const c_void) -> Ptr;
 type ObjArgFn = unsafe extern "C-unwind" fn(Ptr, Ptr, *const c_void);
+type VoidFn = unsafe extern "C-unwind" fn(Ptr, *const c_void);
+
+unsafe extern "C-unwind" fn h_lose_send(this: Ptr, mi: *const c_void) {
+    let n = C_LOSE_SENT.fetch_add(1, Ordering::Relaxed) + 1;
+    let _ = catch_unwind(|| info!("rules: host Game.SendLoseToClient #{n} (game over goes to clients)"));
+    tramp!(T_LOSE_SEND, VoidFn)(this, mi);
+}
+
+unsafe extern "C-unwind" fn h_lose_recv(this: Ptr, mi: *const c_void) {
+    let n = C_LOSE_RECV.fetch_add(1, Ordering::Relaxed) + 1;
+    let _ = catch_unwind(|| info!("rules: client Game.Recv_ClientsideLose #{n} (host said game over)"));
+    tramp!(T_LOSE_RECV, VoidFn)(this, mi);
+}
 
 /// The any-crown rule's answer, or None (vanilla) outside a session or with the rule off.
 unsafe fn decide_crowns(rt: &Runtime, vanilla: i32) -> Option<i32> {
@@ -689,6 +707,8 @@ pub unsafe fn install(rt: &Runtime, initial: &RulesConfig) -> Vec<String> {
     hook("EnemyManager", "GetEnemies", 5, h_geten as *const () as usize, &T_GETEN);
     hook("DogSpawn", "OnTriggerEnter2D", 1, h_dog as *const () as usize, &T_DOG);
     hook("SteedSpawn", "SpawnSteed", 1, h_steed as *const () as usize, &T_STEED);
+    hook("Game", "SendLoseToClient", 0, h_lose_send as *const () as usize, &T_LOSE_SEND);
+    hook("Game", "Recv_ClientsideLose", 0, h_lose_recv as *const () as usize, &T_LOSE_RECV);
     INSTALLED.store(true, Ordering::Release);
     register_commands();
     report
@@ -788,7 +808,9 @@ fn cmd_rules(req: &Json) -> Json {
             .with("dog_blocked", C_DOG_BLOCKED.load(Ordering::Relaxed))
             .with("steed_skipped", C_STEED_SKIPPED.load(Ordering::Relaxed))
             .with("add_enemies_scaled", C_ADD_SCALED.load(Ordering::Relaxed))
-            .with("waves_built", C_WAVES.load(Ordering::Relaxed)),
+            .with("waves_built", C_WAVES.load(Ordering::Relaxed))
+            .with("lose_sent", C_LOSE_SENT.load(Ordering::Relaxed))
+            .with("lose_received", C_LOSE_RECV.load(Ordering::Relaxed)),
     );
     j.set("last_crowns", lock(&LAST_CROWNS).clone());
     j.set("last_wave", lock(&LAST_WAVE).clone());
