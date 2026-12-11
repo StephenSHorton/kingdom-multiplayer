@@ -8,9 +8,10 @@ It is a native `version.dll` proxy (Rust, no dependencies) that loads with the g
 classes and methods by name at runtime, and keeps the game's own replication. It adds its own
 transport, session and router layer underneath it so that more than one remote player can join.
 
-> **Status: in development, not released.** The loader, test rig and transport are done. N-player
-> sessions, the host/join flow and the game rules below are still being built. Nothing here is
-> ready to play yet.
+> **Status: 0.1.0 release candidate, not published.** N-player sessions, the rules below and the
+> Steam lobby flow are built and tested with several game copies on one PC (up to 12 players
+> joined and walking, gameplay up to 6). A real join between two Steam accounts on two PCs has
+> **not been tested yet**; see [Known limitations](#known-limitations).
 
 **AI-assisted.** This project was written with AI assistance (Anthropic's Claude).
 **Unofficial:** not affiliated with or endorsed by Raw Fury, Fury Studios, noio or Coatsink.
@@ -35,7 +36,7 @@ These are the rules the mod is built to (host decides, everyone follows):
 - **One dog, a steed each.** Only the host gets the dog. Every player gets their own steed, like
   vanilla 2-player mode, special steeds included.
 - **Difficulty scales with player count** on the host (configurable, conservative default).
-- **Player cap** is configurable; the default is whatever testing shows the game holds up to.
+- **Player cap** is configurable: default 8, hard limit 12 (`max_players`).
 
 ## Install
 
@@ -74,39 +75,82 @@ Double-click `Uninstall.bat` (`tools\uninstall.ps1`). It:
 - with `-RemoveUserData`, also deletes the whole `%LOCALAPPDATA%\kingdom-multiplayer` folder (config,
   logs, and on a developer PC the test rig's profiles and runs).
 
-To go back to vanilla by hand: delete `version.dll` from the game folder.
+To go back to vanilla by hand: delete `version.dll` from the game folder (or set `enabled = false`
+in `kmp.toml`). Your campaign saves are the game's own; the mod never writes them in a different
+format, so they keep working without it.
 
 ## Hosting and joining
 
-> **TODO:** to be written when the in-game host/join flow is final (Steam lobby, invites, late join,
-> version check between players). Everyone will need the same mod version.
+Everyone needs the same mod version and the same game build (Steam keeps the game updated; the
+mod refuses a player whose game files differ from the host's). You play through the game's own
+online co-op menu; the mod turns that 2-player lobby into an N-player one underneath.
 
 ### Host
 
-> **TODO:** steps to host a game.
+1. Start (or load) a campaign as usual.
+2. Open the game's online co-op option and host, as in vanilla 2-player online play. The mod
+   creates a **friends-only** Steam lobby with room for `max_players` (default 8).
+3. Invite friends with the game's invite button, or through the Steam overlay (Shift+Tab, then
+   right-click a friend > Invite to game). The pause menu's co-op panel shows who is in, for
+   example `Ana +2  4/8`.
+
+Players can join while you play. They join one at a time: each new player waits for the
+previous one to finish loading the world. When someone leaves, their monarch is removed and their
+slot opens for the next joiner.
 
 ### Join
 
-> **TODO:** steps to join a friend's game.
+1. Accept the Steam invite (or join through your Steam friends list).
+2. The game loads the host's kingdom and then lets you pick your look (skin).
+3. If the lobby is not a kingdom-multiplayer game, uses another mod version, or is full, the game
+   shows a one-line message ("Can't join: ...") and nothing else happens.
 
 ## Configuration
 
-`%LOCALAPPDATA%\kingdom-multiplayer\kmp.toml` (plain `key = value` lines, `#` comments). Changes take
-effect on the next game start.
+`%LOCALAPPDATA%\kingdom-multiplayer\kmp.toml` (plain `key = value` lines, `#` comments,
+`[section]` headers). Changes take effect on the next game start. Only the **host's** `[rules]`
+and `[difficulty]` matter in a session.
 
 | Key | Default | What it does |
 |---|---|---|
 | `enabled` | `true` | `false` turns the mod into a plain `version.dll` proxy; the game runs vanilla. |
+| `coop_hooks` | `true` | The co-op hooks. They do nothing until you host or join. `false` = vanilla game (and vanilla online co-op with vanilla players). |
+| `max_players` | `8` | Most players a host accepts, host included. Hard limit 12; higher values are clamped. Also the Steam lobby's member limit. |
 | `log_max_kb` | `4096` | Rotate `logs\kmp.log` at this size (keeps 3). |
 | `mute_audio` | `false` | Mutes the game. For the test rig. |
-| `tick_hooks` | `false` | Loader self-test: logs per-second Update counters. (The installer's file sets `false`; a `kmp.toml` the loader writes itself still defaults to `true`, TODO.) |
+| `tick_hooks` | `false` | Loader self-test: logs per-second Update counters. |
 | `ctl_port` | `0` | Localhost control channel for the test rig (127.0.0.1 only, 0 = off). |
-| `player_cap` | TODO | Most players a host accepts. |
-| `difficulty_*` | TODO | Host-side difficulty scaling per extra player. |
+| `[rules] any_crown_loss` | `true` | The run is lost when any player's crown is lost (`false`: vanilla, lost only when every crown is). |
+| `[rules] all_aboard` | `true` | The boat sails only when every player is at the sail point. |
+| `[rules] extras_host_only` | `true` | Only the host can free the dog (`false`: player 2 keeps vanilla's dog; players 3+ never get one). Steeds are never limited. |
+| `[difficulty] enabled` | `true` | Scale enemy waves with the player count. |
+| `[difficulty] baseline_players` | `2` | Player count that gets vanilla waves. |
+| `[difficulty] wave_per_extra_player` | `0.25` | Extra regular-wave enemies per player above the baseline (0.25 = +25% each). |
+| `[difficulty] boss_per_extra_player` | `0.15` | The same for boss waves. |
+| `[difficulty] stealer_per_extra_player` | `0.0` | The same for crown stealers (off by default). |
+| `[difficulty] max_multiplier` | `2.0` | Upper bound of the wave factor. |
 
-> **TODO:** final multiplayer keys and defaults land with the host/join UI and the player-count soak.
+The wave factor is `min(1 + per_extra_player * (players - baseline_players), max_multiplier)`;
+with the defaults 4 players get 1.5x regular waves, 6 or more get 2x.
 
 The environment variable `KMP_DISABLE=1` also turns the mod off for one launch.
+
+## Known limitations
+
+- **Real two-PC Steam join not yet verified.** Hosting a real Steam lobby, its tags, the player
+  cap and the join gates ran on one PC with one Steam account; packets have never crossed the
+  Steam transport between two accounts. The first real test may find problems.
+- **Sailing to the next island is not proven with more than two players.** All-aboard blocking
+  works; the arrival on the next island and the world re-sync for players 3+ are not done.
+- Players 3+ swapping to a different steed at a stable is not proven (each player does have their
+  own steed).
+- Gameplay (recruiting, building, game over) is tested with up to 6 players; 7-12 players are
+  tested joining and walking only.
+- No split screen; online only. Everyone must run the same mod version and game build.
+- Players running the mod cannot play online with vanilla players (on purpose: the handshake
+  refuses them). Set `coop_hooks = false` to play vanilla online co-op.
+- The game's own 2-player save records belong to the host and player 2; players 3+ have no
+  campaign record of their own.
 
 ## Game updates
 
@@ -134,6 +178,13 @@ The mod never patches game files and finds everything it uses by name when the g
 - **Installer says another mod owns version.dll:** see [Install](#install). Only one `version.dll`
   mod can load.
 - **Installer says the game is running:** close it (check Task Manager for `KingdomTwoCrowns.exe`).
+- **"Can't join: that game is not running kingdom-multiplayer":** the host has no mod, an
+  older/newer mod version, or `coop_hooks = false`. Everyone installs the same release.
+- **"Can't join: game is full (N/N)":** the host's `max_players` is reached.
+- **A friend sits in the lobby and then gets the game's "connection failed" message:** they have
+  no mod (or `coop_hooks = false`); vanilla players are refused after about 20 s.
+- **Joining takes a while:** joins are one at a time; a joiner waits until the previous one has
+  loaded the world.
 - **Game crashes or misbehaves:** set `enabled = false` in `kmp.toml` (or uninstall) and check that
   it goes away, then report it with `kmp.log` and `Player.log` attached.
 - **Uninstaller says a file changed:** another tool replaced `version.dll` after install. Remove it
