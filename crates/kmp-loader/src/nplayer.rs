@@ -377,6 +377,9 @@ impl NpNet {
                     self.st.id_window_violations += 1;
                     continue;
                 }
+                if m[0] == 111 {
+                    note_client_drop(fslot);
+                }
                 for &p in self.caught.iter() {
                     if p != from {
                         per.entry(p).or_default().push(m.to_vec());
@@ -1632,6 +1635,50 @@ unsafe fn reseed_window(rt: &Runtime, why: &str) {
     }
 }
 
+/// Host: when each slot last spawned a pooled object of its own (a coin it dropped or paid).
+static LAST_DROP: Mutex<[u64; 64]> = Mutex::new([0; 64]);
+/// The game's own `Droppable._exceptDropperCooldown` default.
+const DROPPER_COOLDOWN_MS: u64 = 1500;
+
+fn note_client_drop(slot: u8) {
+    if let Some(t) = lock(&LAST_DROP).get_mut(slot as usize) {
+        *t = tick_ms();
+    }
+}
+
+static T_PICKUP: AtomicUsize = AtomicUsize::new(0);
+pub static C_PICKUP_REFUSED: AtomicU64 = AtomicU64::new(0);
+type PickupFn = unsafe extern "C-unwind" fn(Ptr, Ptr, *const c_void) -> u8;
+
+/// `Player.TryPickupCoin(coin)`.
+/// - Client: a puppet is a clone of the local monarch, so it ran the local pickup path and
+///   collected (and despawned) coins near another player's monarch. Puppets never pick up; the
+///   host decides and the result arrives as for any remote monarch.
+/// - Host: a coin a slot >= 2 client drops arrives as that client's own pool spawn, without the
+///   dropper the game's cooldown keys on, so Pk collected its own coin at once (the drop came
+///   back to the wallet, no recruit). Pk does not pick up within the game's dropper cooldown of
+///   its client's last drop.
+unsafe extern "C-unwind" fn h_pickup(this: Ptr, coin: Ptr, mi: *const c_void) -> u8 {
+    let refuse = catch_unwind(|| {
+        let me = this as usize;
+        if lock(&PUPPETS).iter().any(|x| x.2 == me) {
+            return true;
+        }
+        let slot = lock(&PK).iter().find(|x| x.1 == me).map(|x| x.0);
+        if let Some(sl) = slot {
+            let t = lock(&LAST_DROP).get(sl as usize).copied().unwrap_or(0);
+            return t != 0 && tick_ms().saturating_sub(t) < DROPPER_COOLDOWN_MS;
+        }
+        false
+    })
+    .unwrap_or(false);
+    if refuse {
+        C_PICKUP_REFUSED.fetch_add(1, Ordering::Relaxed);
+        return 0;
+    }
+    tramp!(T_PICKUP, PickupFn)(this, coin, mi)
+}
+
 static T_POOLREG: AtomicUsize = AtomicUsize::new(0);
 pub static C_POOL_REID: AtomicU64 = AtomicU64::new(0);
 type PoolRegFn = unsafe extern "C-unwind" fn(Ptr, Ptr, i16, *const c_void) -> Ptr;
@@ -1737,6 +1784,13 @@ struct PayHold {
     target: usize,
 }
 static PAY_HOLD: Mutex<Option<PayHold>> = Mutex::new(None);
+
+/// `UnityEngine.Object` bool conversion: false for a destroyed object.
+unsafe fn unity_alive(rt: &Runtime, o: Ptr) -> bool {
+    let Some(k) = unity_class(rt, "Object") else { return true };
+    let Some(m) = rt.methods_named(k, "op_Implicit", 1).into_iter().next() else { return true };
+    rt.invoke(m, std::ptr::null_mut(), &mut [o]).ok().and_then(|b| rt.unbox::<u8>(b)).map(|v| v != 0).unwrap_or(true)
+}
 pub static C_PAY_FRAMES: AtomicU64 = AtomicU64::new(0);
 
 /// `Player.UpdatePayState(payKey, payKeyDown, usingTouch)`, called by the player's own update
@@ -1754,7 +1808,10 @@ unsafe extern "C-unwind" fn h_paystate(this: Ptr, key: bool, down: bool, touch: 
         }
         if h.down_sent && h.target != 0 {
             let cur = crate::shared().and_then(|s| invoke_inst(&s.rt, this, "get_selectedPayable", &mut []).ok()).unwrap_or(std::ptr::null_mut());
-            if cur as usize != h.target {
+            // A payable that was just built is replaced (its object destroyed, Unity's "fake
+            // null"): holding the key into that frame threw inside UpdatePayState.
+            let alive = !cur.is_null() && crate::shared().map(|s| unity_alive(&s.rt, cur)).unwrap_or(false);
+            if cur as usize != h.target || !alive {
                 info!("np: pay: selected payable changed after {} frames; key released", C_PAY_FRAMES.load(Ordering::Relaxed));
                 *g = None;
                 return None;
@@ -1792,6 +1849,7 @@ pub unsafe fn install_m5(rt: &Runtime) -> Vec<String> {
     hook("UNetRouter", "RecvP2SelectSkin", 1, h_skin as *const () as usize, &T_SKIN);
     hook("NetworkPostbox", "RefreshStorage", 0, h_refresh as *const () as usize, &T_REFRESH);
     hook("Pool", "RegisterPoolInstance", 2, h_poolreg as *const () as usize, &T_POOLREG);
+    hook("Player", "TryPickupCoin", 1, h_pickup as *const () as usize, &T_PICKUP);
     hook("UNetRouter", "RecvLeaveNow", 1, h_leavenow as *const () as usize, &T_LEAVENOW);
     hook("UNetRouter", "Disconnect", 2, h_disconnect as *const () as usize, &T_DISCONNECT);
     hook("Player", "UpdatePayState", 3, h_paystate as *const () as usize, &T_PAYSTATE);
@@ -2245,6 +2303,7 @@ pub(crate) fn net_json(n: &coop::Net) -> Json {
             .with("disconnect_skipped", C_DISCONNECT_SKIPPED.load(Ordering::Relaxed))
             .with("window_reseeds", C_WINDOW_RESEED.load(Ordering::Relaxed))
             .with("pool_reids", C_POOL_REID.load(Ordering::Relaxed))
+            .with("pickups_refused", C_PICKUP_REFUSED.load(Ordering::Relaxed))
             .with("pay_frames", C_PAY_FRAMES.load(Ordering::Relaxed))
             .with("scoped_dispatch", C_SCOPED_DISPATCH.load(Ordering::Relaxed))
             .with("swapped_dispatch", C_SWAPPED_DISPATCH.load(Ordering::Relaxed))

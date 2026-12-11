@@ -196,3 +196,4 @@ method opt Assembly-CSharp.dll - Pool RegisterPoolInstance 2
 class  opt Assembly-CSharp.dll - SkinSelectMessage
 method opt Assembly-CSharp.dll - SkinSelectMessage Deserialize 1
 method opt Assembly-CSharp.dll - UNetRouter SendPlayerData 0
+method opt Assembly-CSharp.dll - Player TryPickupCoin 1
