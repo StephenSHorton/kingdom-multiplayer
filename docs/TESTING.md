@@ -17,7 +17,7 @@ kmp-rig launch --count 2 --dll <your folder>\version.dll
 
 | Command | What it does |
 |---|---|
-| `kmp-rig launch --count N [--ttl 900] [--base-port 47100] [--fps N] [--min-free-gb 12] [--boot-timeout 180] [--settle 15] [--dll <path\to\version.dll>] [--foreground]` | Starts a detached supervisor, then waits until every instance reaches the menu: the title menu (`RunningGame`) with a saved campaign, or the biome select screen (`ShowingSplash`) with a fresh profile. Prints each instance's status and the resource figures. |
+| `kmp-rig launch --count N [--ttl 900] [--base-port 47100] [--fps N] [--min-free-gb 12] [--boot-timeout 180] [--settle 15] [--dll <path\to\version.dll>] [--max-players N] [--foreground]` | Starts a detached supervisor, then waits until every instance reaches the menu: the title menu (`RunningGame`) with a saved campaign, or the biome select screen (`ShowingSplash`) with a fresh profile. Prints each instance's status and the resource figures. |
 | `kmp-rig status` | Shows the run phase, then for each instance: PID, whether it is alive, the control-channel `status` reply, and RAM, CPU and GPU memory. |
 | `kmp-rig cmd <i> '<json>'` | Sends one request line to instance `i` and prints the reply. |
 | `kmp-rig logs <i> [--player] [--tail N]` | Shows the tail of the instance's `kmp.log`, or its `Player.log` with `--player`. |
@@ -92,7 +92,7 @@ M3 co-op commands (registered by `coop.rs` when the seam hooks are installed; de
 
 | cmd | thread | what |
 |---|---|---|
-| `newgame` `{biome?, change?}` | main | at biome select: presses select until the campaign runs (also passes a joiner's skin select) |
+| `newgame` `{biome?, change?, skin?}` | main | at biome select: presses select until the campaign runs. On a joiner it passes the skin select (`skin` = right-steps first) and is done when the selector closes: a joiner stays in ProgramDirector `JoiningGame` for its whole session (vanilla) |
 | `host` `{port}` | main | kmp-net host on 127.0.0.1:port; the game becomes host without a Steam lobby |
 | `join` `{port}` | main | kmp-net client to 127.0.0.1:port; the game joins through its own lobby-entered path |
 | `move` `{dx or x, speed?, ms?}` | main | walks the local monarch |
@@ -106,6 +106,24 @@ M3 co-op commands (registered by `coop.rs` when the seam hooks are installed; de
 Two-instance co-op, in order: `launch --count 2`; `cmd 0 {"cmd":"newgame"}` and `cmd 1 {"cmd":"newgame"}`; wait for `newgame done` in both kmp.logs; `cmd 0 {"cmd":"host","port":47300}`; `cmd 1 {"cmd":"join","port":47300}`; wait for "Successfully caught up to host!" in instance 1's Player.log; `cmd 1 {"cmd":"newgame"}` (skin select); `cmd 1 {"cmd":"move","dx":12}`; compare `status` positions on both. Each session writes `capture.tsv`/`capture.bin` into the instance's home folder (docs/design/CAPTURE-NOTES.md).
 
 Three-instance co-op (M4), in order: `launch --count 3`; `newgame` on 0, 1 and 2, and wait for `newgame done` in all three kmp.logs; give the campaign time after `newgame done` (both passing runs hosted at least 170 s after it: M4 about 170 s, the verifier about 6 min; M4 once saw "Denied incoming join, due to unjoinable activity" in the host Player.log, cause not established); `cmd 0 host`; poll `status` on 0 until `coop.join_available` is true (`host` itself sets it through `Server_OnStart`, so it stays false until then, however long you wait); `cmd 1 join`; wait for "Successfully caught up to host!" in instance 1's Player.log; `cmd 1 newgame` (skin select); wait for `peer 2 slot 1 caught up` in instance 0's kmp.log; `cmd 1 move`; `cmd 2 join` (it is queued and admitted once peer 1 is caught up); wait for the catch-up line in instance 2's Player.log; `cmd 2 newgame`; wait for `slot 2 caught up` in instance 0's kmp.log. Then `status.players` on each instance lists every global slot (`slot`, `x`, `local`/`puppet`); `net.np` on the host has per-peer state and counters (`dispatch_exceptions`, `invariant_fires`, `route_fallback`, `rec_mismatch` must stay 0).
+
+N players (M5), in order: `launch --count N --max-players N` (or more; the cap also sizes the client id windows; without it the loader default 4 refuses a fifth instance); `newgame` on every instance and wait for `newgame done` in each kmp.log; `cmd 0 host`; `cmd 1 join` may follow at once (the host holds a peer while `join_available` is false and admits it when the host is joinable); then for k = 1..N-1: `cmd k join` (k > 1), wait for a new "Successfully caught up to host!" in instance k's Player.log, `cmd k {"cmd":"newgame","skin":k}`, wait for a new `newgame done` in instance k's kmp.log, wait for `slot k caught up` in instance 0's kmp.log. Count lines, do not just grep: every instance already logged `newgame done` once for its own campaign. Joins are serial by design (one joiner at a time; later ones queue).
+
+Checks after the joins: `status.coop.players` on every instance lists every slot with `x`, `coins` (the monarch's wallet) and `model` (MonarchType); `ids {from:700,to:899}` on the host lists only 800/801, 810/811, ... (one id pair per P3+ monarch); `ids` on a client shows its window (`16000..` for slot 1, then equal shares of 16000..32767 by `cap`); `net.np.counters` on the host: `dispatch_exceptions`, `invariant_fires`, `route_fallback`, `rec_mismatch`, `partial_walks`, `id_window_violations` stay 0.
+
+Gameplay drivers (all real input paths, no cheats): coins come from the camp pile near the campfire (ride a client to x -10); `pay` holds the pay key on the client's own monarch (`Player.UpdatePayState`), so standing at the campfire upgrade (x -8 on a fresh campaign) builds the castle; until the castle exists the monarchs cannot leave roughly -83..3. `drop` while riding past a vagrant recruits it (standing still, the monarch picks its own coin up again). Standing next to another monarch, `pay` pays that monarch (`PayablePlayer`): the coins move between wallets.
+
+Leave and rejoin: `cmd k leave` (client): the game's own disconnect, then the kmp session closes 3 s later; the host frees the slot, removes that monarch (and the clients' puppets of it), and a later `newgame` + `join` on the same instance takes the lowest free slot again, including slot 1.
+
+M5 commands:
+
+| Command | Thread | Does |
+|---|---|---|
+| `leave` | main | client: `NetworkBigBoss.Disconnect`, kmp session closed 3 s later, puppets removed |
+| `pay` `{ms?}` | main | holds the local monarch's pay key for `ms` (default 4000) through `Player.UpdatePayState`; released when the selected payable changes |
+| `payables` `{class?, n?}` | main | nearest objects of a Payable class to the local monarch (class, x, distance) |
+| `ids` `{from?, to?}` | main | registered SemiStatic/Dynamic net ids in a range, the id counters and (client) the id window |
+| `throwtest` | main | runs `Int32.Parse("…")` through the scoped dispatch: the FormatException must show in Player.log and `exceptions_relogged` |
 
 M4 commands:
 
