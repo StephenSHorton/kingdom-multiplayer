@@ -10,7 +10,9 @@
 //! `launch` starts a detached supervisor (`kmp-rig supervise ...`) and waits until every
 //! instance reached the main menu (or failed). The supervisor holds the rig mutex
 //! `Global\kingdom-multiplayer-rig` for the whole run, refuses to start while any game is
-//! running, checks the game build, exports the game's registry key and hashes the real save
+//! running, checks the game build, refreshes the rig's own mirror of the game folder
+//! (`%LOCALAPPDATA%\kingdom-multiplayer\rig-game`, see mirror.rs; the Steam folder and its
+//! `version.dll` are only read), exports the game's registry key and hashes the real save
 //! trees (LocalLow/noio, Steam userdata/*/701160), starts each instance with its own
 //! KMP_TEST_PROFILE / KMP_CTL_PORT / KMP_HOME / -logFile / window offset / SteamAppId, watches
 //! audio (emergency session mute), and on `kill`, TTL expiry or all instances exiting: kills
@@ -19,6 +21,7 @@
 //! run (`<rig>/registry-pending.txt`).
 
 mod audio;
+mod mirror;
 mod shot;
 mod state;
 mod sys;
@@ -93,7 +96,7 @@ struct LaunchOpts {
     min_free_gb: f64,
     boot_timeout: u64,
     settle: u64,
-    /// Loader build to install into the game folder after the rig mutex is taken.
+    /// Loader build to install into the rig's mirror (never the Steam folder) after the rig mutex is taken.
     dll: Option<PathBuf>,
     /// `max_players` written into each instance's kmp.toml (0 = leave the loader default).
     max_players: u32,
@@ -169,29 +172,8 @@ fn launch_args(o: &LaunchOpts, run: &Path) -> Vec<String> {
     v
 }
 
-/// Copies the requested loader build into the game folder. Called only while the rig mutex is
-/// held and no game process runs, so no other agent's run can see a half-written or foreign dll.
-/// Records the installed sha256 in `<run>/dll.txt`.
-fn install_dll(src: &Path, game: &Path, run: &Path, log: &Logger) -> Result<(), String> {
-    let want = sys::sha256_file(src)?;
-    let dst = game.join("version.dll");
-    let prev = sys::sha256_file(&dst).unwrap_or_else(|_| "absent".into());
-    if prev != want {
-        let tmp = game.join("version.dll.kmp-rig-tmp");
-        std::fs::copy(src, &tmp).map_err(|e| format!("copy {} -> {}: {e}", src.display(), tmp.display()))?;
-        std::fs::rename(&tmp, &dst).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("rename into {}: {e}", dst.display())
-        })?;
-    }
-    let got = sys::sha256_file(&dst)?;
-    if got != want {
-        return Err(format!("installed version.dll sha256 {got} != source {want}"));
-    }
-    let line = format!("source {}\nsha256 {got}\nprevious {prev}\n", src.display());
-    let _ = std::fs::write(run.join("dll.txt"), &line);
-    log.say(&format!("version.dll installed from {} (sha256 {got}, previous {prev})", src.display()));
-    Ok(())
+fn steam_dll_sha() -> String {
+    sys::sha256_file(&Path::new(GAME_DIR).join("version.dll")).unwrap_or_else(|_| "absent".into())
 }
 
 fn new_run_dir() -> PathBuf {
@@ -446,24 +428,48 @@ fn supervise(o: &LaunchOpts, run: &Path) -> i32 {
     if !running.is_empty() {
         return fail(&mut st, &log, &format!("{GAME_EXE} already running (pids {running:?}); refusing (it may be Stephen's game)"), mutex);
     }
-    let game = PathBuf::from(GAME_DIR);
-    match sys::sha256_file(&game.join("GameAssembly.dll")) {
+    let steam_game = PathBuf::from(GAME_DIR);
+    let steam_dll_before = steam_dll_sha();
+    let _ = std::fs::write(run.join("steam-version-dll.txt"), format!("before {steam_dll_before}\n"));
+    log.say(&format!("Steam game folder version.dll sha256 {steam_dll_before} (never written by the rig)"));
+    let ga_sha = match sys::sha256_file(&steam_game.join("GameAssembly.dll")) {
         Ok(h) => match known_game_builds(KNOWN_BUILDS).into_iter().find(|(_, s)| *s == h) {
-            Some((label, _)) => log.say(&format!("GameAssembly.dll sha256 matches known build {label}")),
+            Some((label, _)) => {
+                log.say(&format!("GameAssembly.dll sha256 matches known build {label}"));
+                h
+            }
             None => return fail(&mut st, &log, &format!("GameAssembly.dll sha256 {h} is not in known_builds.txt (TARGET.md); STOP"), mutex),
         },
         Err(e) => return fail(&mut st, &log, &e, mutex),
+    };
+    // Every instance runs from the rig's own mirror of the game folder (mirror.rs).
+    let game = mirror::mirror_root();
+    match mirror::ensure(&steam_game, &game, GAME_EXE, &ga_sha) {
+        Ok(r) if r.rebuilt => log.say(&format!("mirror {} rebuilt ({}): {} files hard-linked, {} copied", game.display(), r.why, r.linked, r.copied)),
+        Ok(r) => log.say(&format!("mirror {} current ({})", game.display(), r.why)),
+        Err(e) => return fail(&mut st, &log, &format!("mirror build failed: {e}"), mutex),
+    }
+    match sys::sha256_file(&game.join("GameAssembly.dll")) {
+        Ok(h) if h == ga_sha => {}
+        Ok(h) => return fail(&mut st, &log, &format!("mirror GameAssembly.dll sha256 {h} != Steam folder {ga_sha}"), mutex),
+        Err(e) => return fail(&mut st, &log, &e, mutex),
     }
     if let Some(src) = &o.dll {
-        if let Err(e) = install_dll(src, &game, run, &log) {
-            return fail(&mut st, &log, &format!("--dll install failed: {e}"), mutex);
+        match mirror::install_dll(src, &game) {
+            Ok((prev, got)) => {
+                let _ = std::fs::write(run.join("dll.txt"), format!("source {}\ninstalled {}\nsha256 {got}\nprevious {prev}\n", src.display(), game.join("version.dll").display()));
+                log.say(&format!("version.dll installed into the mirror from {} (sha256 {got}, previous {prev})", src.display()));
+            }
+            Err(e) => return fail(&mut st, &log, &format!("--dll install failed: {e}"), mutex),
         }
     } else if let Ok(h) = sys::sha256_file(&game.join("version.dll")) {
-        let _ = std::fs::write(run.join("dll.txt"), format!("source (already installed)\nsha256 {h}\n"));
-        log.say(&format!("version.dll already installed (sha256 {h}); no --dll given"));
+        let _ = std::fs::write(run.join("dll.txt"), format!("source (already in the mirror)\ninstalled {}\nsha256 {h}\n", game.join("version.dll").display()));
+        log.say(&format!("mirror version.dll already installed (sha256 {h}); no --dll given"));
+    } else {
+        return fail(&mut st, &log, &format!("no version.dll in the mirror {}; pass --dll <path>", game.display()), mutex);
     }
-    if !game.join("version.dll").is_file() {
-        return fail(&mut st, &log, "version.dll (kmp-loader) is not installed in the game folder", mutex);
+    if let Err(e) = mirror::check_own_file(&game.join("version.dll")) {
+        return fail(&mut st, &log, &e, mutex);
     }
 
     // Registry backup (PlayerPrefs + Unity Screenmanager values are shared by all instances).
@@ -722,6 +728,8 @@ fn teardown(st: &mut State, log: &Logger, muted: &[u32], before: &std::collectio
     }
     rep += &format!("registry restored: {reg_ok}\naudio: {samples} samples, max session peak {peak_max:.4}, emergency mutes {}\n", muted.len());
     rep += &format!("game processes left: {left:?}\n");
+    let before_dll = std::fs::read_to_string(st.run_dir.join("steam-version-dll.txt")).unwrap_or_default();
+    rep += &format!("Steam game folder version.dll sha256: {} after {}\n", before_dll.trim(), steam_dll_sha());
     let _ = std::fs::write(st.run_dir.join("isolation.txt"), &rep);
     for l in rep.lines() {
         log.say(l);

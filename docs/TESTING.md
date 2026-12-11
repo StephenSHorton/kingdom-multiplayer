@@ -12,6 +12,21 @@ kmp-rig launch --count 2 --dll <your folder>\version.dll
 
 - Use `--package`, not `-p`. PowerShell reads `-p` as its own `-PipelineVariable`.
 - Run `kmp-rig.exe` from a copy, for example `%LOCALAPPDATA%\kingdom-multiplayer\rigbin\`, so a running rig does not lock `target\release` for the next build.
+- Use only a rig built with the mirror (below). Older rig copies (`final-rc`, `gaps`, `m7-steam`, `repin-27314101`, `rigbin-m5`, `rigbin-m6`, `soak\*\bin`) run the game from the Steam folder and, with `--dll`, overwrite its `version.dll`, which is the player's installed release. Never run them with `--dll`.
+
+## The rig's own game folder (mirror)
+
+Rig runs never start the game from the Steam folder. The supervisor keeps its own mirror at `%LOCALAPPDATA%\kingdom-multiplayer\rig-game\` and starts every instance from there (exe path and working folder). The Steam folder is only read: `GameAssembly.dll` for the build check, and the game files to mirror. Its `version.dll` (Stephen's installed release, for example 0.1.0) stays as it is during and after rig runs.
+
+- **Layout:** real folders; every game file is a hard link to the Steam file (same volume; a copy if linking fails). No junctions or symlinks, so deleting inside the mirror never reaches the Steam folder. `rig.log` says how many files were linked and copied.
+- **Not mirrored:** the Steam folder's `version.dll*` (installed loader and its backups), `kingdom-multiplayer.*` (the installer's record), `steam_appid.txt`.
+- **Our own files in the mirror:** `version.dll` (from `--dll`) and `steam_appid.txt` (`701160`). Each is a new file with one link. The rig also still sets `SteamAppId`/`SteamGameId` in each instance's environment.
+- **No writes through a link.** A mirror file is never opened for writing: `--dll` installs by temp file plus rename inside the mirror, and a refresh deletes and relinks. The supervisor refuses to launch if the mirror's `version.dll` has more than one link.
+- **Refresh:** `rig-game\kmp-rig-mirror.txt` records the source folder and its `GameAssembly.dll` sha256, and is written last. If the Steam build changes (and is listed in known_builds), or the stamp is missing because a build was interrupted, the next launch rebuilds the mirror and keeps the mirror's `version.dll`. The supervisor then checks that the mirror's `GameAssembly.dll` has the same sha256.
+- **`--dll`:** installs into the mirror only and writes `dll.txt` (source, installed path, sha256, previous). Without `--dll`, the mirror's current `version.dll` is used. The first run has no `version.dll` in the mirror, so it needs `--dll`.
+- **Proof in every run:** `rig.log` and `isolation.txt` give the Steam folder's `version.dll` sha256 before and after the run. kmp.log's `attached:` line shows `exe=` and `self=` under `rig-game`.
+- **Steam updates while a rig runs:** the hard-linked files are open in the running copies, so Steam may not be able to replace them until the run ends.
+- **Firewall:** the mirror exe is a new program path for Windows Firewall. The game holds wildcard UDP sockets on ephemeral ports (seen with Get-NetUDPEndpoint), and our UDP and control sockets are on 127.0.0.1. The first live mirror run (run-1797022147) showed no firewall prompt and created no rule for `rig-game`. The Steam path's two allow rules were added by SteamService at install, not by a prompt.
 
 ## Commands
 
@@ -30,8 +45,8 @@ Agent note: a launch from a tool shell can hold that tool call open until the de
 
 - **One run at a time.** It holds the named mutex `Global\kingdom-multiplayer-rig` for the whole run.
 - **Never touches a game you are playing.** It refuses to start while any `KingdomTwoCrowns.exe` is running.
-- **Only a known build.** It checks the `GameAssembly.dll` sha256 against the `build` lines of `crates/kmp-loader/data/known_builds.txt` (compiled in; TARGET.md names the current pin) and stops if it is not listed. A new pin is one line there plus a rebuilt rig. It also checks that `version.dll` is installed.
-- **Your loader, not someone else's.** Several agents build different `version.dll`s and the game folder holds one. Pass `--dll <path>`: the supervisor copies it into the game folder only after it holds the rig mutex and has checked that no game runs, verifies the sha256, and writes `dll.txt` (source, sha256, previous sha256) into the run folder. Without `--dll` it records the sha256 of whatever is installed. Never copy a `version.dll` into the game folder by hand while another run may hold the mutex.
+- **Only a known build.** It checks the Steam folder's `GameAssembly.dll` sha256 against the `build` lines of `crates/kmp-loader/data/known_builds.txt` (compiled in; TARGET.md names the current pin) and stops if it is not listed. A new pin is one line there plus a rebuilt rig. It then refreshes the mirror (section above) and checks that the mirror holds a `version.dll` of its own.
+- **Your loader, not someone else's.** Several agents build different `version.dll`s and the mirror holds one. Pass `--dll <path>`: the supervisor installs it into the mirror only after it holds the rig mutex and has checked that no game runs, verifies the sha256, and writes `dll.txt` into the run folder. Without `--dll` it records the sha256 of the mirror's current `version.dll`. Never copy a `version.dll` into the mirror or the Steam folder by hand.
 - **Registry put back.** It exports `HKCU\Software\noio\KingdomTwoCrowns` and restores it after the run. Unity's window settings and the game's PlayerPrefs live there, and all instances share them. `<rig>\registry-pending.txt` records the export until it is restored. If the supervisor crashes, the next run or `kmp-rig kill` restores it.
 - **Real saves checked.** It hashes every file under `%USERPROFILE%\AppData\LocalLow\noio` and `Steam\userdata\*\701160` before and after the run. Any change is listed in `isolation.txt`.
 - **Each instance gets its own:**
@@ -47,7 +62,7 @@ Agent note: a launch from a tool shell can hold that tool call open until the de
 - **Kills only its own processes.** Instances are killed by PID plus process creation time, together with their own child processes (crash handler). Untracked game processes are reported, never killed.
 - **Auto-stop.** The run stops on `kmp-rig kill`, when the TTL runs out (default 900 s), or when every instance has exited.
 
-Run folders are `%LOCALAPPDATA%\kingdom-multiplayer\rig\run-<unix time>\`. Each holds `rig.log`, `state.txt`, `measure.txt`, `before.txt`, `isolation.txt`, `noio-registry.reg`, and `i<k>\` with `Player.log` and `home\logs\kmp.log`. `rig\current` names the latest run.
+Run folders are `%LOCALAPPDATA%\kingdom-multiplayer\rig\run-<unix time>\`. Each holds `rig.log`, `state.txt`, `measure.txt`, `before.txt`, `isolation.txt`, `dll.txt`, `steam-version-dll.txt`, `noio-registry.reg`, and `i<k>\` with `Player.log` and `home\logs\kmp.log`. `rig\current` names the latest run.
 
 ## Inside each instance (kmp-loader, test profile)
 
