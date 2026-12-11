@@ -2,7 +2,7 @@
 .SYNOPSIS
   Builds the player release zip: dist\kingdom-multiplayer-<version>.zip. Publishes nothing.
 .DESCRIPTION
-  1. cargo build --release -p kmp-loader (through tools\build.ps1)
+  1. cargo build --release --package kmp-loader (through tools\build.ps1)
   2. python tools\check_game_code_overlap.py --self-test (no game code in tracked files)
   3. python tools\check_contract.py (contract vs dump)
   4. cargo test --workspace (through tools\build.ps1), unless -SkipCargoTests
@@ -38,7 +38,7 @@ foreach ($c in @('python', 'py', 'python3')) { $cmd = Get-Command $c -ErrorActio
 if (-not $python) { throw 'python not found (needed for the overlap and contract checks)' }
 
 Step 'build kmp-loader (release)'
-Invoke-Checked 'cargo build' { powershell -NoProfile -ExecutionPolicy Bypass -File $build build --release -p kmp-loader }
+Invoke-Checked 'cargo build' { powershell -NoProfile -ExecutionPolicy Bypass -File $build build --release --package kmp-loader }
 $dll = Join-Path $root 'target\release\version.dll'
 if (-not (Test-Path -LiteralPath $dll)) { throw "build produced no $dll" }
 

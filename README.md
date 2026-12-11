@@ -18,8 +18,9 @@ If the official Kingdom communities don't accept AI-made mods, please don't post
 in their official spaces (Discord, forums, Steam discussions). You need to own Kingdom Two Crowns on
 Steam. This repository contains none of the game's code or asset files.
 
-- Supported game build: Steam app 701160, buildid 27257709 (see [`TARGET.md`](TARGET.md)). On any
-  other build the mod checks what it needs by name and stays inert if something is missing.
+- Supported game build: Steam app 701160, buildid 27257709 (see [`TARGET.md`](TARGET.md)). On an
+  unknown build, or when a class/method it needs is missing by name, the mod logs it and keeps
+  multiplayer switched off.
 - The decompiled reference used during development (`dump/`) and other people's mods used as
   reference (`ref/`) are local only, gitignored, and never committed or redistributed.
 
@@ -70,7 +71,8 @@ Double-click `Uninstall.bat` (`tools\uninstall.ps1`). It:
   since install is left alone with a warning; `-Force` removes it anyway);
 - restores a backed-up `version.dll` from another mod;
 - removes `kmp.toml` only if you never edited it;
-- with `-RemoveUserData`, also deletes `%LOCALAPPDATA%\kingdom-multiplayer` (config and logs).
+- with `-RemoveUserData`, also deletes the whole `%LOCALAPPDATA%\kingdom-multiplayer` folder (config,
+  logs, and on a developer PC the test rig's profiles and runs).
 
 To go back to vanilla by hand: delete `version.dll` from the game folder.
 
@@ -97,7 +99,7 @@ effect on the next game start.
 | `enabled` | `true` | `false` turns the mod into a plain `version.dll` proxy; the game runs vanilla. |
 | `log_max_kb` | `4096` | Rotate `logs\kmp.log` at this size (keeps 3). |
 | `mute_audio` | `false` | Mutes the game. For the test rig. |
-| `tick_hooks` | `false` | Loader self-test: logs per-second Update counters. |
+| `tick_hooks` | `false` | Loader self-test: logs per-second Update counters. (The installer's file sets `false`; a `kmp.toml` the loader writes itself still defaults to `true`, TODO.) |
 | `ctl_port` | `0` | Localhost control channel for the test rig (127.0.0.1 only, 0 = off). |
 | `player_cap` | TODO | Most players a host accepts. |
 | `difficulty_*` | TODO | Host-side difficulty scaling per extra player. |
@@ -110,9 +112,9 @@ The environment variable `KMP_DISABLE=1` also turns the mod off for one launch.
 
 - **Log:** `%LOCALAPPDATA%\kingdom-multiplayer\logs\kmp.log`. The game's own log is
   `%USERPROFILE%\AppData\LocalLow\noio\KingdomTwoCrowns\Player.log`.
-- **"build gate" / "contract check" failed in the log:** the game updated and something the mod
-  needs moved or was renamed. The mod stays inert (vanilla game) until a new version supports the
-  new build.
+- **"build gate: UNKNOWN build" or "required missing" in the log:** the game updated and something
+  the mod needs moved or was renamed. Multiplayer stays switched off until a mod version supports
+  the new build; set `enabled = false` for a fully vanilla game meanwhile.
 - **Installer says another mod owns version.dll:** see [Install](#install). Only one `version.dll`
   mod can load.
 - **Installer says the game is running:** close it (check Task Manager for `KingdomTwoCrowns.exe`).

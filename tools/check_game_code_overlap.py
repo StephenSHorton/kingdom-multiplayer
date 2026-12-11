@@ -1,15 +1,16 @@
 """Guard: no game-derived code in tracked files.
 
 The game's code is not ours to publish. This compares every tracked text file against the
-local, gitignored decompiler output (dump/ilspy-cs and dump/cpp2il-diffable-cs, plus
-dump/cpp2il-isil with --isil) and fails when a file shares a run of consecutive code lines
+local, gitignored decompiler output (dump/ilspy-cs, dump/cpp2il-diffable-cs and the
+cpp2il disassembly/ISIL dumps dump/cpp2il-isil, dump/cpp2il-isil-annotated; --no-isil skips
+those) and fails when a file shares a run of consecutive code lines
 with the game. Names alone are fine (we resolve classes/methods/fields by name), so lines
 that are only declarations/signatures count separately with a much higher limit.
 
 It also checks that dump/, ref/, tools-dl/ (and decomp/, target/, dist/) are gitignored
 and that git tracks nothing under them.
 
-    python -I tools/check_game_code_overlap.py [--verbose] [--isil] [--self-test]
+    python -I tools/check_game_code_overlap.py [--verbose] [--no-isil] [--self-test]
 
 Exit 0 = PASSED. A missing dump/ is a failure (nothing to compare against) unless
 --allow-missing-dump is given.
@@ -24,7 +25,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DUMP = os.path.join(ROOT, "dump")
 CORPORA = [("ilspy-cs", (".cs",)), ("cpp2il-diffable-cs", (".cs",))]
-ISIL = ("cpp2il-isil", (".txt", ".isil", ".cs"))
+ISIL = [("cpp2il-isil", (".txt",)), ("cpp2il-isil-annotated", (".txt",))]
 MUST_IGNORE = ["dump", "ref", "tools-dl", "decomp", "target", "dist"]
 TEXT_EXT = (".rs", ".md", ".py", ".ps1", ".toml", ".txt", ".cs", ".json", ".tsv", ".bat",
             ".patch", ".yml", ".yaml", ".c", ".h", ".cpp", ".lock")
@@ -62,7 +63,7 @@ def is_decl(s):
 
 
 def corpus_files(include_isil):
-    sets = list(CORPORA) + ([ISIL] if include_isil else [])
+    sets = list(CORPORA) + (ISIL if include_isil else [])
     for sub, exts in sets:
         base = os.path.join(DUMP, sub)
         if not os.path.isdir(base):
@@ -175,7 +176,7 @@ def self_test(game):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--verbose", action="store_true")
-    ap.add_argument("--isil", action="store_true", help="also compare against dump/cpp2il-isil")
+    ap.add_argument("--no-isil", action="store_true", help="skip dump/cpp2il-isil(-annotated) (faster)")
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--allow-missing-dump", action="store_true")
     args = ap.parse_args()
@@ -187,7 +188,7 @@ def main():
     if not os.path.isdir(DUMP):
         print("dump/ not found: nothing to compare against")
         return 0 if (args.allow_missing_dump and not problems) else 1
-    game, nfiles = game_lines(args.isil)
+    game, nfiles = game_lines(not args.no_isil)
     if nfiles == 0:
         print("dump/ holds no decompiler output (ilspy-cs / cpp2il-diffable-cs)")
         return 1
