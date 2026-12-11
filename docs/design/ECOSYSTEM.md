@@ -45,6 +45,9 @@ written against the mod interface):
   debug         cheats, snapshots, state jumps (dev, never in a release bundle)
   counter       villager counter (overlay)
   content       reads content packs, owns ability kinds
+  director      threat director (DIFFICULTY.md): night plans, new Greed kinds, tiers;
+                runs solo too; in a session reads the player count (multiplayer, optional)
+  coinfall      the draft-a-card mode (AUGMENTS.md); needs director
   manager       in-game mod list (later)
 
 content packs (data only, drop-in folders):
@@ -105,7 +108,7 @@ content packs (data only, drop-in folders):
 ### 2.6 Save safety
 - **Saves only ever hold vanilla values.** Modded objects save as their base prefab path and base `SteedType`; campaign arrays (`steedStatuses[46]`) are never extended, because `VerifyStatusArrayLengths` truncates them.
 - **Identity via a name marker, not an unstable key.** A `Steed.RetrieveData` postfix (and the same for pooled content) rewrites the saved type to the base and adds a marker to `ObjectData.name`. On load, a prefix on `IslandSaveData.TryCreateOrFind` sees the marker and redirects to the mod template or pool, and `Steed.ApplyData` restores the mod type. This replaces ECO-API's sidecar keyed by `uniqueID`, which is process-local. Join sync uses the same JSON, so clients convert the same way before the first CRPC.
-- **Sidecar for mod state that is not per object** (custom steed unlocks/status, cheat stamp): `<save dir>/kmp/<mod>/...`, written after the game's own save succeeds, atomic, never inside vanilla files. Prefixes on `CampaignSaveData.GetSteedStatus` / `SetSteedStatus` / `GetSteedUnlocked` / `SetSteedUsed` / `IsValidSteedType` serve mod types from it. In co-op the host owns sidecars and sends them over `MOD_RELIABLE` before `LoadWorldFromHostStream`.
+- **Sidecar for mod state that is not per object** (custom steed unlocks/status, cheat stamp, the director's and Coinfall's campaign state): candidate folder `<save dir>/kmp/<mod>/...`; whether it moves out of Steam-cloud-synced `Release/` to `%LOCALAPPDATA%/kingdom-multiplayer/` is open (AUGMENTS §7 Q6). It is written after the game's own save succeeds, atomic, never inside vanilla files. Prefixes on `CampaignSaveData.GetSteedStatus` / `SetSteedStatus` / `GetSteedUnlocked` / `SetSteedUsed` / `IsValidSteedType` serve mod types from it. In co-op the host owns sidecars and sends them over `MOD_RELIABLE` before `LoadWorldFromHostStream`.
 - **All mod file writes go through one safe-write path** that refuses anything outside the mod home and the `kmp/` sidecar folder (pitt `safe_fs`). The rig's isolation hashing covers it.
 - **Mod removed:** steeds load as their base steed (the saved net id from the mod block is unused by vanilla; probe that it behaves), critters as their base critter, enemies mostly despawn on load (`Enemy.despawnOnLoad`).
 
@@ -136,6 +139,8 @@ mods/
   debug/             kmp-mod-debug
   counter/           kmp-mod-counter
   content/           kmp-mod-content: pack interpreter + ability kinds
+  director/          kmp-mod-director: threat director (DIFFICULTY.md)
+  coinfall/          kmp-mod-coinfall: draft mode + cards/*.toml (AUGMENTS.md)
 packs/
   steeds-extra/      mod.toml, content/*.toml, sprites/*.png (our own art)
 tools/
@@ -150,6 +155,7 @@ tools/
 | R2 ctl namespacing + schemas + HTTP front | debug mod (1) | `ctl.rs` grows; existing command names keep working as aliases | `tcp_round_trip_on_loopback` style tests; rig recipes unchanged |
 | R3 hook multiplexer | first second hook on one target (counter overlay tick or content remap) | `detour/` gains chains; coop/nplayer hooks re-registered through it | relocate-style unit tests with fake targets; then one rig re-run of the M5 recipe |
 | R4 mod interface + resolver + static mod list | counter (mod 2), the first non-multiplayer mod | `lib.rs` init becomes "resolve, then `on_load` in order" | `_fixtures/`, `mods --json` |
+| R4b save sidecar service | the first mod with campaign state: content 3c (steed unlocks), the director (DIFFICULTY D7) or Coinfall (AUGMENTS C8) | core `sidecar` in the mod context: per-campaign key, atomic write after `Filer.OnFileSaved`, delete with the campaign, host-owned in co-op; the folder is open (AUGMENTS §7 Q6: `<save dir>/kmp/<mod>/` vs `%LOCALAPPDATA%/kingdom-multiplayer/`) | save, quit, reload in a test profile; vanilla save hashes unchanged |
 | R5 multiplayer as a mod | after the release candidate; needed before mods hash work | `git mv` coop.rs/nplayer.rs → `mods/multiplayer`, rules.rs → `mods/coop-rules`; imports rewritten, no logic edits in the same commit | the full multi-instance rig recipe from docs/TESTING.md must pass identically before and after |
 | R6 contract groups | R5 | `contract.txt` split into `core`, `multiplayer`, `coop-rules`, ... groups | `check_contract.py` per group: 212/212 still |
 | R7 mods hash + MOD kinds + Mods reject | content in co-op (mod 3 co-op proof), M7 handshake | kmp-net HELLO, PROTOCOL.md §3/§4 | kmp-net unit tests, fakeclient walk |
@@ -203,7 +209,11 @@ The pack picks a **first-party ability kind**, `mounted_gun`, written in Rust in
 ### Mod 6: a new Greed enemy kind
 - `EnemyType`, `Wave` curves and `EnemyManager.GetPrefab` are closed sets. Recommended: a **host-side mod spawner** that runs after `EnemyManager.SpawnWave` and spawns modded enemies from a modded synced pool, leaving vanilla wave maths untouched. A variant (new art + stats on a base kind) is a pack; new attack behaviour is a new ability-like kind in `kmp-mod-content`.
 - Ties in: AUGMENTS-REQUIREMENTS.md wants new enemy types as tools for difficulty pressure, combined with `rules.rs` player-count scaling. The spawner has no budget of its own: the threat director in `docs/design/DIFFICULTY.md` buys these kinds (Route B, §5.1) from its night plan, which already counts the `rules.rs` factor once. Own-look kinds ride the base kind's frame counts and the game's palette (CLAUDE.md).
-- Needs: mod 5's pooled pipeline; the threat director (DIFFICULTY.md) to buy the kinds, which reads the `coop-rules` player factor. **[after RC]** single player; **[M7]** co-op. Proves: host-side spawning, combat, scaling hooks.
+- Needs: mod 5's pooled pipeline; the `director` mod (DIFFICULTY.md) to buy the kinds. The director runs in solo play too, so it does not depend on `coop-rules`: it uses its own headcount curve `e_N`, reads the session's player count from the multiplayer mod when one is loaded (an optional dependency), and only shares the `AddEnemies` / `GetEnemies` targets with `coop-rules` through the hook multiplexer (R3). **[after RC]** single player; **[M7]** co-op. Proves: host-side spawning, combat, scaling hooks.
+
+### Director and Coinfall (gameplay mods, designed elsewhere)
+- **`director`** (DIFFICULTY.md, build steps D1-D15): host-side threat director. Pure planning (D2) and the offline sim (`tools/sim/director_sim.py`, DIFFICULTY-SIM.md) are **[now]**. Hook glue needs R3 (it shares `AddEnemies` / `GetEnemies` with `coop-rules`) and **[after RC]**; its own-look kinds come through mod 6; its forecast uses the 2b overlay; co-op replication is **[M7]**. Needs R4b for its sidecar.
+- **`coinfall`** (AUGMENTS.md, build steps C0-C12): the draft mode. Card schema, validator and draft engine are **[now]**; it hands each writ's weight to `director` (a required dependency), uses the 2b overlay, R4b for its sidecar, and **[M7]** for co-op picks.
 
 ### Mod 7: DLC-scale pack format
 - One pack holding many entries (steeds, critters, enemies, later buildings), with dependencies on other packs, a content hash over all files, per-entry ability kinds, localisation strings, and a catalog page generated from the pack (sentou-koubou).
@@ -212,9 +222,11 @@ The pack picks a **first-party ability kind**, `mounted_gun`, written in Rust in
 
 ### Dependency summary
 ```
-now:   1a, 1b, 2a, 3a, 3b, dump research        (all parallel)
-after RC: R3, R4, R5, R6 → 1c, 1d, 2b, 3c → 4, 5 (4 and 5 parallel) → 6
-M7:    R7 → 2c, 3d → co-op proofs of 4, 5, 6 → 7
+now:   1a, 1b, 2a, 3a, 3b, dump research,
+       director D1-D4 (pure planning + sim), coinfall C0-C2   (all parallel)
+after RC: R3, R4, R4b, R5, R6 → 1c, 1d, 2b, 3c → 4, 5 (4 and 5 parallel) → 6
+       director D5-D8 after R3 (+R4b); coinfall C3-C8 after director D5 and 2b; 6 buys kinds for the director
+M7:    R7 → 2c, 3d → co-op proofs of 4, 5, 6, director D11, coinfall C9 → 7
 ```
 Why debug comes before the counter (ECO-API put the counter first): the MCP half needs no new game hooks and makes every later live proof (counter overlay, reskin, chain gun) cheaper to run and check.
 

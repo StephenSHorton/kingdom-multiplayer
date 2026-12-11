@@ -86,6 +86,13 @@ Crew pressure at Dusk, N=2 (CAL, from the tables below): a weak crew crosses 2.0
 4. **Top-up headcount** (finding 4). With `e_N` on T, the top-up no longer applies a regular `Nf` to the whole wave. The boss and stealer rates survive because appends never add Stealers and add bosses only as levels on existing bosses. For reference, the credit-weighted `Nf` blend is 1.90 / 1.77 (standard / blood moon) at N=6, against the regular 2.0. The sim uses the blend for `W_v`. The fitted `e_N` (0.23 per extra player) is close to `rules.rs`' 0.25 up to N=6, so vanilla bodies and the director's target grow together. At N=8, `Nf` stops at 2.0 while `e_N` is 2.38, and the director tops up the difference.
 5. **Finding 6** (counter-weight) is a doc fix, with no sim numbers: the weight becomes `1 + 0.75 × share`, which reaches the ×1.75 cap at share 1.0.
 
+The values above are written into DIFFICULTY.md (§3.2-3.6, §4.1, §4.4, §6, §7, §9.1) in the same commit as the doc-only fixes, which need no sim:
+- **5** (crowns): Pilferer and Dusk Runner carry `no_crown`. Their loot skips crowns, they never target a monarch, and their hits on a monarch are dropped (DIFFICULTY §5.2).
+- **7** (Crown screens): a Crown screen needs one eligible Crown writ, not three. Slots left over are filled with Gems, so the launch set's bonus Crown screen is 2 Crowns + 1 Gem (AUGMENTS §2.3).
+- **8**: the forecast pips have a formula (§4.4); behaviour kinds are listed (§5.2); Full replaces Raised (8 in all); the Saddle threshold is booked as personal weight; destroying a portal skips only *scheduled* Surges, not a forced one (§4.5); pips follow the live branch, `k_now` (§3.4).
+- **9** (OFFSCREEN-PLAYERS): the rest state is a palette darken or a 50% ordered dither. No alpha.
+- **10** (ECOSYSTEM): `director` and `coinfall` are in the mod list, the layout and the dependency summary. Mod 6 no longer claims the director reads `coop-rules`. The sidecar service is its own step (R4b), and its folder is marked open in §2.6 and DIFFICULTY §5.5.
+
 ## 4. Crew model (assumptions; all invented)
 
 | Part | Model |

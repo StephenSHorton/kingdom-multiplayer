@@ -79,12 +79,13 @@ The tier is rolled **per screen**, and the crew shares one tier roll per draft, 
 |---|---|---|---|
 | Opening pick | Copper | Copper 70 / Gem 30 | Copper 50 / Gem 50 |
 | Later drafts | Copper 70 / Gem 30 | Copper 55 / Gem 45 | Copper 40 / Gem 60 |
-| Crown screen chance (only when at least 3 Crown writs have their gates met for that screen) | 10% | 15% | 20% |
+| Crown screen chance (only when at least 1 Crown writ has its gate met for that screen) | 10% | 15% | 20% |
 
 - **Sequence guard**: each island draws its tier order from a small hand-made set of sequences instead of independent rolls. Every sequence has a Gem screen within its first 3 drafts.
 - **Pity**: +10% Gem chance for each Copper screen in a row. It resets when a Gem screen appears. There is no pity at Last Light.
 - **Gates**: a Crown writ shows only when its printed gate is met (a Banner count, a statue activated, a hermit housed, a portal destroyed). Unmet gates are shown greyed in the Banner tracker, so players can chase them.
-- **Bonus Crown screens** come only from quests and Greedmarks.
+- **Bonus Crown screens** come only from quests and Greedmarks. They waive gates once, so they draw from the whole Crown pool.
+- **Filling a Crown screen.** A Crown screen shows up to 3 Crown writs: every Crown writ eligible for that screen, drawn by the usual pulled/wild rule if more than 3 are. Any slot left over is filled with a Gem writ. So a screen always has 3 cards, even in the launch set, which has only 2 Crown writs (Tithe Barn, Oath of Spear and Shield): there, a bonus Crown screen is both Crowns plus one Gem.
 
 ### 2.4 Rerolls and banish
 - **Reroll**: swap any one card on your screen. Each player gets **1 free reroll per draft** to use on any card. After that, rerolls cost coins: 2, then 3, then 5 (each +1 from Blackwater). The price resets at the next dawn.
@@ -138,8 +139,8 @@ This is how the mode meets Stephen's requirement: it must stay hard, with tiered
 | Gem writ | 6 |
 | Crown writ | 10 |
 | Writs printed "Tithe +5" (Ashen Vigil #9, Tithe Barn #14, Slow Mend #42) | tier default + 5 |
-| Each Raised Banner (kingdom count, §2.5) | +4, on the kingdom |
-| Each Full Banner | +8, on the kingdom |
+| Each Raised Banner (kingdom count, §2.5) | +4, on the kingdom; the Saddle Banner counts per player, so its threshold is booked as that player's personal weight |
+| Each Full Banner | +8 (replaces that Banner's Raised +4, so 8 in all) |
 | Greedmark writ | 0: its curse is a director event (below) |
 
 - **Count once.** The weight covers only the part of a writ's effect the director can't already see in units, walls and steeds (DIFFICULTY §3.3). A writ that hands out archers is not weighted for them.
@@ -147,7 +148,7 @@ This is how the mode meets Stephen's requirement: it must stay hard, with tiered
 - **Timing.** A writ works the moment it is picked. It enters the power measure at the next dawn, smoothed (`P_lag`, EMA α 0.5), so the reward is felt before the bill arrives. A retired writ leaves the measure.
 - Per-card weights are overridden in the writ's TOML (§5.3). The numbers are provisional and are refit with the director (DIFFICULTY §9).
 
-**What the card face shows.** Tithe pips = `round(k_up[step] × power_weight / 1.5)`: the part of its weight the director passes through to threat at the current step (`k_up`), shown before the pick. At Dusk that is Copper 1, Gem 2, Crown 3 (a Tithe +5 Crown shows 5). At Last Light it is 2, 3 and 5. Next to the pips sits the silhouette of the enemy kind the writ's Banner makes likelier: the first kind eligible tonight for its first tag, in DIFFICULTY §3.5 table order (below). Greedmarks show their event glyph (a Surge mark) instead of pips.
+**What the card face shows.** Tithe pips = `round_half_up(k_now × power_weight / 1.5)`: the part of its weight the director passes through to threat right now, shown before the pick. `k_now` is the slope of the director's rubber band where the crew stood at the last dawn (DIFFICULTY §3.3-3.4): `k_up[step]` in the normal band, less below expectation or past the knee. In the band at Dusk that is Copper 1, Gem 2, Crown 3 (a Tithe +5 Crown shows 5). At Last Light it is 2, 3 and 5. Next to the pips sits the silhouette of the enemy kind the writ's Banner makes likelier: the first kind eligible tonight for its first tag, in DIFFICULTY §3.5 table order (below). Greedmarks show their event glyph (a Surge mark) instead of pips.
 
 **Banners steer what Greed sends.** A writ's Banner sets its default `threat_tags`, and the director counter-weights its purchases toward the kinds that beat the crew's strongest axis, at no more than ×1.75 weight per kind. The Banner → tag → kind map lives in DIFFICULTY §3.4 and §3.5 (for example Yew → archer, tower → Shieldbearer, Splitter, Hookflyer; Bastion → wall → Sapper, Slinger). It replaces the old "counter-enemies against Full Banners" rule and runs at every step; a kind is weighted only once it is eligible on that step and night.
 
@@ -180,9 +181,9 @@ A forced Surge overrides a Quiet night (the crew chose it) and does not move the
 Higher steps also print more Tithe pips per writ, because `k_up` rises.
 
 **One cap story** (DIFFICULTY §7 holds the maths):
-- Headcount: the `rules.rs` factor `Nf` is counted exactly once. It scales vanilla counts in `AddEnemies` and is capped by `max_multiplier` (2.0). The director puts the same `Nf` on its target, so it only tops up.
-- Writs: their threat enters through `follow`, which is clamped by the step's `ceil` (1.35 to 1.5). It is not under the headcount cap, so a 6-player crew still feels its draft pressure.
-- Whole product: `cap_total` (3.0) caps the mod's multiplier on vanilla counts, and `entity_cap` caps live Greed. Credits past either cap become elites, not bodies.
+- Headcount: counted once. The `rules.rs` factor `Nf` scales vanilla bodies in `AddEnemies` (capped by `max_multiplier` 2.0). The director uses one headcount curve, `e_N`, on both its target and its expected power, so crew size cancels out of pressure; it only tops up past the vanilla wave.
+- Writs: their threat enters through `follow`, which slows to a quarter past the step's knee `ceil` (1.35 to 1.5), so a card never becomes free. It is not under the headcount cap, so a 6-player crew still feels its draft pressure.
+- Whole product: `cap_total` (3.0) caps the whole multiplier on vanilla counts, the Very Hard dial included (Very Hard × player factor), and `entity_cap` caps live Greed. Credits past either cap become elites, not bodies.
 
 **Pressure valves are all opt-in.** Greedmarks such as Greed's Wager and Many-Crowned Toll trade more pressure for power. Writs that shrink waves were dropped from the pool on purpose; the proposals had Scouts' Report, Portal Hiccups and Divided Night.
 
