@@ -4,7 +4,7 @@ Read research/RESEARCH.md and memory note kingdom-multiplayer-project first.
 
 ## Decisions (Stephen, 2026-12-11)
 - N players, as many as it holds (configurable cap, set from soak). Difficulty scales with player count (host-side knobs, config, conservative default).
-- Online only, no split screen. Lose when ANY crown lost (reuse game's challenge rule path). ALL players aboard to sail. Only one player (host) gets dog + special steed; P3+ get default mounts.
+- Online only, no split screen. Lose when ANY crown lost (reuse game's challenge rule path). ALL players aboard to sail. Only one player (host) gets the dog; every player gets their own steed, special steeds included (see CORRECTION below).
 - Hybrid architecture (RESEARCH.md option C): game replication kept, Rust version.dll loader + own transport/session/router under UNetRouter.
 - Public release eventually: pitt-style AI disclosure, no game code in repo, overlap checker. Do NOT push / create GitHub repo until Stephen says.
 - In-house: own detours + il2cpp bindings (no retour/BepInEx deps).
@@ -24,7 +24,7 @@ Every player gets their OWN steed, exactly like vanilla 2-player mode: each play
 - [x] M3 vanilla 2P over our transport (loopback) + traffic capture (proven live 2026-12-11, see M3 notes)
 - [x] M4 third peer: per-peer catch-up flags + playerTwo swap spike (proven live 2026-12-11, 3 instances, see M4 notes)
 - [ ] M5 relay + puppet monarchs, N players (proven live 2026-12-11 with 3, 5 and 6 instances, except recruit from a slot >= 2 client and the last fix commit 4e85435: the game updated to a new build before that run; see M5 notes)
-- [ ] M6 rules: any-crown loss, all-aboard boat, dog/steed host only, difficulty scaling
+- [ ] M6 rules: any-crown loss, all-aboard boat, dog host only, difficulty scaling (merged into master 387103b; partly proven live on the old build, merged-build re-proof blocked by the game update; see M6 notes)
 - [ ] M7 Steam lobby + ISteamNetworkingMessages transport + isolation handshake
 - [ ] M8 fake-client soak -> player cap; installer/uninstaller; docs/README disclosure; overlap checker; release zip (not published)
 
@@ -140,6 +140,20 @@ Every player gets their OWN steed, exactly like vanilla 2-player mode: each play
   - Leaving during a join (peer in `joining`) and the last-client teardown (`Server_HandleOnDisconnect` + clean slate) are coded and unit-tested only, not run live. LEAVE_NOW / catch-up-timeout Disconnect hooks: no live trigger.
   - Real network latency: loopback only, as before.
 - INSTALL STATE: game folder `version.dll` is a9facdcd... (another agent's build installed after my last run; mine was cfdf9fd5..., then 104b54ed... built for the refused launch, never installed). Loader builds kept in %LOCALAPPDATA%\kingdom-multiplayer\m5-dll; rig copy in rigbin-m5. Stephen's kmp.toml untouched.
+
+## M6 notes (rules + difficulty, merged 2026-12-11)
+- Design, formula and live results: docs/design/RULES.md. Code: crates/kmp-loader/src/rules.rs (installed from coop.rs after nplayer; host-side, pass-through outside a session). Config `[rules]` / `[difficulty]` in kmp.toml (tools/kmp.default.toml): any_crown_loss, all_aboard, extras_host_only (dog only now), difficulty factor = min(1 + per * max(0, N - baseline), max), defaults baseline 2, regular 0.25, boss 0.15, stealer 0, max 2.0. ctl: rules, wavecalc, wavespawn, crownloss, boat.
+- Merge: branch worktree-wf_7e093e57-55a-2 (HEAD 9d3f2a6) merged as 387103b; contract.txt conflict resolved as the union of the M5 and M6 sections (other files merged clean; M6 only adds `nplayer::pk_list` and the install call in coop.rs). Branch and worktree removed after the merge (git branch -d, fully merged).
+- Steed rule removed at the merge (Stephen's CORRECTION above): the SteedSpawn.SpawnSteed prefix, SteedType lookup and their contract lines are gone. `rules.extras_host_only` now only keeps the dog host-only.
+- Checks on the merged tree: kmp-loader 50/50 tests, workspace tests green, release build ok, contract 212 ok (against the OLD f627 dump, so it says nothing about build 27314101), overlap check PASSED. Merged build sha256 4af1b122... copied to %LOCALAPPDATA%/kingdom-multiplayer/merge-m6/version.dll, never installed.
+- Proven live by the M6 agent (pre-merge build a9facdcd...): wave scaling on the target build f627 (3-player real spawn 20 -> 22 enemies, factors 1.25/1.15). On the NEW build 27314101 only (run 2, started as Steam updated, so needs a re-run): all-aboard blocked/released with a forced `_boat`; any-crown loss on the host (GetCrownsLeft vanilla=2 ours=0, HasLost false -> true).
+- NOT done: the merged-build live re-proof (3+ instances: N-player join/move, any-crown game over, scaled wave, boat) and the fake-client soak for the player cap. Both launch the game, and the live GameAssembly (4ab99cf5..., buildid 27314101) does not match TARGET.md (f627e827...), so the rule says stop. `max_players` stays 4: NOT derived from a measurement (evidence so far: 6 real instances in M5, 3 fakes in the soak under the vsync cap).
+- Open issues:
+  - Game over never reaches clients: after the host lost, SendLoseToClient ran 0 times and no client got Recv_ClientsideLose (clients kept HasLost=false). Needs a host Game.Lose hook that relays the loss to every caught-up peer. The any-crown re-proof will fail on clients until then.
+  - Boat rule only shown against a forced `_boat` (fresh islands have no boat); try a seeded boat save.
+  - Dog hook installed but never triggered live.
+  - P3+ monarchs still clone P2's ridden steed (M4 clone_monarch); with the correction each P3+ player needs its own steed, special steeds included. docs/design/N-PLAYER.md 3.5 still describes the old plan.
+  - The game folder's version.dll is a9facdcd... (pre-merge M6 build, still has the removed steed skip). Replace only inside a rig launch with `--dll`.
 
 ## Verified notes (independent verifier, 2026-12-11)
 - Tests: `tools/build.ps1 test --workspace` all green: kmp-loader 22 (23 after the fix below), kmp-net 21 unit + 10 multi_peer + 3 udp_localhost, kmp-rig 5.

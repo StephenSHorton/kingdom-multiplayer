@@ -27,7 +27,7 @@ N-mode is active only on a modded host with at least one modded peer in the sess
 - **Rules (M6):**
   - Any crown lost loses: one hook on `Kingdom.GetCrownsLeft`.
   - All aboard to sail: a postfix on `BoatSailPosition.CanPay` plus moving P3+ with the boat.
-  - Dog and special steed: host only.
+  - Dog: host only. Steeds: every player gets their own, special steeds included (correction 2026-12-11).
   - Difficulty: scale the wave multiplier inside `EnemyManager.AddEnemies`.
 
 ---
@@ -429,7 +429,10 @@ Puppets move by the relayed `PositionSync` CRPCs addressed to their id (relay sc
 - Reroll during join (`AllowPlayerReroll` 60) works through join scope.
 - OPEN: which call applies a `PlayerModel` to a `Player` object. M5 reads `HandleRecvPlayerData`'s callees.
 
-### 3.5 Steeds and dog (Stephen's rule: only the host gets the dog and the special steed)
+### 3.5 Steeds and dog
+
+**SUPERSEDED for steeds (Stephen's correction 2026-12-11, STATUS.md):** every player gets their own steed like vanilla 2-player mode, special steeds included, for P3+ too. Only the dog stays host-only. The steed parts below are the old plan and must be redone; the dog part still holds.
+
 
 - **Default mount for P3+.**
   - `NetworkPostbox.SteedTypeToCode(SteedType)` (0x1D179F0, 1 param, 9 callers) maps `P1Default` → 923 and `P2Default` → 924 (CONFIRMED constants). `Player.Ride(Steed, bool, bool)` (0x1DD54B0, 4 callers) calls it.
