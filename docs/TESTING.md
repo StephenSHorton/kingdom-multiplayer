@@ -175,8 +175,12 @@ lobby tag `kmp_udp`. A second instance joins that lobby through the same gates a
    is nobody, and no overlay opens.
 8. Refusal: `cmd 1 {"cmd":"steamjoin","lobby":"<id>","simulate":true,"response":4}`. The game
    shows "Can't join: game is full (N/N)" (`last_msg`, counters `enter_refused`).
-9. `cmd 0 {"cmd":"steamleave"}` runs the game's `LeaveActiveLobby`. Steam's lobby is left and the
-   kmp session is cleared, so a second `steamhost` works in the same process.
+9. `cmd 0 {"cmd":"steamleave"}` runs the game's `NetworkBigBoss.Disconnect`, which leaves the
+   lobby through `LeaveActiveLobby`. Steam's lobby is left and the kmp session is cleared, so a
+   second `steamhost` works in the same process. If a client already left, re-host only after the
+   game's connection-failed modal has run its disconnect.
+10. Before every `cmd`, check that `rig\current` names your own run. Another agent's run can take
+   the mutex between your kill and your next launch.
 
 ## Real Steam test (two accounts, two PCs) - UNVERIFIED
 

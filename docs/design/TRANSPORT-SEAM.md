@@ -109,3 +109,7 @@ patched bytes (retry otherwise). No allocation or logging happens while threads 
 - The joiner's ProgramDirector state stays `JoiningGame` after its skin select although both
   monarchs are in the world and synced; not investigated yet.
 - kmp-net carries game packets only; no kmp-level keepalive beyond kmp-net's own.
+
+## M7: real Steam lobby around the seam
+
+The game still sees only the synthetic ids above. The real Steam lobby (tags, cap, invites), the ISteamNetworkingMessages transport and vanilla isolation sit outside the seam: docs/design/STEAM-SESSION.md. `Sess` is now over `kmp_net::any::AnyTransport` (UDP for `host`/`join`, Steam for real players).

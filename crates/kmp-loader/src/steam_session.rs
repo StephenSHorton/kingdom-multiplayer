@@ -305,8 +305,10 @@ unsafe extern "C-unwind" fn h_overlay(lobby: u64, mi: *const c_void) {
 }
 
 /// `SteamPlatformManager.OnLobbyCreated(LobbyCreated_t)` (16-byte struct: by pointer).
+/// Our part runs FIRST (tags, kmp session): the game's handler ends in `CommonCoreHost`, and a
+/// managed exception there would unwind past any postfix. Only the `activeLobbyID` rewrite
+/// waits for the game's handler (which sets it); `tick` repeats it if that handler threw.
 unsafe extern "C-unwind" fn h_created(this: Ptr, cb: *const u8, mi: *const c_void) {
-    tramp!(T_CREATED, CbPtrFn)(this, cb, mi);
     let _ = catch_unwind(AssertUnwindSafe(|| {
         hit(4);
         if cb.is_null() || !enabled() {
@@ -323,6 +325,28 @@ unsafe extern "C-unwind" fn h_created(this: Ptr, cb: *const u8, mi: *const c_voi
             on_lobby_created(&sh.rt, this, lobby);
         }
     }));
+    tramp!(T_CREATED, CbPtrFn)(this, cb, mi);
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(sh) = crate::shared() {
+            point_game_at_synthetic_lobby(&sh.rt);
+        }
+    }));
+}
+
+/// Host: the game's `activeLobbyID` is the synthetic lobby while we host a real one
+/// (STEAM-SESSION.md section 1). Returns true when it had to be rewritten.
+unsafe fn point_game_at_synthetic_lobby(rt: &Runtime) -> bool {
+    let Some(real) = with(|s| s.hosting.as_ref().map(|h| h.lobby)) else { return false };
+    let Some(pm) = platform(rt) else { return false };
+    let Some(a) = field_addr(rt, pm, "activeLobbyID") else { return false };
+    let cur = std::ptr::read_unaligned(a as *const u64);
+    if cur == coop::FAKE_LOBBY {
+        return false;
+    }
+    std::ptr::write_unaligned(a as *mut u64, coop::FAKE_LOBBY);
+    set_bool(rt, pm, "inLobby", true);
+    info!("steam: activeLobbyID {cur:x} -> synthetic lobby (hosting {real:x})");
+    true
 }
 
 /// `SteamPlatformManager.OnLobbyEntered(LobbyEnter_t)` (24 bytes: by pointer).
@@ -481,11 +505,9 @@ unsafe fn on_lobby_created(rt: &Runtime, pm: Ptr, lobby: u64) {
     let host = HostSession::new(transport, cfg, cap, tick_ms());
     let sid = host.session_id();
     coop::start_session(Sess::Host(host), port);
-    // From here the game sees only the synthetic lobby (membership checks, chat-update teardown
-    // and invites all key on activeLobbyID; invites are translated back in h_invite/h_overlay).
-    if let Some(a) = field_addr(rt, pm, "activeLobbyID") {
-        std::ptr::write_unaligned(a as *mut u64, coop::FAKE_LOBBY);
-    }
+    // The game sees only the synthetic lobby from here (membership checks, chat-update teardown
+    // and invites all key on activeLobbyID; invites are translated back in h_invite/h_overlay):
+    // rewritten after the game's handler, see h_created.
     with(|s| {
         s.hosting = Some(HostLobby::new(lobby, me, cap, udp.is_none()));
         s.c.lobbies_created += 1;
@@ -784,6 +806,7 @@ pub unsafe fn tick(rt: &Runtime) {
         let how = if idle { show_message(rt, &m) } else { "log only (in a session)" };
         with(|s| s.last_msg = format!("{m} [{how}]"));
     }
+    point_game_at_synthetic_lobby(rt);
     tick_host_members(now);
     tick_client(rt, now);
     // Panel refresh when the head count changes.
@@ -1028,7 +1051,7 @@ fn register_commands() {
     for c in [
         Command { name: "steamhost", main_thread: true, handler: cmd_steamhost, help: "{transport?: steam|udp, port?}: host through the game's own SteamPlatformManager.CreateLobby (real Steam lobby; udp = test transport swap)" },
         Command { name: "steamjoin", main_thread: true, handler: cmd_steamjoin, help: "{lobby (hex or dec), simulate?}: join through the game's JoinLobbyFromBoot (simulate: run OnLobbyEntered for it directly)" },
-        Command { name: "steamleave", main_thread: true, handler: cmd_steamleave, help: "the game's own SteamPlatformManager.LeaveActiveLobby" },
+        Command { name: "steamleave", main_thread: true, handler: cmd_steamleave, help: "the game's own NetworkBigBoss.Disconnect (quit to menu; leaves the lobby through LeaveActiveLobby)" },
         Command { name: "lobby", main_thread: true, handler: cmd_lobby, help: "{lobby?}: read our lobby back from Steam (owner, member limit, members, tags) + Steam-flow counters" },
         Command { name: "protover", main_thread: true, handler: cmd_protover, help: "{v?}: NetworkBigBoss.NetworkProtocolVersion (get, or set for an isolation test)" },
         Command { name: "steamcheck", main_thread: true, handler: cmd_steamcheck, help: "load the ISteamNetworkingMessages flat API, self-check the message layout (no packet sent)" },
@@ -1065,7 +1088,19 @@ fn cmd_steamhost(req: &Json) -> Json {
     with(|s| s.test_udp = udp.then_some(port));
     unsafe {
         let Some(pm) = platform(&sh.rt) else { return err("SteamPlatformManager.Inst null") };
+        // The menu's hosting routine runs with the router's NetworkBigBoss reference set; this
+        // driver skips the menu, so set it the way coop `host` does when it is missing.
+        let mut boss_set = false;
+        if let Some(r) = coop::router(&sh.rt) {
+            if sh.rt.get_field::<Ptr>(r, "_boss").filter(|p| !p.is_null()).is_none() {
+                if let (Some(b), Some(a)) = (coop::static_obj(&sh.rt, "NetworkBigBoss", "get_Instance"), field_addr(&sh.rt, r, "_boss")) {
+                    std::ptr::write_unaligned(a as *mut Ptr, b);
+                    boss_set = true;
+                }
+            }
+        }
         let r = invoke_inst(&sh.rt, pm, "CreateLobby", &mut []);
+        info!("steam: steamhost: router _boss was null, set: {boss_set}");
         info!("steam: steamhost: SteamPlatformManager.CreateLobby() -> {r:?} (transport {})", if udp { "udp" } else { "steam" });
         Json::obj().with("create_lobby", format!("{r:?}")).with("transport", if udp { "udp" } else { "steam" })
     }
@@ -1098,9 +1133,11 @@ fn cmd_steamjoin(req: &Json) -> Json {
 fn cmd_steamleave(_: &Json) -> Json {
     let Some(sh) = crate::shared() else { return err("runtime not up") };
     unsafe {
-        let Some(pm) = platform(&sh.rt) else { return err("SteamPlatformManager.Inst null") };
-        let r = invoke_inst(&sh.rt, pm, "LeaveActiveLobby", &mut []);
-        Json::obj().with("leave_active_lobby", format!("{r:?}"))
+        // What the game's quit-to-menu does: NetworkBigBoss.Disconnect -> UNetRouter.Disconnect
+        // -> SteamPlatformManager.LeaveActiveLobby -> LeaveLobby(synthetic) -> our leave.
+        let Some(b) = coop::static_obj(&sh.rt, "NetworkBigBoss", "get_Instance") else { return err("NetworkBigBoss null") };
+        let r = invoke_inst(&sh.rt, b, "Disconnect", &mut [std::ptr::null_mut()]);
+        Json::obj().with("game_disconnect", format!("{r:?}"))
     }
 }
 

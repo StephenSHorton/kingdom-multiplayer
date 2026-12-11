@@ -12,8 +12,8 @@ still sees only the synthetic ids of docs/design/TRANSPORT-SEAM.md. What M7 adds
 - the real Steam lobby around the session;
 - a Steam transport under it.
 
-Status: the logic is unit-tested, and the host side ran live on the real Steam client (STATUS.md,
-M7 notes). A join between two Steam accounts has never run; it is UNVERIFIED. The steps are in
+Status: the logic is unit-tested. On the rig, the host side ran live on the real Steam client, and
+so did a join through the lobby gates over the swapped transport (STATUS.md, M7 notes). A join between two Steam accounts has never run; it is UNVERIFIED. The steps are in
 docs/TESTING.md, "Real Steam test".
 
 ## 1. Principle: the game never sees a real Steam id
@@ -46,15 +46,17 @@ The player uses the game's own online menu. `UNetRouter._StartHosting` calls
 
 1. `SteamMatchmaking.CreateLobby(ELobbyType, int)` hook: type friends-only, member cap
    `max_players` (kmp.toml; vanilla asks for 2).
-2. Steam answers. `OnLobbyCreated(LobbyCreated_t)` runs the game's own code first: `lobbyHost`,
-   `inLobby`, `activeLobbyID`, and `UNetRouter.CommonCoreHost` (`isHost`, `Server_OnStart`). Then
-   our postfix runs:
+2. Steam answers. Our part of `OnLobbyCreated(LobbyCreated_t)` runs BEFORE the game's code. The
+   game's code sets `lobbyHost`, `inLobby` and `activeLobbyID`, then runs `UNetRouter.CommonCoreHost`
+   (`isHost`, `Server_OnStart`, the menu routine's trigger). A managed exception there would
+   unwind past a postfix; the rig saw one. Our part:
    - writes the tags through the flat API (`SetLobbyData` for each, then
      `SetLobbyMemberLimit(cap)`). The game has no `SetLobbyMemberLimit` call of its own, so
      nothing resets it.
    - starts a kmp `HostSession` (cap = `max_players`) over the Steam transport, with a
      `SteamPersona` name;
-   - sets `activeLobbyID` to `FAKE_LOBBY` (section 1);
+   - sets `activeLobbyID` to `FAKE_LOBBY` (section 1), right after the game's handler and again
+     from the main-thread tick if that handler threw;
    - starts the member tracker.
 3. Steam also sends the creator a `LobbyEnter_t` for its own lobby. If it arrives before
    `OnLobbyCreated`, a "creating" flag (set in the CreateLobby hook) passes it through untouched. Vanilla skipped it because
@@ -239,7 +241,7 @@ No tutorial text anywhere.
 |---|---|---|
 | `steamhost {transport?: steam\|udp, port?}` | main | the game's own `SteamPlatformManager.CreateLobby()` (the call `_StartHosting` makes). `udp` only in a test profile. |
 | `steamjoin {lobby, simulate?, response?}` | main | `JoinLobbyFromBoot(lobby)` (the boot/invite join). `simulate` delivers `OnLobbyEntered(lobby, response)` as Steam would after a join. |
-| `steamleave` | main | the game's own `LeaveActiveLobby` |
+| `steamleave` | main | the game's own `NetworkBigBoss.Disconnect` (quit to menu). `UNetRouter.Disconnect` calls `LeaveActiveLobby`, and the game's own `CreateLobby`/`JoinLobby` call it first too. |
 | `lobby {lobby?}` | main | read-back from Steam: owner, me, member limit, members, every tag. Also the platform fields (`activeLobbyID`), the status line, the counters, the hook hits and the Steam transport stats. |
 | `protover {v?}` | main | get or set `NetworkProtocolVersion` (isolation test) |
 | `steamcheck` | main | loads the Messages API, then reports the session-request callback, the send buffer and the message-layout self-check. No packet is sent. |
@@ -249,7 +251,9 @@ No tutorial text anywhere.
 
 - The real two-account join (docs/TESTING.md, "Real Steam test").
 - Hosting through the actual menu button was not driven: `steamhost` calls the same
-  `CreateLobby`, not `_StartHosting`.
+  `CreateLobby`, not the menu's `_StartHosting` routine. That routine sets the router's
+  `activeTriggerTarget`, so on the rig `CommonCoreHost` throws after `Server_OnStart` (the
+  NullReferenceException is in Player.log). The game's state is still a host.
 - The generic-dialog `Start` call resolves by name and parameter count on the concrete Haglet
   class. If a build changes that, the fallback modal is used (`dialog_fallbacks`).
 - When a client leaves through the Steam flow, its kmp session closes but its puppets are left to
