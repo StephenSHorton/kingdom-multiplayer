@@ -1207,6 +1207,7 @@ mod tests {
         let t = format!("{}{}", crate::config::DEFAULT_TEXT, DEFAULT_TEXT);
         let c = crate::config::Config::from_text(&t);
         assert!(c.warnings.is_empty(), "{:?}", c.warnings);
-        assert_eq!(c.max_players, 4);
+        assert_eq!(c.max_players, crate::config::DEFAULT_MAX_PLAYERS);
+        assert_eq!(c.max_players, 8);
     }
 }

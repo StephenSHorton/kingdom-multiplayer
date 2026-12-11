@@ -1001,7 +1001,7 @@ unsafe fn set_game_protocol(rt: &Runtime, v: Option<i32>) -> Result<(i32, i32), 
         VANILLA_PROTO.store(before, Ordering::Relaxed);
     }
     let vanilla = VANILLA_PROTO.load(Ordering::Relaxed);
-    let mut want = v.unwrap_or(0x4B4D_0000 | ((kmp_net::wire::PROTO as i32 & 0xFF) << 8) | (vanilla & 0xFF));
+    let mut want = v.unwrap_or(kmp_net::wire::modded_game_proto(vanilla));
     std::mem::transmute::<*const c_void, unsafe extern "C" fn(Ptr, *mut c_void)>(set)(f, &mut want as *mut i32 as *mut c_void);
     let mut after: i32 = 0;
     (rt.api.il2cpp_field_static_get_value)(f, &mut after as *mut i32 as *mut c_void);

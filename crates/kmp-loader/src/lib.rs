@@ -81,7 +81,7 @@ pub fn build_sha() -> Option<String> {
 
 /// Configured player cap for a kmp host.
 pub fn config_max_players() -> u16 {
-    SHARED.get().map(|s| s.cfg.max_players.clamp(2, 64) as u16).unwrap_or(4)
+    SHARED.get().map(|s| (s.cfg.max_players.clamp(2, nplayer::MAX_PLAYERS as i64)) as u16).unwrap_or(config::DEFAULT_MAX_PLAYERS as u16)
 }
 
 pub fn total_ticks() -> u64 {

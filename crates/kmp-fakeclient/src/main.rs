@@ -66,7 +66,7 @@ fn usage() -> ! {
         "usage: kmp-fakeclient run --host 127.0.0.1:PORT --count N --duration S [--move-pattern sweep|pace|wander|still]\n\
          \x20        [--join-timeout S] [--stagger-ms MS] [--report PATH] [--sample-s S] [--amp U] [--speed U/S]\n\
          \x20        [--pause-ms MS] [--step-ms MS] [--hb-ms MS] [--frame-ms MS] [--start-x X] [--no-skin]\n\
-         \x20        [--mod-version V] [--build-sha HEX] [--name PREFIX]\n\
+         \x20        [--mod-version V] [--build-sha HEX] [--game-proto N] [--name PREFIX]\n\
          \x20  kmp-fakeclient walk <capture.bin>..."
     );
     std::process::exit(2)
@@ -91,6 +91,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     cfg.frame_ms = num("--frame-ms", cfg.frame_ms as f64)?.max(1.0) as u64;
     cfg.default_x = num("--start-x", cfg.default_x as f64)? as f32;
     cfg.skin = !args.iter().any(|a| a == "--no-skin");
+    cfg.game_proto = num("--game-proto", cfg.game_proto as f64)? as i32;
     let count = num("--count", 1.0)? as usize;
     if !(1..=64).contains(&count) {
         return Err("--count must be 1..64".into());

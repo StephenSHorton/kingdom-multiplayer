@@ -12,7 +12,7 @@ through `kmp-rig`, adds N fakes, measures the host, and writes a report. This is
 kmp-fakeclient run --host 127.0.0.1:47300 --count N --duration S [--move-pattern sweep|pace|wander|still]
                [--join-timeout S] [--stagger-ms 500] [--report fakes.json] [--sample-s 5]
                [--amp 5] [--speed 2.9] [--pause-ms 2000] [--step-ms 105] [--hb-ms 1050] [--frame-ms 16]
-               [--start-x -79] [--no-skin] [--mod-version V] [--build-sha HEX] [--name fake]
+               [--start-x -79] [--no-skin] [--mod-version V] [--build-sha HEX] [--game-proto N] [--name fake]
 kmp-fakeclient walk <capture.bin>...     # checks the host-stream parser against real captures
 kmp-fakeclient version
 ```
@@ -20,6 +20,10 @@ kmp-fakeclient version
 - `--mod-version` and `--build-sha` must match the host exactly (kmp-net HELLO checks).
   - The defaults are kmp-loader's Cargo version and the GameAssembly sha256 in TARGET.md.
   - `soak.ps1` passes the host's own values from `status.build`.
+- `--game-proto` is the protocol version in the game's own handshake (code 40). Since M7 a modded
+  host runs `kmp_net::wire::modded_game_proto(9)` = 1263337737 and denies a joiner that sends the
+  vanilla 9 ("Denied incoming join due to invalid client protocol version"). That is the default;
+  `soak.ps1` passes the host's value from the `protover` command.
 - `--duration` is the steady phase. It starts once every fake is ready or failed, or has hit
   `--join-timeout`. All fakes stop together at its end and close their kmp sessions.
 - The exit code is 0 only if every fake reached `ready`.
@@ -36,7 +40,7 @@ kmp-fakeclient version
 2. Sends the bare connect packet (the single byte 0x14, STEAM_CONNECT with no count prefix).
    Then it waits for the host's STEAM_CONNECT.
    - A queued peer waits here until the host admits it.
-3. On host 20: handshake 40 (`i32 9` protocol, `i32 2` platform) plus a heartbeat.
+3. On host 20: handshake 40 (`i32` game protocol, `--game-proto`; `i32 2` platform) plus a heartbeat.
 4. On 41: static RPC 1153, then 84 (world sync request).
    - The first joiner sends the 20-byte body that a real first joiner sent; later joiners send it
      empty, as the real third peer did.
@@ -101,7 +105,7 @@ per-poll flush.
 ```
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\soak.ps1 -Fakes 2 -Duration 120 [-Pattern sweep]
     [-Port 47360] [-BasePort 47180] [-HostDelay 180] [-Baseline 30] [-After 15] [-SampleSec 5]
-    [-MaxPlayers 0] [-Fps 0] [-Dll path] [-FakeArgs "--amp 8"] [-RigAttempts 30]
+    [-MaxPlayers 0] [-Fps 0] [-Dll path] [-FakeArgs "--amp 8"] [-RigAttempts 30] [-ProfilePrefix soak]
 ```
 
 1. **Snapshot.** Copies `target\release\{version.dll, kmp-rig.exe, kmp-fakeclient.exe}` into
@@ -111,7 +115,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\soak.ps1 -Fakes 2 -Dur
    - The rig holds the rig mutex, checks the GameAssembly sha, installs the dll under the mutex,
      and mutes and isolates the instance.
    - The script retries while another agent's run holds the mutex.
-   - `-MaxPlayers 0` means `max(4, Fakes + 1)`. `--max-players` is a kmp-rig option that writes
+   - `-ProfilePrefix` (default `soak`) gives the host its own profile (`profiles/soak0`), so it
+     starts a fresh campaign even when another agent seeded `rig0` with a save.
+   - `-MaxPlayers 0` means `max(4, Fakes + 1)`; 12 is the hard limit (kmp-rig refuses more). `--max-players` is a kmp-rig option that writes
      `max_players` into the instance's kmp.toml.
 3. **Host.** Sends `newgame`, waits for `newgame done`, waits `-HostDelay` s (TESTING.md), sends
    `host`, then waits for `join_available`.
@@ -281,3 +287,67 @@ Per fake, steady:
 - **For the cap:** 3 clients are nowhere near a limit on traffic or frame rate. The next steps are
   uncapped frames (`-Fps 1000`), to see frame-time headroom, and N up to the id-block
   limit (`MAX_SLOT` 11, ids up to 898) with `-MaxPlayers`.
+
+## Player cap ladder (2026-12-11, build 27314101, merged master with M7)
+
+All runs: one real host through `soak.ps1`, `-Fps 1000` (vsync off, so frame time is not hidden
+by the 144 Hz cap), `-Pattern pace` (worst case: every fake walks without pause, ~9.5 position
+msg/s each), own profile prefix `soak` (fresh campaign), loader 1dcae0a4... (the merge plus the
+hard cap; `max_players` default still 4 in that build, `-MaxPlayers 12` passed). Frame time is the
+tick-counter average; compare a run's steady window with its own baseline (CPU and fps moved
+between runs with other load on the PC).
+
+**Fix needed first:** since M7 the host's game handshake runs `NetworkProtocolVersion`
+1263337737, and the fakes still sent the vanilla 9, so every fake would have been denied. The value
+now comes from `kmp_net::wire::modded_game_proto`, shared by kmp-loader and kmp-fakeclient
+(`--game-proto`; soak.ps1 passes the host's `protover`).
+
+| run | fakes (players) | baseline frame ms | steady frame ms | change | relayed msg/s | host out / in B/s | ready | errors |
+|---|---|---|---|---|---|---|---|---|
+| soak-1797015251 | 4 (5) | 1.70 | 2.08 | +22% | 111 | 1169 / 461 | 4/4 | 0 |
+| soak-1797015680 | 8 (9) | 1.62 | 2.16 | +33% | 512 | 2134 / 907 | 8/8 | 0 |
+| soak-1797016105 | 11 (12) | 1.68 | 2.21 | +32% | 1015 | 3217 / 1258 | 11/11 | 0 |
+| soak-1797016548 | 12 (13) | 1.67 | 2.20 | +32% | 1000 | 3095 / 1240 | 11/12 | 12th refused `Full` |
+| soak-1797017962 (final build, cap 8) | 7 (8) | 1.78 | 2.35 | +32% | 393 | 2216 / 814 | 7/7 | 0 |
+
+- **Errors** = host Player.log "Exception:", "unknown connection", "non-network activated",
+  "Failed to call remote method", plus np `dispatch_exceptions`, `invariant_fires`,
+  `id_window_violations`, `route_fallback`, `rec_mismatch`, `partial_walks`, `crpc_dropped`, and kmp
+  violations: all 0 in every run. Every fake reached ready, every world sync ~74 KB, joins about
+  1.6 s apart, heartbeat RTT p50 20-25 ms.
+- Host `send_errors` (5 / 32 / 56 / 47): `UnknownPeer` on relays to peers that had just left, at
+  the end when all fakes close at once (the event ring shows them after the `leaving` lines). They
+  scale with N because of the leave fan-out. Not shown to be steady-state; not investigated further.
+- Relay fan-out is N·(N−1)·9.5 msg/s as predicted (11 fakes: 1045 predicted, 1015 measured). Host
+  game traffic at 12 players: ~3.2 KB/s out, ~1.3 KB/s in.
+- **Frame time never got near doubling.** It rose ~0.4-0.55 ms (to ~2.2 ms, ~450 fps uncapped) and
+  stayed flat from 8 to 11 fakes. No stop condition fired. The binding limit is the id blocks:
+  slots 0..11 (`nplayer::MAX_SLOT` 11; ids 800..898), so `MAX_PLAYERS` = 12. The 13-player run
+  shows the hard cap working: the 12th fake got kmp `Full` and the other 11 played on.
+
+### Real instances: 12 game processes, one session (run-1797016961)
+
+- `kmp-rig launch --count 12 --fps 30 --max-players 12 --profile-prefix kmpx`, then
+  `drive.py join 12`. RAM: 12 instances took ~15 GB private (system free 36 → 28 GB); GPU
+  14.4 of 16.3 GB, so the GPU, not RAM, is this PC's limit for more instances.
+- All 11 clients joined one after another (~19 s each, "slot k caught up" 1..11 on the host).
+- Each instance walked its monarch to its own x (`move`). 20 s later all 12 instances reported all
+  12 slots at the same x (within 0.1), each with its own steed object (host type 8, others 9).
+- Every instance: 0 exceptions, 0 "already in pool", 0 "no object with that ID", 0 failed remote
+  calls, 0 denied, 0 kmp ERROR. Host: `dispatch_exceptions` 0, `invariant_fires` 0,
+  `id_window_violations` 0, `route_fallback` 0, `rec_mismatch` 0, `crpc_dropped` 0, send errors 0.
+  Host and client 11 held the 30 fps cap.
+- isolation.txt: 0 changes, registry restored, audio peak 0.0000, no game process left.
+- Not covered at 12: gameplay beyond join + walk (recruit, build, crown loss, boat were proven
+  with up to 6 instances in the gaps pass).
+
+### Cap decision
+
+- Hard limit in code: `nplayer::MAX_PLAYERS` = `MAX_SLOT + 1` = 12. kmp.toml values above it are
+  clamped with a warning; kmp-rig refuses `--max-players` above 12; `id_window` uses the same
+  limit; the Steam lobby member limit and `cap` tag follow the clamped value.
+- **Default `max_players` = 8** (`config::DEFAULT_MAX_PLAYERS`, tools/kmp.default.toml). The host
+  held 12 with headroom, but 8 keeps a margin under the hard limit while play past 6 players is
+  only proven for join + movement. A host can set up to 12.
+- Raising the hard limit means more id blocks (another fixed-id range per slot), not a bigger
+  number.

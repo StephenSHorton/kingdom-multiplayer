@@ -37,6 +37,11 @@ pub struct Config {
     pub warnings: Vec<String>,
 }
 
+/// Default player cap (host included), set from the soak (docs/SOAK.md, 2026-12-11): the
+/// host held 12 players (the hard limit, `nplayer::MAX_PLAYERS`) at +32% frame time; 8 is the
+/// conservative default, below the hard limit, with gameplay proven live up to 6 instances.
+pub const DEFAULT_MAX_PLAYERS: i64 = 8;
+
 pub const DEFAULT_TEXT: &str = "# kingdom-multiplayer config (kmp.toml)\n\
 # enabled = false turns the mod into a plain version.dll proxy.\n\
 enabled = true\n\
@@ -50,7 +55,8 @@ log_max_kb = 4096\n\
 ctl_port = 0\n\
 # Co-op transport seam hooks (always on in rig test profiles).\n\
 coop_hooks = false\n\
-max_players = 4\n";
+# Player cap for a host, host included (soak: docs/SOAK.md). Hard limit 12.\n\
+max_players = 8\n";
 
 impl Default for Config {
     fn default() -> Self {
@@ -62,7 +68,7 @@ impl Default for Config {
             log_max_kb: 4096,
             ctl_port: 0,
             coop_hooks: false,
-            max_players: 4,
+            max_players: DEFAULT_MAX_PLAYERS,
             rules: crate::rules::RulesConfig::default(),
             warnings: Vec::new(),
         }
@@ -162,7 +168,13 @@ impl Config {
                 ("log_max_kb", Value::Int(i)) => c.log_max_kb = *i,
                 ("ctl_port", Value::Int(i)) if (0..=65535).contains(i) => c.ctl_port = *i,
                 ("coop_hooks", Value::Bool(b)) => c.coop_hooks = *b,
-                ("max_players", Value::Int(i)) if (2..=64).contains(i) => c.max_players = *i,
+                ("max_players", Value::Int(i)) if *i >= 2 => {
+                    let hard = crate::nplayer::MAX_PLAYERS as i64;
+                    if *i > hard {
+                        warnings.push(format!("max_players {i} is above the hard limit {hard} (one id block per player); using {hard}"));
+                    }
+                    c.max_players = (*i).min(hard);
+                }
                 (k, v) if crate::rules::RulesConfig::is_key(k) => {
                     if !c.rules.apply(k, v) {
                         warnings.push(format!("unknown or mistyped key '{k}'"));
@@ -225,5 +237,15 @@ mod tests {
         assert!(c.mute_audio);
         assert!(c.enabled);
         assert_eq!(c.warnings.len(), 2);
+    }
+
+    #[test]
+    fn max_players_clamps_to_the_hard_limit() {
+        let c = Config::from_text("max_players = 40\n");
+        assert_eq!(c.max_players, crate::nplayer::MAX_PLAYERS as i64);
+        assert_eq!(c.warnings.len(), 1, "{:?}", c.warnings);
+        let c = Config::from_text("max_players = 1\n");
+        assert_eq!(c.max_players, Config::default().max_players);
+        assert_eq!(c.warnings.len(), 1);
     }
 }

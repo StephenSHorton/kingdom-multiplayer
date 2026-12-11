@@ -37,8 +37,11 @@ pub mod code {
 }
 
 /// Handshake fields the host checks: network protocol version and the client platform
-/// (2 = Windows player), as sent by a real joiner.
-pub const HANDSHAKE_PROTOCOL: i32 = 9;
+/// (2 = Windows player), as sent by a real joiner. A modded host (M7) expects
+/// `kmp_net::wire::modded_game_proto(9)`; `9` is what the vanilla captures carry.
+pub const HANDSHAKE_PROTOCOL: i32 = kmp_net::wire::modded_game_proto(kmp_net::wire::VANILLA_GAME_PROTO);
+#[allow(dead_code)] // tests: the vanilla captures
+pub const VANILLA_HANDSHAKE_PROTOCOL: i32 = kmp_net::wire::VANILLA_GAME_PROTO;
 pub const HANDSHAKE_PLATFORM: i32 = 2;
 
 /// Static RPC ids a joiner sends (observed in captures).
@@ -193,9 +196,14 @@ pub fn heartbeat_ack(echo: u32) -> Vec<u8> {
     v
 }
 
+#[allow(dead_code)] // tests
 pub fn handshake() -> Vec<u8> {
+    handshake_with(HANDSHAKE_PROTOCOL)
+}
+
+pub fn handshake_with(game_proto: i32) -> Vec<u8> {
     let mut v = vec![code::HANDSHAKE];
-    v.extend_from_slice(&HANDSHAKE_PROTOCOL.to_le_bytes());
+    v.extend_from_slice(&game_proto.to_le_bytes());
     v.extend_from_slice(&HANDSHAKE_PLATFORM.to_le_bytes());
     v
 }
@@ -309,7 +317,8 @@ mod tests {
         // The bare first packet is the STEAM_CONNECT code byte (kmp-loader coop.rs matches `[20]`).
         assert_eq!(RAW_CONNECT, code::STEAM_CONNECT);
         // Packets seen from real joiners (docs/design/CAPTURE-NOTES.md, run-1796989879).
-        assert_eq!(packet(&[handshake(), heartbeat(0x0007_159b)]), hex("02002809000000020000001e9b150700"));
+        assert_eq!(packet(&[handshake_with(VANILLA_HANDSHAKE_PROTOCOL), heartbeat(0x0007_159b)]), hex("02002809000000020000001e9b150700"));
+        assert_eq!(HANDSHAKE_PROTOCOL, 1263337737); // the modded host value seen live (M7)
         assert_eq!(packet(&[static_rpc(SRPC_JOIN_INFO, &[])]), hex("01004681040000"));
         assert_eq!(packet(&[single(code::WORLD_SYNC_REQUEST)]), hex("010054"));
         assert_eq!(packet(&[static_rpc(SRPC_AFTER_CATCHUP, &[0; 4]), single(code::CLIENT_READY)]), hex("02004620040400000000002e"));

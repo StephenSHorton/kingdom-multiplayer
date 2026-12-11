@@ -52,6 +52,9 @@ pub const OP_LOSE: u8 = 6;
 pub const P2_BLOCK: [i16; 9] = [901, 924, 955, 956, 957, 958, 967, 977, 979];
 /// Highest global slot with an id block (800 + 10 * 9 + 8 = 898).
 pub const MAX_SLOT: u8 = 11;
+/// Hard player cap (host included): one id block per slot, slots 0..=MAX_SLOT. `max_players` in
+/// kmp.toml is clamped to this; a higher cap needs more id blocks, not just a bigger number.
+pub const MAX_PLAYERS: u16 = MAX_SLOT as u16 + 1;
 
 /// First id of slot `s`'s block (s >= 2).
 pub fn base(slot: u8) -> i16 {
@@ -1679,7 +1682,7 @@ unsafe fn skin_pick(rt: &Runtime, router: Ptr, reader: Ptr, c: Ctx) -> Result<()
 /// Client id window for `slot` (1..cap-1): client-created dynamic and semi-static ids are drawn
 /// from `[start, end]`, so objects made by different clients never share an id on the host.
 pub fn id_window(slot: u8, cap: u16) -> (i16, i16) {
-    let cap = cap.clamp(2, 64) as i32;
+    let cap = cap.clamp(2, MAX_PLAYERS) as i32;
     let slot = (slot.max(1) as i32).min(cap - 1);
     let w = (32767 - 16000) / (cap - 1);
     let start = 16000 + (slot - 1) * w;
@@ -2733,6 +2736,21 @@ mod tests {
         np.on_connect(1, 3);
         assert_eq!(np.on_connect(2, 3), Some(false));
         assert_eq!(np.on_connect(3, 3), None); // cap 3 = host + 2 clients
+    }
+
+    #[test]
+    fn hard_cap_is_the_id_block_capacity() {
+        assert_eq!(MAX_PLAYERS, 12);
+        assert_eq!(base(MAX_SLOT) + P2_BLOCK.len() as i16 - 1, 898); // last id block fits below 900
+        assert!(block_owner(base(MAX_SLOT)).is_some());
+        assert!(block_owner(base(MAX_SLOT) + 10).is_none());
+        // Even with a cap above the hard limit, slot MAX_SLOT is the last one handed out.
+        let mut np = NpNet::default();
+        np.on_connect(1, 64);
+        for p in 2..=MAX_SLOT as u16 {
+            assert_eq!(np.on_connect(p, 64), Some(false), "peer {p}");
+        }
+        assert_eq!(np.on_connect(100, 64), None); // a 13th player gets no slot
     }
 
     #[test]

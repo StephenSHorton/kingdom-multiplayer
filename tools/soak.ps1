@@ -21,7 +21,8 @@ param(
   [int]$Fps = 0,               # rig --fps (0 = game default, vsync)
   [string]$Dll = '',           # default: target\release\version.dll (snapshotted)
   [string]$FakeArgs = '',      # extra kmp-fakeclient args, e.g. "--amp 8 --speed 4"
-  [int]$RigAttempts = 30       # launch attempts while another run holds the rig mutex (~70 s each)
+  [int]$RigAttempts = 30,      # launch attempts while another run holds the rig mutex (~70 s each)
+  [string]$ProfilePrefix = 'soak'  # rig --profile-prefix: own profiles, fresh campaign (rig0 may hold another agent's seeded save)
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
@@ -31,7 +32,8 @@ $stamp = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 $soak = Join-Path $home0 "soak\soak-$stamp"
 New-Item -ItemType Directory -Force $soak | Out-Null
 $logPath = Join-Path $soak 'soak.log'
-function Say($m) { $l = "[{0:HH:mm:ss}] {1}" -f (Get-Date), $m; Write-Host $l; Add-Content -Path $logPath -Value $l -Encoding utf8 }
+# A reader holding soak.log open (tail -f) must not abort the run: log writes never throw.
+function Say($m) { $l = "[{0:HH:mm:ss}] {1}" -f (Get-Date), $m; Write-Host $l; try { [IO.File]::AppendAllText($logPath, "$l`r`n") } catch {} }
 function Sha($p) { (Get-FileHash -Algorithm SHA256 $p).Hash.ToLower() }
 
 if ($MaxPlayers -eq 0) { $MaxPlayers = [Math]::Max(4, $Fakes + 1) }
@@ -108,6 +110,7 @@ try {
   $rigOut = Join-Path $soak 'rig-launch.txt'
   $rigArgs = @('launch', '--count', '1', '--base-port', "$BasePort", '--ttl', "$ttl", '--dll', (Join-Path $bin 'version.dll'), '--max-players', "$MaxPlayers")
   if ($Fps -gt 0) { $rigArgs += @('--fps', "$Fps") }
+  if ($ProfilePrefix) { $rigArgs += @('--profile-prefix', $ProfilePrefix) }
   Say "kmp-rig $($rigArgs -join ' ')"
   # Another agent's run holds the rig mutex: the supervisor gives up after 60 s; retry.
   for ($try = 1; $try -le $RigAttempts; $try++) {
@@ -171,6 +174,9 @@ try {
   $fa = @('run', '--host', "127.0.0.1:$Port", '--count', "$Fakes", '--duration', "$Duration", '--move-pattern', $Pattern, '--report', $fakeJson, '--sample-s', "$SampleSec")
   if ($build.loader_version) { $fa += @('--mod-version', $build.loader_version) }
   if ($build.game_assembly_sha256) { $fa += @('--build-sha', $build.game_assembly_sha256) }
+  # The game handshake's protocol version: the host's own (M7 sets a modded value).
+  $pv = Ctl @{ cmd = 'protover' } 5000
+  if ($pv -and $pv.value) { $fa += @('--game-proto', "$($pv.value)"); $result.game_protocol = $pv.value }
   if ($FakeArgs) { $fa += ($FakeArgs -split '\s+' | Where-Object { $_ }) }
   Say "kmp-fakeclient $($fa -join ' ')"
   $fakeProc = Start-Process -FilePath $fakeExe -ArgumentList $fa -NoNewWindow -PassThru -RedirectStandardOutput $fakeLog -RedirectStandardError (Join-Path $soak 'fakes.err')

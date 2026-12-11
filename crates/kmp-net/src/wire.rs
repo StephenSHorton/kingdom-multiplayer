@@ -12,6 +12,16 @@ pub const MAX_PAYLOAD: usize = MAX_MESSAGE - HEADER_LEN;
 /// Our session protocol version (the handshake's `proto`). Bump on any wire change.
 pub const PROTO: u16 = 1;
 
+/// The game's `NetworkBigBoss.NetworkProtocolVersion` on build 27314101 (vanilla handshake).
+pub const VANILLA_GAME_PROTO: i32 = 9;
+
+/// The game protocol version a modded game uses in the game's own handshake (kmp-loader sets
+/// it; kmp-fakeclient sends it): `'K' 'M' <our PROTO> <vanilla>`, so a vanilla game and a modded
+/// one refuse each other.
+pub const fn modded_game_proto(vanilla: i32) -> i32 {
+    0x4B4D_0000 | ((PROTO as i32 & 0xFF) << 8) | (vanilla & 0xFF)
+}
+
 pub type PeerId = u16;
 /// The host is always peer 1. 0 means "unset" (clients must send origin 0).
 pub const HOST_PEER: PeerId = 1;

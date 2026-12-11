@@ -125,8 +125,9 @@ fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
             None => None,
         },
     };
-    if o.max_players != 0 && !(2..=64).contains(&o.max_players) {
-        return Err("--max-players must be 2..64".into());
+    // 12 = kmp-loader nplayer::MAX_PLAYERS (one id block per player).
+    if o.max_players != 0 && !(2..=12).contains(&o.max_players) {
+        return Err("--max-players must be 2..12".into());
     }
     if o.profile_prefix.is_empty() || o.profile_prefix.len() > 24 || !o.profile_prefix.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Err("--profile-prefix: 1..24 of [A-Za-z0-9_-]".into());

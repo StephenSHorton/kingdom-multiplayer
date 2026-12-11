@@ -58,6 +58,8 @@ pub struct FakeCfg {
     pub default_x: f32,
     /// Send the skin select pair when we are the first joiner (as a real first joiner does).
     pub skin: bool,
+    /// Game protocol version in the handshake (a modded host expects the modded value).
+    pub game_proto: i32,
     /// Send client-ready anyway if no catch-up-complete was seen this long after the request.
     pub catchup_timeout_ms: u64,
     pub seed: u64,
@@ -76,6 +78,7 @@ impl Default for FakeCfg {
             move_delay_ms: 1000,
             default_x: -79.0,
             skin: true,
+            game_proto: proto::HANDSHAKE_PROTOCOL,
             catchup_timeout_ms: 90_000,
             seed: 1,
         }
@@ -409,7 +412,7 @@ impl<T: Transport> Fake<T> {
         *self.r.codes_in.entry(c).or_default() += 1;
         match c {
             code::STEAM_CONNECT if self.phase == Phase::AwaitConnect => {
-                self.push(proto::handshake());
+                self.push(proto::handshake_with(self.cfg.game_proto));
                 let t = self.clock();
                 self.push(proto::heartbeat(t));
                 self.c.hb_sent += 1;

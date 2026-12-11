@@ -577,7 +577,7 @@ At N = 4 this gives regular waves ×1.5 and bosses ×1.3.
 | Join freeze | Every world sync sets the host's `Time.timeScale = 0` while the island save is built and streamed (CONFIRMED). Joins are serialized (§1.4), so k joins mean k freezes, and **every island change re-syncs all N−1 clients in turn** (§1.4). The freeze length per client is OPEN until the M4 capture measures save size and stream time. | CONFIRMED freeze, OPEN length |
 | Host simulation | More monarchs mean more trigger contacts and more units following players. INFERRED small next to the world. | INFERRED |
 
-**Config:** `[mp] max_players = 4`, the conservative default until the soak passes. The hard ceiling enforced by code is the fixed-id slot count (12).
+**Config:** `max_players = 8` (default set by the soak, docs/SOAK.md "Player cap ladder"; it was 4 until then). The hard ceiling enforced by code is the fixed-id slot count (12).
 
 **Soak test (M8, through the rig):**
 - **Setup:** 1 real host instance, 1 real client instance, plus fake clients (kmp-net processes speaking the game wire from the M3 capture: handshake, world sync, catch-up, ready, then a scripted monarch walking and paying).
