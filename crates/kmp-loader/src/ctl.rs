@@ -16,7 +16,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub type Handler = fn(&Json) -> Json;
 
@@ -33,6 +33,9 @@ struct Job {
     req: Json,
     handler: Handler,
     tx: mpsc::Sender<Json>,
+    /// After this instant the caller has given up: the job is dropped, never run late
+    /// (a timed-out `quit` or `call` must not fire minutes after the error reply).
+    deadline: Instant,
 }
 
 static COMMANDS: Mutex<Vec<Command>> = Mutex::new(Vec::new());
@@ -41,6 +44,7 @@ static PORT: AtomicU16 = AtomicU16::new(0);
 static CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
 pub static REQUESTS: AtomicU64 = AtomicU64::new(0);
 pub static DRAINED: AtomicU64 = AtomicU64::new(0);
+pub static EXPIRED: AtomicU64 = AtomicU64::new(0);
 
 const MAX_CONNECTIONS: usize = 8;
 const MAX_LINE: usize = 64 * 1024;
@@ -150,8 +154,9 @@ fn dispatch(req: &Json) -> Json {
         return run(c.handler, req);
     }
     let (tx, rx) = mpsc::channel();
-    lock(&QUEUE).push_back(Job { req: req.clone(), handler: c.handler, tx });
     let ms = req.num("timeout_ms").map(|n| n.clamp(1.0, 120_000.0) as u64).unwrap_or(DEFAULT_TIMEOUT_MS);
+    let deadline = Instant::now() + Duration::from_millis(ms);
+    lock(&QUEUE).push_back(Job { req: req.clone(), handler: c.handler, tx, deadline });
     match rx.recv_timeout(Duration::from_millis(ms)) {
         Ok(v) => v,
         Err(_) => Json::obj().with("ok", false).with("error", "main thread not ticking (timeout)"),
@@ -169,6 +174,10 @@ fn run(h: Handler, req: &Json) -> Json {
 pub fn drain() {
     for _ in 0..MAX_JOBS_PER_TICK {
         let Some(job) = lock(&QUEUE).pop_front() else { return };
+        if Instant::now() >= job.deadline {
+            EXPIRED.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
         let reply = run(job.handler, &job.req);
         DRAINED.fetch_add(1, Ordering::Relaxed);
         let _ = job.tx.send(reply);
@@ -207,6 +216,25 @@ mod tests {
         // either drained in time or timed out; must be a well-formed reply either way
         assert!(r.get("ok").is_some());
         t.join().unwrap();
+    }
+
+    fn t_side_effect(_: &Json) -> Json {
+        RAN_LATE.fetch_add(1, Ordering::Relaxed);
+        Json::obj()
+    }
+    static RAN_LATE: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn timed_out_job_is_dropped_not_run_late() {
+        // A job whose caller already gave up (deadline passed). Pushed directly so another
+        // test's drain thread cannot run it before the deadline.
+        let before = EXPIRED.load(Ordering::Relaxed);
+        let (tx, _rx) = mpsc::channel();
+        let past = Instant::now() - Duration::from_millis(1);
+        lock(&QUEUE).push_back(Job { req: Json::obj(), handler: t_side_effect, tx, deadline: past });
+        drain();
+        assert_eq!(RAN_LATE.load(Ordering::Relaxed), 0);
+        assert!(EXPIRED.load(Ordering::Relaxed) > before);
     }
 
     #[test]

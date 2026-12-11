@@ -16,8 +16,8 @@ Read research/RESEARCH.md and memory note kingdom-multiplayer-project first.
 - If GameAssembly.dll hash changes from buildid 27257709, STOP and report.
 
 ## Milestones
-- [x] M1 loader: loads in real game, MethodInfo layout verified, one hook fires, contract check passes (2026-12-11, see M1 notes)
-- [x] M2 rig: localhost command channel, multi-instance launcher, save isolation, cloud/achievement stubs in test mode, per-instance RAM measured (2026-12-11, see M2 notes)
+- [x] M1 loader (independently VERIFIED 2026-12-11, see Verified notes): loads in real game, MethodInfo layout verified, one hook fires, contract check passes (2026-12-11, see M1 notes)
+- [x] M2 rig (independently VERIFIED 2026-12-11, see Verified notes): localhost command channel, multi-instance launcher, save isolation, cloud/achievement stubs in test mode, per-instance RAM measured (2026-12-11, see M2 notes)
 - [ ] M3 vanilla 2P over our transport (loopback) + traffic capture
 - [ ] M4 third peer: per-peer catch-up flags + playerTwo swap spike
 - [ ] M5 relay + puppet monarchs, N players
@@ -69,3 +69,22 @@ Read research/RESEARCH.md and memory note kingdom-multiplayer-project first.
   - Recovery through `registry-pending`.
   - A normal (non-test) launch with this build. Same code path as M1 plus inert additions.
 - INSTALL STATE: `version.dll` M2 build (sha256 8591293a3577648193408ee3d9faed976cde99bb833be874e6164008852544fc) installed in the game folder for M3. Stephen's `%LOCALAPPDATA%/kingdom-multiplayer/kmp.toml` unchanged (tick hooks off, no ctl_port) so normal launches stay inert. Test profiles live in `%LOCALAPPDATA%/kingdom-multiplayer/profiles/rig*` (rig0 holds a copy of the backup global-v35; rig1/rig2 empty); rig runs in `.../rig/run-*`; a copy of kmp-rig.exe in `.../rigbin`. Delete `version.dll` to return to vanilla.
+
+## Verified notes (independent verifier, 2026-12-11)
+- Tests: `tools/build.ps1 test --workspace` all green: kmp-loader 22 (23 after the fix below), kmp-net 21 unit + 10 multi_peer + 3 udp_localhost, kmp-rig 5.
+- Live re-run `rig/run-1796981085` (`kmp-rig launch --count 2 --ttl 600`), loader sha256 5a766ee2... (M2 build plus the two safety fixes below):
+  - M1 VERIFIED: both instances log `hooked il2cpp_init at GameAssembly+0x1744400`, `layout check OK (known build 27257709: RVA match)`, `contract check: 84/84 ok` (the contract grew from 69 since M1), `build gate: OK`, SteamManager.Update/Game.Update ticking +143/144 per second, `audio_volume=0.00 mp=on`.
+  - M2 VERIFIED: rig0 (seeded) reached RunningGame/main in 14.4 s, rig1 (fresh) ShowingSplash in 11.1 s. `ping` + `status` + `call get_persistentDataPath` answered on both ports (47100/47101), path = own profile dir. Stubs hit: SetAchievement 1, StoreStats 1, PlayFab MakeApiCall failed offline (errorsDelivered == calls).
+  - Isolation: rig `isolation.txt` 0 changes; my own sha256 of all LocalLow/noio files + every Steam userdata file with 701160 in its path (10 files, incl. achievement query caches) identical before/after; `HKCU\Software\noio\KingdomTwoCrowns` export byte-identical before/after. Audio: 64 samples, max peak 0.0000, 0 emergency mutes. `kmp-rig kill`: `game processes left: []`, tasklist confirms none.
+  - Measured: 2 instances ws 1547 MB / private 3005 MB / GPU 1448 MB (matches M2 numbers).
+- Fixes made by the verifier:
+  - testmode.rs: every detour body (persistentDataPath, Steam stat stubs, PlayFab MakeApiCall/Simple*Call) now runs inside `catch_unwind`; a Rust panic no longer unwinds into il2cpp frames (path hook fails closed on panic, stubs still return their value).
+  - ctl.rs: queued main-thread jobs carry the caller's deadline and are dropped (counted in `ctl::EXPIRED`) once it passes, so a timed-out `quit`/`call` never runs late. Unit test `timed_out_job_is_dropped_not_run_late`.
+- Open (not fixed, for later milestones):
+  - The 5-byte patch write is not atomic; only hook methods before they can run (or suspend threads) — matters for M3+ hooks installed mid-game.
+  - The detour does not check for branches from later code back into the stolen bytes (rare in prologues; no current hook affected).
+  - DllMain does LoadLibraryW(System32 version.dll), config read and log file creation under the loader lock. Works on this build; moving config/log to post_init would be safer.
+  - Export stubs jump through a null slot if System32 version.dll failed to load (logged, but a later GetFileVersionInfo* call would crash).
+  - `enum_cb` (extern "system", test mode only) has no catch_unwind: a panic there aborts the process (simple code, low risk).
+  - A managed exception unwinding through a hook frame (C-unwind) is still unexercised live.
+- INSTALL STATE after verification: game folder `version.dll` = verifier build sha256 5a766ee25a2741fc066df42edb9478aa90d6f1de52706b671ccc8ea012ffa8e3 (left installed for M3; supersedes 8591293a...). `rigbin/kmp-rig.exe` refreshed from the same tree. Stephen's kmp.toml untouched.

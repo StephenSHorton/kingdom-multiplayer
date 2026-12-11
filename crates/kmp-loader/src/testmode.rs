@@ -24,6 +24,7 @@
 use crate::il2cpp::{Ptr, Runtime};
 use crate::win::*;
 use std::ffi::c_void;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -130,7 +131,15 @@ fn rt() -> Option<&'static Runtime> {
 
 static PATH_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
-unsafe extern "C-unwind" fn hook_persistent_data_path(_mi: *const c_void) -> Ptr {
+unsafe extern "C-unwind" fn hook_persistent_data_path(mi: *const c_void) -> Ptr {
+    // A Rust panic must never unwind into managed frames; with no usable path we fail closed.
+    match catch_unwind(AssertUnwindSafe(|| persistent_data_path(mi))) {
+        Ok(p) => p,
+        Err(_) => fail_closed("persistentDataPath hook panicked"),
+    }
+}
+
+unsafe fn persistent_data_path(_mi: *const c_void) -> Ptr {
     let n = bump(C_PATH);
     if let (Some(rt), Some(p)) = (rt(), resolved()) {
         if n <= 3 {
@@ -149,10 +158,12 @@ unsafe extern "C-unwind" fn hook_persistent_data_path(_mi: *const c_void) -> Ptr
 macro_rules! stub_true {
     ($name:ident, $ctr:expr, $label:expr) => {
         unsafe extern "C-unwind" fn $name(_a: usize, _b: usize, _c: usize, _d: usize) -> usize {
-            let n = bump($ctr);
-            if n <= 5 {
-                info!("test profile: stubbed {} (call {n})", $label);
-            }
+            let _ = catch_unwind(|| {
+                let n = bump($ctr);
+                if n <= 5 {
+                    info!("test profile: stubbed {} (call {n})", $label);
+                }
+            });
             1
         }
     };
@@ -184,7 +195,11 @@ unsafe fn container_url(rt: &Runtime, c: Ptr) -> String {
     rt.get_field::<Ptr>(c, "ApiEndpoint").and_then(|s| rt.read_string(s)).unwrap_or_else(|| "?".into())
 }
 
-unsafe extern "C-unwind" fn hook_make_api_call(this: Ptr, container: Ptr, _mi: *const c_void) {
+unsafe extern "C-unwind" fn hook_make_api_call(this: Ptr, container: Ptr, mi: *const c_void) {
+    let _ = catch_unwind(AssertUnwindSafe(|| make_api_call(this, container, mi)));
+}
+
+unsafe fn make_api_call(this: Ptr, container: Ptr, _mi: *const c_void) {
     let n = bump(C_PF_API);
     let Some(rt) = rt() else { return };
     let url = container_url(rt, container);
@@ -221,13 +236,13 @@ unsafe fn simple_call(url: Ptr, error_cb: Ptr, verb: &str) {
 }
 
 unsafe extern "C-unwind" fn hook_simple_get(_this: Ptr, url: Ptr, _ok: Ptr, err: Ptr, _mi: *const c_void) {
-    simple_call(url, err, "GET");
+    let _ = catch_unwind(AssertUnwindSafe(|| simple_call(url, err, "GET")));
 }
 unsafe extern "C-unwind" fn hook_simple_post(_this: Ptr, url: Ptr, _payload: Ptr, _ok: Ptr, err: Ptr, _mi: *const c_void) {
-    simple_call(url, err, "POST");
+    let _ = catch_unwind(AssertUnwindSafe(|| simple_call(url, err, "POST")));
 }
 unsafe extern "C-unwind" fn hook_simple_put(_this: Ptr, url: Ptr, _payload: Ptr, _ok: Ptr, err: Ptr, _mi: *const c_void) {
-    simple_call(url, err, "PUT");
+    let _ = catch_unwind(AssertUnwindSafe(|| simple_call(url, err, "PUT")));
 }
 
 /// Delivers due PlayFab failures. Main thread only.
