@@ -125,6 +125,31 @@ Read research/RESEARCH.md and memory note kingdom-multiplayer-project first.
   - A managed exception unwinding through a hook frame (C-unwind) is still unexercised live.
 - INSTALL STATE after verification: game folder `version.dll` = verifier build sha256 5a766ee25a2741fc066df42edb9478aa90d6f1de52706b671ccc8ea012ffa8e3 (left installed for M3; supersedes 8591293a...). `rigbin/kmp-rig.exe` refreshed from the same tree. Stephen's kmp.toml untouched.
 
+## Verified notes M3/M4 + packaging (independent verifier, 2026-12-11)
+- Offline: `tools/build.ps1 test --workspace` green (kmp-loader 34, kmp-net 21 + 10 + 3, kmp-rig 5), before and after the fixes below. `check_game_code_overlap.py --self-test` PASSED (78 tracked files, self-test both ways); `check_contract.py` 148/148; `tools/test-install.ps1` 35/35 (fake Steam library/game/home, includes the dry run and uninstall).
+- Fixes (commit a3ffde9):
+  - detour: the suspend path wrote the patch on its 200th attempt even with a thread still inside the bytes; it now returns `HookError::Busy` and writes nothing.
+  - nplayer: `enter`/`leave` now run through a Drop guard (scoped_invoke, admit_next, first_accept_scope). Before, an unwind between them left `playerTwo` swapped with `SWAP_DEPTH` > 0, and the per-tick invariant only repairs at depth 0, so it would never heal.
+  - Client refuses an `OP_PUPPET` whose id is outside the P3+ blocks or names its own slot (registering 901 or a world id would replace that object in NetworkPostbox).
+  - `admit_next` frees the peer's slot when cloning the host monarch fails (the peer was already off the queue, so the slot stayed reserved forever).
+- docs/TESTING.md recipe fixed: `join_available` is set by `host` itself (`Server_OnStart` -> `ExitUnjoinableSegment`), so polling it BEFORE `host` (as the recipe said) never ends. Host first, then poll, then join.
+- LIVE re-run `rig/run-1796989879` (`kmp-rig launch --count 3 --ttl 1800`), loader sha256 caaed468741b4bbcf944afff1df4e288a67eda5aaede3f76a90e8a6238d85a48 (M4 + the fixes):
+  - Joins: 0 hosts; 1 joins ("Successfully caught up to host!" 6 s after `join`), skin select, slot 1 caught up, moves -79 -> -68.9; 2 joins while 1 plays, caught up 6 s after `join`, slot 2 caught up. Host Player.log "Catchup Complete!" x2, "Client connected!" x2.
+  - Positions: after the third join and in 8 rounds of moving all three monarchs (sampled 9 s after each move), every slot agreed on all three instances within 0.03 world units (e.g. round 7: slot 0 -73.94/-73.93/-73.93, slot 1 -76.98/-77.00 (local)/-76.98, slot 2 -73.93/-73.93/-73.94 (local)).
+  - World: all three listed the same 12 `DroppableCurrency` x; the host walked over the pile and all three then listed the single coin -14.71; a host `drop` at x -40 showed on all three (-39.92/-39.92/-39.91).
+  - Counters: host np routed 2180, relayed 377, swapped dispatch 376, crpc remapped 154, `route_fallback` 0, `rec_mismatch` 0, `dispatch_exceptions` 0, `invariant_fires` 0; kmp 0 violations, 0 send errors on all three, clients `Joined`, timeScale 1.
+  - Player.log: 0 "Exception:", 0 "unknown connection", 0 "non-network activated" on all three. Instance 2 again has exactly 1 "Failed to call remote method #7 on object 923" (PositionSync.ReceivePositionUpdate NRE) logged before its "Successfully received world sync data" line: M4's finding reproduces.
+  - Isolation: rig isolation.txt 0 changes, registry restored, audio peak 0.0000 over 638 samples, `game processes left: []`; my own sha256 of the 10 LocalLow/noio + userdata/*/701160 files identical before/after; `HKCU\Software\noio\KingdomTwoCrowns` export byte-identical; Stephen's kmp.toml still 2dd3bc78...
+  - Clients still report `JoiningGame` (as M3/M4).
+- Code review, checked and fine: every coop.rs/nplayer.rs hook body is in catch_unwind with trampolines and runtime_invoke outside it (`h_late` is a bare atomic add); the kmp-net thread does no il2cpp calls; no NET/PK/PUPPETS/RECS/CUR lock is held across a game call; the game reads then `Receive`s inside one loop iteration (SteamNetworkConnection), so `LAST_READ_PEER` attribution holds; usym has one body each for the hooked getters, `RecvCRPCDynamic`, `Receive` and `P2StateChanged` (no out-of-line copies that would bypass the hooks); `sigma` is an involution per slot and the outbound rewrite and inbound remap agree.
+- Open, for M5 (not fixed here):
+  - Ids 800-898 assumed free: only 800-801 were probed live. Slots 3+ (810+) need the N-PLAYER.md probe (no SemiStatic/Dynamic key in 700-899 after an island load) before more than 3 players.
+  - Joining peer gets world traffic before its world sync (the 923 RPC failure above): reproducible, game-caught.
+  - Scoped dispatch goes through `il2cpp_runtime_invoke`, which swallows a managed exception from `Receive`/catch-up `MoveNext` (vanilla would hand it to Unity's handler / end the coroutine with a log). Counted in `dispatch_exceptions`, but the game's own log line is lost.
+  - `h_conn_send`: if the real Send throws, `CUR` stays set and the next flush treats it as a tail record (worst case one `route_fallback` broadcast).
+  - The detour still does not check for branches back into the stolen bytes (from the M1/M2 list).
+- INSTALL STATE: game folder `version.dll` = caaed468... (supersedes 8a80d39a...); `rigbin/kmp-rig.exe` unchanged (ecedb05f...); Stephen's kmp.toml untouched; profiles rig0-2 hold fresh campaigns from this run.
+
 ## M8 packaging notes (2026-12-11, partial: soak/player cap still open)
 - `tools/install.ps1` / `uninstall.ps1` / `common.ps1` (+ `Install.bat`/`Uninstall.bat`, default config `tools/kmp.default.toml`, tick hooks off). Finds the game via libraryfolders.vdf (or `-GameDir`), refuses while the game runs, refuses a foreign `version.dll` (`-Force` backs it up, uninstall restores it), replaces an older kmp build (marker bytes `kingdom-multiplayer`), writes kmp.toml only if absent, records files + sha256 + backups in `<game>/kingdom-multiplayer.install.json`; uninstall removes only unchanged recorded files. `-DryRun`, `-HomeDir`, `-ProcessName` exist for tests.
 - `tools/test-install.ps1`: 35 checks against a fake Steam library/game/home in %TEMP% (never the real game).
