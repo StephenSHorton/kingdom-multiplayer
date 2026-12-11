@@ -72,6 +72,7 @@ api! {
     il2cpp_format_exception: fn(Ptr, *mut c_char, i32) -> ();
     il2cpp_method_get_param: fn(Ptr, u32) -> Ptr;
     il2cpp_type_get_name: fn(Ptr) -> *const c_char;
+    il2cpp_object_new: fn(Ptr) -> Ptr;
 }
 
 pub const FIELD_ATTRIBUTE_STATIC: i32 = 0x10;
@@ -194,6 +195,18 @@ impl Runtime {
             return Err(format!("managed exception {name} in {}", self.method_name(m)));
         }
         Ok(r)
+    }
+
+    /// A new instance of `class` with its parameterless constructor run.
+    pub unsafe fn new_object(&self, class: Ptr) -> Result<Ptr, String> {
+        let o = (self.api.il2cpp_object_new)(class);
+        if o.is_null() {
+            return Err("il2cpp_object_new returned null".into());
+        }
+        if let Some(ctor) = self.method(class, ".ctor", 0) {
+            self.invoke(ctor, o, &mut [])?;
+        }
+        Ok(o)
     }
 
     /// Type name of parameter `i` of method `m` (e.g. "System.String").

@@ -367,6 +367,11 @@ impl NpNet {
                 // so the spawn/despawn goes to the other clients unchanged.
                 let off = if m[0] == 111 { 3 } else { 1 };
                 let id = i16::from_le_bytes([m[off], m[off + 1]]);
+                if id < 15000 {
+                    // A host object (a coin the client picked up): the host despawns it and
+                    // tells everyone itself.
+                    continue;
+                }
                 let (a, b) = id_window(fslot, self.cap_or_default());
                 if id < a || id > b {
                     self.st.id_window_violations += 1;
@@ -428,6 +433,7 @@ pub struct Ctx {
 }
 
 thread_local! {
+    static RECV_DEPTH: Cell<u32> = const { Cell::new(0) };
     static CTX: RefCell<Vec<Ctx>> = const { RefCell::new(Vec::new()) };
     static BYPASS: Cell<u8> = const { Cell::new(0) };
 }
@@ -794,6 +800,15 @@ unsafe fn scoped_invoke(rt: &Runtime, plan: (Ctx, Option<Ptr>), bypass: u8, meth
 }
 
 unsafe extern "C-unwind" fn h_receive(this: Ptr, bytes: Ptr, n: i32, mi: *const c_void) {
+    // Marks "inside a received message" for the client pool-id check (any mode, any path).
+    struct Depth;
+    impl Drop for Depth {
+        fn drop(&mut self) {
+            RECV_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+        }
+    }
+    RECV_DEPTH.with(|d| d.set(d.get() + 1));
+    let _depth = Depth;
     if take_bypass(BY_RECEIVE) {
         return tramp!(T_RECEIVE, ReceiveFn)(this, bytes, n, mi);
     }
@@ -1520,38 +1535,16 @@ unsafe extern "C-unwind" fn h_skin(this: Ptr, reader: Ptr, mi: *const c_void) {
     let Some(s) = crate::shared() else { return tr(this, reader, mi) };
     let rt = &s.rt;
     if c.slot >= 2 {
-        let saved: Option<(usize, [u8; APPEARANCE_LEN])> = catch_unwind(|| {
-            let a = p2_appearance_addr(rt)?;
-            let mut b = [0u8; APPEARANCE_LEN];
-            std::ptr::copy_nonoverlapping(a as *const u8, b.as_mut_ptr(), APPEARANCE_LEN);
-            Some((a, b))
-        })
-        .ok()
-        .flatten();
-        let saved_sel: Option<(usize, u8)> = catch_unwind(|| p2_selected_addr(rt).map(|a| (a, *(a as *const u8)))).ok().flatten();
-        let guard = enter_guard(rt, Ctx { reply: true, join: false, ..c }, None);
-        tr(this, reader, mi);
-        drop(guard);
-        let _ = catch_unwind(|| {
-            C_SKIN_SLOT2.fetch_add(1, Ordering::Relaxed);
-            let Some((a, b)) = saved else {
-                warn!("np: slot {} skin select: campaign P2 appearance not found", c.slot);
-                return;
-            };
-            let mt = *(a as *const i32);
-            std::ptr::copy_nonoverlapping(b.as_ptr(), a as *mut u8, APPEARANCE_LEN);
-            if let Some((sa, sv)) = saved_sel {
-                *(sa as *mut u8) = sv;
-            }
-            skins_set(c.slot, mt);
-            if let Some(pk) = pk_of(c.slot) {
-                if let Err(e) = apply_model(rt, pk, mt) {
-                    warn!("np: slot {} skin {mt} on Pk failed: {e}", c.slot);
-                }
-            }
-            info!("np: slot {} picked MonarchType {mt}; P2's campaign appearance restored", c.slot);
-            broadcast_skin(c.slot, mt, c.peer);
-        });
+        // Vanilla would write the pick into the campaign's P2 appearance and re-skin
+        // `playerTwo` (here Pk) through Player.set_model -> OverrideAppearance -> Ride, which
+        // throws on the clone's steed and leaves the real P2's saved appearance overwritten. So
+        // the message is read here and the vanilla handler does not run for slot >= 2.
+        let r = catch_unwind(AssertUnwindSafe(|| skin_pick(rt, this, reader, c)));
+        match r {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => warn!("np: slot {} skin select not handled: {e}", c.slot),
+            Err(_) => error!("np: slot {} skin select panicked", c.slot),
+        }
         return;
     }
     tr(this, reader, mi);
@@ -1563,6 +1556,44 @@ unsafe extern "C-unwind" fn h_skin(this: Ptr, reader: Ptr, mi: *const c_void) {
             }
         }
     });
+}
+
+/// Host, slot >= 2: reads a SELECT_SKIN message (MonarchType model, bool isFinal) through the
+/// game's own `SkinSelectMessage.Deserialize`, gives the pick to Pk and the other clients, and
+/// answers the picker with the PLAYER_MODEL it expects, built from the campaign data with P2's
+/// model set to the pick for the duration of the send (P2's real appearance is put back).
+unsafe fn skin_pick(rt: &Runtime, router: Ptr, reader: Ptr, c: Ctx) -> Result<(), String> {
+    let k = rt.class(ACS, "", "SkinSelectMessage").ok_or("SkinSelectMessage not found")?;
+    let msg = rt.new_object(k)?;
+    let de = rt.method(k, "Deserialize", 1).ok_or("SkinSelectMessage.Deserialize not found")?;
+    rt.invoke(de, msg, &mut [reader])?;
+    let mt = rt.get_field::<i32>(msg, "model").ok_or("SkinSelectMessage.model")?;
+    let fin = rt.get_field::<u8>(msg, "isFinal").map(|v| v != 0).unwrap_or(false);
+    C_SKIN_SLOT2.fetch_add(1, Ordering::Relaxed);
+    skins_set(c.slot, mt);
+    if let Some(pk) = pk_of(c.slot) {
+        if let Err(e) = apply_model(rt, pk, mt) {
+            warn!("np: slot {} skin {mt} on Pk failed: {e}", c.slot);
+        }
+    }
+    // The reply: PLAYER_MODEL from the campaign, with P2's model = the pick, to this peer only.
+    if let Some(a) = p2_appearance_addr(rt) {
+        let mut b = [0u8; APPEARANCE_LEN];
+        std::ptr::copy_nonoverlapping(a as *const u8, b.as_mut_ptr(), APPEARANCE_LEN);
+        *(a as *mut i32) = mt;
+        let guard = enter_guard(rt, Ctx { reply: true, join: false, ..c }, None);
+        let r = invoke_inst(rt, router, "SendPlayerData", &mut []);
+        drop(guard);
+        std::ptr::copy_nonoverlapping(b.as_ptr(), a as *mut u8, APPEARANCE_LEN);
+        if let Err(e) = r {
+            warn!("np: slot {} PLAYER_MODEL reply failed: {e}", c.slot);
+        }
+    }
+    info!("np: slot {} skin select MonarchType {mt} (final {fin}); P2's campaign appearance untouched", c.slot);
+    if fin {
+        broadcast_skin(c.slot, mt, c.peer);
+    }
+    Ok(())
 }
 
 /// Client id window for `slot` (1..cap-1): client-created dynamic and semi-static ids are drawn
@@ -1599,6 +1630,43 @@ unsafe fn reseed_window(rt: &Runtime, why: &str) {
             }
         }
     }
+}
+
+static T_POOLREG: AtomicUsize = AtomicUsize::new(0);
+pub static C_POOL_REID: AtomicU64 = AtomicU64::new(0);
+type PoolRegFn = unsafe extern "C-unwind" fn(Ptr, Ptr, i16, *const c_void) -> Ptr;
+
+/// Client: `Pool.RegisterPoolInstance(obj, netIdOverride)`. A pooled instance keeps the net id it
+/// last had, and a spawn the client makes itself reuses a client-range id as is. With one client
+/// every client-range id was its own; here an instance may carry another client's id (its coin,
+/// seen and despawned into this pool), so a local spawn would announce an id that already names
+/// another object on the host. Local spawns with a client id outside this client's window take a
+/// fresh id from the window instead. Spawns the host asked for (inside a received message) keep
+/// theirs.
+unsafe extern "C-unwind" fn h_poolreg(this: Ptr, obj: Ptr, ovr: i16, mi: *const c_void) -> Ptr {
+    let id = catch_unwind(|| {
+        if ovr < 15000 || RECV_DEPTH.with(|d| d.get()) > 0 {
+            return ovr;
+        }
+        let (slot, cap) = match lock(&NET).as_ref() {
+            Some(n) if matches!(n.sess, Sess::Client(_)) => match n.np.my_slot {
+                Some(s) => (s, n.np.cap.max(2)),
+                None => return ovr,
+            },
+            _ => return ovr,
+        };
+        let (a, b) = id_window(slot, cap);
+        if ovr >= a && ovr <= b {
+            return ovr;
+        }
+        let n = C_POOL_REID.fetch_add(1, Ordering::Relaxed);
+        if n < 10 {
+            info!("np: local pool spawn reused client id {ovr} (outside window {a}..={b}); taking a fresh id");
+        }
+        -1
+    })
+    .unwrap_or(ovr);
+    tramp!(T_POOLREG, PoolRegFn)(this, obj, id, mi)
 }
 
 unsafe extern "C-unwind" fn h_refresh(this: Ptr, mi: *const c_void) {
@@ -1723,6 +1791,7 @@ pub unsafe fn install_m5(rt: &Runtime) -> Vec<String> {
     };
     hook("UNetRouter", "RecvP2SelectSkin", 1, h_skin as *const () as usize, &T_SKIN);
     hook("NetworkPostbox", "RefreshStorage", 0, h_refresh as *const () as usize, &T_REFRESH);
+    hook("Pool", "RegisterPoolInstance", 2, h_poolreg as *const () as usize, &T_POOLREG);
     hook("UNetRouter", "RecvLeaveNow", 1, h_leavenow as *const () as usize, &T_LEAVENOW);
     hook("UNetRouter", "Disconnect", 2, h_disconnect as *const () as usize, &T_DISCONNECT);
     hook("Player", "UpdatePayState", 3, h_paystate as *const () as usize, &T_PAYSTATE);
@@ -2175,6 +2244,7 @@ pub(crate) fn net_json(n: &coop::Net) -> Json {
             .with("leavenow_skipped", C_LEAVENOW_SKIPPED.load(Ordering::Relaxed))
             .with("disconnect_skipped", C_DISCONNECT_SKIPPED.load(Ordering::Relaxed))
             .with("window_reseeds", C_WINDOW_RESEED.load(Ordering::Relaxed))
+            .with("pool_reids", C_POOL_REID.load(Ordering::Relaxed))
             .with("pay_frames", C_PAY_FRAMES.load(Ordering::Relaxed))
             .with("scoped_dispatch", C_SCOPED_DISPATCH.load(Ordering::Relaxed))
             .with("swapped_dispatch", C_SWAPPED_DISPATCH.load(Ordering::Relaxed))
@@ -2407,6 +2477,11 @@ mod tests {
         // An id outside the sender's window is not relayed.
         let foreign = [0x01, 0x00, 0x70, 0x80, 0x3e];
         assert!(np.relay(3, &foreign).is_empty());
+        assert_eq!(np.st.id_window_violations, 1);
+        // A host coin the client picked up (host id) is the host's to announce: not relayed,
+        // not a violation.
+        let pickup = [0x01, 0x00, 0x70, 0xd2, 0x04];
+        assert!(np.relay(3, &pickup).is_empty());
         assert_eq!(np.st.id_window_violations, 1);
     }
 }
