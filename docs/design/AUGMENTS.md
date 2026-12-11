@@ -85,7 +85,10 @@ The tier is rolled **per screen**, and the crew shares one tier roll per draft, 
 - **Pity**: +10% Gem chance for each Copper screen in a row. It resets when a Gem screen appears. There is no pity at Last Light.
 - **Gates**: a Crown writ shows only when its printed gate is met (a Banner count, a statue activated, a hermit housed, a portal destroyed). Unmet gates are shown greyed in the Banner tracker, so players can chase them.
 - **Bonus Crown screens** come only from quests and Greedmarks. They waive gates once, so they draw from the whole Crown pool.
-- **Filling a Crown screen.** A Crown screen shows up to 3 Crown writs: every Crown writ eligible for that screen, drawn by the usual pulled/wild rule if more than 3 are. Any slot left over is filled with a Gem writ. So a screen always has 3 cards, even in the launch set, which has only 2 Crown writs (Tithe Barn, Oath of Spear and Shield): there, a bonus Crown screen is both Crowns plus one Gem.
+- **Filling a Crown screen.** A Crown screen always shows 3 cards.
+  - Its cards are drawn from the **eligible** Crown writs: gate met (or waived on a bonus screen), not already held in this reign, not excluded (§2.5). A Crown screen draws from every Crown writ whatever its scope; a K or All Crown picked on a player's own Crown screen joins the kingdom.
+  - If more than 3 are eligible, the usual pulled/wild rule picks 3. If fewer than 3 are, each empty slot becomes a Gem writ from the same pool rules.
+  - The launch set has **4 Crown writs** (Tithe Barn, Oath of Spear and Shield, Bowyer's Charter, Royal Muster), so the bonus Crown screens the launch Greedmarks pay out (Greed's Wager, Many-Crowned Toll) are 3 Crowns on their first payout. The Gem fill is for gated screens with one or two gates met, and for late screens once the crew holds most Crowns (for example Many-Crowned Toll at 4+ players).
 
 ### 2.4 Rerolls and banish
 - **Reroll**: swap any one card on your screen. Each player gets **1 free reroll per draft** to use on any card. After that, rerolls cost coins: 2, then 3, then 5 (each +1 from Blackwater). The price resets at the next dawn.
@@ -199,7 +202,7 @@ Higher steps also print more Tithe pips per writ, because `k_up` rises.
 
 ---
 
-## 3. Card pool (60 writs)
+## 3. Card pool (62 writs)
 
 **Column key**
 - **Diff** (difficulty to build):
@@ -228,6 +231,7 @@ Higher steps also print more Tithe pips per writ, because `k_up` rises.
 | 6 | Ember Fletching | Gem | Perfect arrows catch fire. | Perfect shot → fire arrow (as #4) | Arrow (C); telling a perfect shot from the `Archer.Shoot` path (I) | B | K | same | Later |
 | 7 | Murder Holes | Gem, Yew+Bastion | Tower archers shoot as if a knight stood by. | Tower archers' `shootCooldownTime` := `shootCooldownWithKnightTime`; counts toward the 35% cap | Archer 0x4C/0x58 (C); telling a tower archer from others (I) | S | K | same | Later |
 | 8 | Huntsman's Share | Copper, Yew+Sheaf | Game pays better. | `Deer.numCoinsDropped` +1; at most 6 bonus coins a day ÷ N | Deer 0x20 (C); daily counter | S | K | same | Later |
+| 66 | Bowyer's Charter | Crown (gate: Yew 3+ or Archer statue) | The realm's bowyers answer to the crown. | Archers' `perfectArrowProbability` +0.2 (capped at 0.6, a cap shared with #5 and #48) and `shootRange` ×1.15 | Archer 0x78/0x5C (C); gate via the `GetDeityStatus` readers (C) | S | K | same | **L** |
 | 9 | Ashen Vigil | Crown (gate: Yew 3+ or Archer statue) | When the moon bleeds, the towers never break. | During a blood moon: all arrows burn (as #4) and archers' `fleeRange` = 0; Tithe +5 | as #4, Archer 0x60 (C) | B | K | same | Later |
 
 ### 3.2 Banner of the Sheaf (farms, economy)
@@ -277,6 +281,7 @@ Higher steps also print more Tithe pips per writ, because `k_up` rises.
 |---|---|---|---|---|---|---|---|---|---|
 | 36 | Open Gates | Copper | More wanderers seek your court. | `BeggarCamp.maxBeggars` +1 per camp (+1 more per player beyond 2); `spawnInterval` ×0.75 | BeggarCamp 0x20/0x24 (C) | S | K | +1 | **L** |
 | 37 | Hand-Me-Downs | Gem | Some recruits arrive already holding a tool. | 25% of recruits get `Character.Promote(tool)` again at once with a random tool among bow, hammer and scythe; at most 3 a day ÷ N | post on `Beggar.HandleOnPickupPlayerCurrency` 0x1E2EEE0, `Promote(tool)` 0x2462B30 (C) | B | K | same | **L** |
+| 67 | Royal Muster | Crown (gate: Camp 2+) | The crown's call fills every camp. | `BeggarCamp.maxBeggars` +2 per camp and `spawnInterval` ×0.6 (with #36 at most ×0.5 in all); `power_weight` 5, not 10, because recruits it brings already count in `P_army` (count once, §2.7) | BeggarCamp 0x20/0x24 (C) | S | K | same | **L** |
 | 38 | Self-Hire | Copper | At dawn, one vagrant per camp hires themselves. | At `OnDayStart`, the beggar nearest each camp is promoted to villager | OnDayStart, `Promote(tag)` 0x2462670 (C); which beggar belongs to which camp (nearest, I) | B | K | same | Later |
 | 39 | Chain Gang | Gem | Recruit a vagrant and the one beside them joins too. | After a recruit, the nearest other vagrant within 3 u is promoted too, once per coin | post on `HandleOnPickupPlayerCurrency` (C) | B | K | same | Later |
 | 40 | Press Gang | Gem | Vagrants you call come armed. | A vagrant you recruit is promoted with the nearest stocked shop's tool, and that shop item is used up | HandleOnPickupPlayerCurrency (player argument I); shop item consumption path (I) | B | P (host side H) | same | Later |
@@ -326,9 +331,9 @@ Higher steps also print more Tithe pips per writ, because `k_up` rises.
 | 64 | Loaded Bones | Copper, Meta | Fortune favours the prepared. | +1 free reroll at every draft | draft only | S | P | same | Later |
 | 65 | Council at Dawn | Copper, Meta | Gather at the throne and the lots run deep. | If every monarch is in the castle radius when a draft opens, personal screens show 4 writs | draft only | B | K | you at the castle | Later |
 
-There are 65 rows. Cards #61-65 are draft-system writs, so the effect pool is 60, as asked. **The launch set is 22 writs**, marked **L**:
-- Yew 4, Sheaf 5, Bastion 4, Saddle 3, Camp 2, Bounty 2, Greedmark 2.
-- 2 Crown writs (Tithe Barn, Oath of Spear and Shield).
+There are 67 rows. Cards #61-65 are draft-system writs, so the effect pool is 62: the 60 asked for plus two stat-tweak launch Crowns (#66 Bowyer's Charter, #67 Royal Muster, listed in their Banner tables), added so the launch set can fill a Crown screen with Crowns (§2.3). They need no new art. **The launch set is 24 writs**, marked **L**:
+- Yew 5, Sheaf 5, Bastion 4, Saddle 3, Camp 3, Bounty 2, Greedmark 2.
+- 4 Crown writs (Tithe Barn, Oath of Spear and Shield, Bowyer's Charter, Royal Muster).
 - 3 personal writs (all Saddle).
 
 ### 3.10 Banner thresholds
@@ -502,12 +507,12 @@ The MCP tool list is generated from the command table, so these appear in `kmp-r
 | Step | Work | Depends on | Proof |
 |---|---|---|---|
 | C0 | **Dump checks** (no game): callers of `Portal.Crumble`; how a tower archer is identified; out-of-line copies of `GetDeityStatus`; the `SetCurrentLand` / first-dawn edge | dump only | notes in `research/AUG-HOOKS.md` |
-| C1 | **Card schema + validator**: verbs, caps, gates; the 22 launch cards as TOML | ECOSYSTEM pack validator (3b), or a local version moved into it later | unit tests; validator run over `cards/` |
+| C1 | **Card schema + validator**: verbs, caps, gates; the 24 launch cards as TOML | ECOSYSTEM pack validator (3b), or a local version moved into it later | unit tests; validator run over `cards/` |
 | C2 | **Draft engine (pure Rust)**: seeded RNG, sequence tables, pity, gates, pulled/wild slots, rerolls, gamble, banish, hand cap, exclusions, banner counting, Tithe pip maths | C1 | unit tests; `coinfall.sim` distributions over many simulated runs |
 | C3 | **Director card interface** (DIFFICULTY D9): each writ's `power_weight`, `scope`, `threat_tags` and Greedmark events handed to the director; the director runs whenever a Coinfall campaign is live, solo included | DIFFICULTY D2 (pure planning) and D5 (hook glue); C1 | unit tests: weights and carry guard into `P_card`, a forced Surge in the plan; `director.jsonl` in a rig run |
 | C4 | **Core services**: reapply service with undo list; deity override; event bus entries listed in 5.2 | ECOSYSTEM R3-R6 | one launch card of each verb proven live in a solo rig run |
 | C5 | **Commands** `coinfall.*` (works through MCP for free) | ECOSYSTEM 1b (namespacing); C2 | loopback ctl tests; rig recipes |
-| C6 | **Launch set live, solo**: the 22 L writs and the L thresholds, each with a `coinfall.grant` plus a state readout or screenshot; the live checks named in the table (bounce friendly fire, fire vs own farms, the tower range cap) | C3-C5 | rig single instance (when the game is free) |
+| C6 | **Launch set live, solo**: the 24 L writs and the L thresholds, each with a `coinfall.grant` plus a state readout or screenshot; the live checks named in the table (bounce friendly fire, fire vs own farms, the tower range cap) | C3-C5 | rig single instance (when the game is free) |
 | C7 | **Placeholder overlay**: text cards with Tithe pips, input hooks, immobilize, kingdom Tithe total in the header | ECOSYSTEM overlay primitives; `docs/design/ART.md` pixel scale | `kmp-rig shot` checked at 1:1 |
 | C8 | **Sidecar**: save, load, re-derive, campaign delete; location decided | ECOSYSTEM save sidecar; §7 Q6 | save, quit and reload in a test profile; vanilla save hashes unchanged |
 | C9 | **Co-op**: OFFER / ACT / CONFIRM / STATE, simultaneous personal screens, crew vote, late join; Crew writs that need no content | M7 (`MOD_RELIABLE`, mods hash), C2-C8 | 3+ instance rig run |
@@ -538,3 +543,6 @@ One list for both docs. Recommendations are in brackets.
 12. **Knight and Archer scaling.** Should Greed knights and archers scale with players at the regular rate (`rules.rs` today) or the boss rate (what the game uses)?
 13. **Roles.** Add a later layer of exclusive per-player **Role** writs (Warden, Hearthkeeper, Marshal, Huntmaster), with a Crown that wakes every held role's god?
 14. **Writ Stone.** The overlay opens automatically at dawn for launch. Do you also want the walk-up Writ Stone monument later?
+15. **How spiky are Surges?** Under any-crown loss the worst night decides the run. The sim's default makes a Surge about 1.3× a normal night (`surge_spend` 0.25). A 0.4 spend is more dramatic but ends runs sooner: the Dusk reference crew first hits the losing line at night 60, and the Last Light strong crew at night 45 (DIFFICULTY-SIM variants table). [0.25 for the first playtests, then judge by feel.]
+16. **Late wave size.** Vanilla counts are capped at ×3.0, but the director's extra purchases are bounded only by the live-enemy cap (160). In the sim, waves on nights 30-60 are about 4-7× a Normal vanilla wave at 2 players and up to 16× at 8. If that reads as a flood, the lever is spending more of the director's credits on elites instead of bodies (a lower overflow threshold, §3.5 step 5 in DIFFICULTY). [Keep it, and watch the first long runs.]
+17. **Last Light reach.** On Last Light a normal (reference) crew first hits the losing line around night 25, early on island 2; only a strong crew climbs to about night 50. Is that the intended top step, or should a normal crew get past island 2? [Keep: Last Light is for strong crews.]

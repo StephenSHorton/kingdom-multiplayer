@@ -36,17 +36,18 @@ version.dll  = Crownkit core (crates/kmp-loader)
   il2cpp access, hook multiplexer, main-thread scheduler, event bus,
   command table (ctl) + its views (line-JSON, REST, MCP), config, log,
   save sidecars, net channels, content registry, overlay primitives,
+  players service (player count N: 1 solo, the session count in co-op),
   mod resolver (manifest, statuses, contract groups, mods hash)
 
 first-party mods (compiled into the core for now, each a kmp-mod-* crate
 written against the mod interface):
   multiplayer   transport, session, N-player (provides = net)
-  coop-rules    any-crown loss, all aboard, dog to host, difficulty (needs multiplayer)
+  coop-rules    any-crown loss, all aboard, dog to host, player-count wave factor Nf (needs multiplayer)
   debug         cheats, snapshots, state jumps (dev, never in a release bundle)
   counter       villager counter (overlay)
   content       reads content packs, owns ability kinds
   director      threat director (DIFFICULTY.md): night plans, new Greed kinds, tiers;
-                runs solo too; in a session reads the player count (multiplayer, optional)
+                runs solo too; reads N from the core players service (no mod dependency for it)
   coinfall      the draft-a-card mode (AUGMENTS.md); needs director
   manager       in-game mod list (later)
 
@@ -71,6 +72,7 @@ content packs (data only, drop-in folders):
 
 ### 2.2 API style: one context per mod, commands as the only write path
 - **Context bound to the mod** (ww/pitt): `log`, `config`, `events`, `commands`, `net`, `overlay`, `content`, `sidecar`, `world` queries, `players`. Everything registered through it is owned by the mod.
+- **`players` is a core service, usable solo.** `players.count()` is the player count N: 1 in single player, and in a session the caught-up player count, which the multiplayer mod feeds in when it is loaded (it `provides = ["net"]` and registers itself as the count source). `players.list()` gives each slot's monarch. A `players.count_changed` event fires on join or leave. Every headcount factor is derived from N by the mod that owns it: `coop-rules` derives `Nf` (RULES §4), the director derives `e_N` (DIFFICULTY §3.3, §7). No mod reads another mod's factor, so a mod that scales with headcount works the same solo (N = 1) and needs no dependency on `multiplayer` or `coop-rules`.
 - **Hook multiplexer in the core.** `detour::relocate` refuses a target that is already patched, so mods never call `detour::install` themselves. The core owns one detour per target and runs a priority chain (`pre` / `post` / at most one `replace`, a second `replace` refused at load). The multiplexer keeps per-call state in Drop guards so a managed exception unwinding through it is safe; that still needs a live `throwtest`-style proof.
 - **Commands are the only way to change the world.** The existing `ctl` table gains namespacing (`<mod>.<cmd>`, core commands unprefixed), an argument schema, flags `cheat`, `host_only`, `test_only`, and pitt's result shape `{ok, value, error, code}`. In co-op a `host_only` command from a client goes to the host and returns the host's answer.
 - **Events** on a bus with `seq`, `t_ms` and `source` (local / net). Hook-driven where the dump gives a clean hook point; polled edges otherwise, and each event's doc says which.
@@ -155,6 +157,7 @@ tools/
 | R2 ctl namespacing + schemas + HTTP front | debug mod (1) | `ctl.rs` grows; existing command names keep working as aliases | `tcp_round_trip_on_loopback` style tests; rig recipes unchanged |
 | R3 hook multiplexer | first second hook on one target (counter overlay tick or content remap) | `detour/` gains chains; coop/nplayer hooks re-registered through it | relocate-style unit tests with fake targets; then one rig re-run of the M5 recipe |
 | R4 mod interface + resolver + static mod list | counter (mod 2), the first non-multiplayer mod | `lib.rs` init becomes "resolve, then `on_load` in order" | `_fixtures/`, `mods --json` |
+| R4a players service | the director (DIFFICULTY D5), the first mod that scales with N outside a session | core `players` in the mod context: `count()` (1 solo), `list()`, `count_changed`; the multiplayer code registers as the count source; `rules.rs` reads N from it instead of the session directly, no logic change | unit test: N = 1 with no source, N follows a fake source; the M5 rig recipe's wave counts unchanged |
 | R4b save sidecar service | the first mod with campaign state: content 3c (steed unlocks), the director (DIFFICULTY D7) or Coinfall (AUGMENTS C8) | core `sidecar` in the mod context: per-campaign key, atomic write after `Filer.OnFileSaved`, delete with the campaign, host-owned in co-op; the folder is open (AUGMENTS §7 Q6: `<save dir>/kmp/<mod>/` vs `%LOCALAPPDATA%/kingdom-multiplayer/`) | save, quit, reload in a test profile; vanilla save hashes unchanged |
 | R5 multiplayer as a mod | after the release candidate; needed before mods hash work | `git mv` coop.rs/nplayer.rs → `mods/multiplayer`, rules.rs → `mods/coop-rules`; imports rewritten, no logic edits in the same commit | the full multi-instance rig recipe from docs/TESTING.md must pass identically before and after |
 | R6 contract groups | R5 | `contract.txt` split into `core`, `multiplayer`, `coop-rules`, ... groups | `check_contract.py` per group: 212/212 still |
@@ -209,10 +212,10 @@ The pack picks a **first-party ability kind**, `mounted_gun`, written in Rust in
 ### Mod 6: a new Greed enemy kind
 - `EnemyType`, `Wave` curves and `EnemyManager.GetPrefab` are closed sets. Recommended: a **host-side mod spawner** that runs after `EnemyManager.SpawnWave` and spawns modded enemies from a modded synced pool, leaving vanilla wave maths untouched. A variant (new art + stats on a base kind) is a pack; new attack behaviour is a new ability-like kind in `kmp-mod-content`.
 - Ties in: AUGMENTS-REQUIREMENTS.md wants new enemy types as tools for difficulty pressure, combined with `rules.rs` player-count scaling. The spawner has no budget of its own: the threat director in `docs/design/DIFFICULTY.md` buys these kinds (Route B, §5.1) from its night plan, which already counts the `rules.rs` factor once. Own-look kinds ride the base kind's frame counts and the game's palette (CLAUDE.md).
-- Needs: mod 5's pooled pipeline; the `director` mod (DIFFICULTY.md) to buy the kinds. The director runs in solo play too, so it does not depend on `coop-rules`: it uses its own headcount curve `e_N`, reads the session's player count from the multiplayer mod when one is loaded (an optional dependency), and only shares the `AddEnemies` / `GetEnemies` targets with `coop-rules` through the hook multiplexer (R3). **[after RC]** single player; **[M7]** co-op. Proves: host-side spawning, combat, scaling hooks.
+- Needs: mod 5's pooled pipeline; the `director` mod (DIFFICULTY.md) to buy the kinds. The director runs in solo play too, so it does not depend on `coop-rules` or `multiplayer`: it uses its own headcount curve `e_N` over N from the core `players` service (R4a), and only shares the `AddEnemies` / `GetEnemies` targets with `coop-rules` through the hook multiplexer (R3). **[after RC]** single player; **[M7]** co-op. Proves: host-side spawning, combat, scaling hooks.
 
 ### Director and Coinfall (gameplay mods, designed elsewhere)
-- **`director`** (DIFFICULTY.md, build steps D1-D15): host-side threat director. Pure planning (D2) and the offline sim (`tools/sim/director_sim.py`, DIFFICULTY-SIM.md) are **[now]**. Hook glue needs R3 (it shares `AddEnemies` / `GetEnemies` with `coop-rules`) and **[after RC]**; its own-look kinds come through mod 6; its forecast uses the 2b overlay; co-op replication is **[M7]**. Needs R4b for its sidecar.
+- **`director`** (DIFFICULTY.md, build steps D1-D15): host-side threat director. Pure planning (D2) and the offline sim (`tools/sim/director_sim.py`, DIFFICULTY-SIM.md) are **[now]**. Hook glue needs R3 (it shares `AddEnemies` / `GetEnemies` with `coop-rules`) and **[after RC]**; its own-look kinds come through mod 6; its forecast uses the 2b overlay; co-op replication is **[M7]**. Needs R4a for N and R4b for its sidecar. Dependencies: none required (`multiplayer` and `coop-rules` are not needed; in a session it shares hook targets with `coop-rules` through R3).
 - **`coinfall`** (AUGMENTS.md, build steps C0-C12): the draft mode. Card schema, validator and draft engine are **[now]**; it hands each writ's weight to `director` (a required dependency), uses the 2b overlay, R4b for its sidecar, and **[M7]** for co-op picks.
 
 ### Mod 7: DLC-scale pack format
@@ -224,8 +227,8 @@ The pack picks a **first-party ability kind**, `mounted_gun`, written in Rust in
 ```
 now:   1a, 1b, 2a, 3a, 3b, dump research,
        director D1-D4 (pure planning + sim), coinfall C0-C2   (all parallel)
-after RC: R3, R4, R4b, R5, R6 → 1c, 1d, 2b, 3c → 4, 5 (4 and 5 parallel) → 6
-       director D5-D8 after R3 (+R4b); coinfall C3-C8 after director D5 and 2b; 6 buys kinds for the director
+after RC: R3, R4, R4a, R4b, R5, R6 → 1c, 1d, 2b, 3c → 4, 5 (4 and 5 parallel) → 6
+       director D5-D8 after R3 + R4a (+R4b for D7); coinfall C3-C8 after director D5 and 2b; 6 buys kinds for the director
 M7:    R7 → 2c, 3d → co-op proofs of 4, 5, 6, director D11, coinfall C9 → 7
 ```
 Why debug comes before the counter (ECO-API put the counter first): the MCP half needs no new game hooks and makes every later live proof (counter overlay, reskin, chain gun) cheaper to run and check.

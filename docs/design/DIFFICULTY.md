@@ -28,7 +28,7 @@ Player-facing names are our own. AUG-MECHANICS §11 lists what must not be copie
 - Sappers punish turtling behind walls.
 - Shieldbearers punish all-archer builds.
 - Hookflyers go after tower archers.
-- Pilferers hit coin-heavy economies.
+- Pilferers hit coin-heavy economies (dropped coins and the purses of units on the wall line, never a crown).
 
 **Rhythm.** Quiet nights bank threat, and warned **Surge** nights spend it. After a bad night (a lost wall, a dropped crown) the next night is quieter, so you get breathing room. The saved threat comes back on a warned night later, so Greed never forgets it.
 
@@ -199,7 +199,7 @@ Skipping a draft adds nothing to `P_card`. The rising schedule makes skipping a 
 | wall | Sapper (wall-stacking), Slinger (turtling) | Bastion |
 | economy | Pilferer | Sheaf |
 | army | Broodmother (slow-damage armies) | Camp, Bounty |
-| monarch, steed | Dusk Runner (one-sided defence; it goes for monarchs' dropped coins) | Saddle |
+| monarch, steed | Dusk Runner (one-sided defence; it raids the undefended side's dropped coins and wall-side purses, never a monarch) | Saddle |
 
 A kind is only weighted once it is eligible (its intro night and tier, §5.2). Before that the weight stays on the base pool, and the writ's card shows no silhouette. This changes composition, not budget, so it does not tax power a second time. A build meets its own weakness more often, but never only that.
 
@@ -231,7 +231,7 @@ Read with the crew profiles:
 - A **strong** crew (r about 1.2) sits about 10% under the reference. At Last Light its first fought night at 2.0 is night 50.
 - A **high-roll** crew (r about 1.5, past the knee at times) sits about 17% under the reference and still climbs from 1.0 to 1.3 at Dusk.
 - Island 2 onward reads higher than island 1: each landing resets the defence, while threat (on `n`) does not reset. The five nights after a landing are eased by `Rd`.
-- Surge and blood-moon nights peak at about 1.3× these values. How spiky Surges should be is the first playtest question (§9.5; DIFFICULTY-SIM §5 shows `surge_spend` 0.4 and 0.6).
+- Surge and blood-moon nights peak at about 1.3× these values. How spiky Surges should be is the first playtest question (AUGMENTS §7 Q15; the DIFFICULTY-SIM variants table shows `surge_spend` 0.4 and 0.6).
 
 ---
 
@@ -329,25 +329,27 @@ Route B replaces Route A per kind once these pass: late pool registration, unkno
 
 `n` is run nights survived. The intro point is the earliest night the kind may appear at Dusk. Hollow Moon moves **behaviour kinds** 6 nights earlier: the kinds whose threat is a targeting or movement rule rather than stats (Sapper, Pilferer, Hookflyer, Slinger, Dusk Runner). Shieldbearer, Splitter and Broodmother keep their intro nights.
 
-**No kind takes crowns.** Under the any-crown loss rule (RULES §1), every crown grab can end the run, so only vanilla Greed may carry one. Pilferer and Dusk Runner carry a `no_crown` flag in the side table:
-- their loot filter skips `Crown` objects;
-- they never pick a monarch as a target;
-- a hit they land on a monarch is dropped (a `ReceiveDamage` prefix on the monarch, filtered by the side table), so they can't knock a crown loose for another Greed.
+**No kind takes crowns.** Under the any-crown loss rule (RULES §1), every crown grab can end the run, so only vanilla Greed may carry one. Pilferer and Dusk Runner carry a `no_crown` flag in the side table, and their whole target list is:
+- **dropped coins**: `DroppableCurrency` coins lying on the ground, whoever dropped them;
+- **wall-side coin purses**: the wallets of non-monarch units (archers, pikemen, builders, farmers; not knights, whose coins are their armour) standing within 4 u of the outermost wall on that side, or outside it.
 
-The "coins of hit units" a Pilferer takes are from non-monarch units only.
+Nothing else is ever a target. Spelled out:
+- their loot filter skips `Crown` objects, and a monarch is never on their target list, with or without coins;
+- they **flee from a coinless monarch**: a monarch holding no coins within 4 u makes them turn and run to the portal (for a monarch with no coins the next hit is the one that knocks the crown loose, RULES §1); a monarch with coins is ignored, never chased;
+- a hit they land on a monarch anyway (a monarch riding into them) is dropped by a `ReceiveDamage` prefix on the monarch, filtered by the side table, so they can't knock a crown loose for another Greed.
 
 The art column says what each kind needs. Every Route A version needs no new art: a palette recolour of the base sprite only (through the game's own recolour keys, `_RecolorA/B/C`, where they apply), never a size change, since scaling a sprite would mix pixel sizes. "Route B art" is what the own-look version needs, always riding the base's clip frame counts.
 
 | Kind | Base | Behaviour | Counterplay | Cr | Intro (Dusk) | Counters | Route A implementation | Route B art |
 |---|---|---|---|---|---|---|---|---|
 | **Sapper** | TrollWeak | Ignores units and runs to the outermost wall. ×4 wall damage; dies after 3 wall hits. Low HP. | Archers outside the wall line, pikemen, a second wall | 4 | n 5 | Wall-stacking | target override (`Mover.SetGoal`), `_damageToWalls` ×4, wall-hit counter | yes: a satchel/pick reskin |
-| **Pilferer** | TrollWeak | Grabs dropped coins and the coins of hit (non-monarch) units, then retreats to the portal. Drops its loot when killed. Never grabs a crown (`no_crown`). | Knights to cut the retreat, no coins left outside walls | 3 | n 8 | Economy | `lootCrownOnly = false` plus a `Crown` loot filter, `lootSpeed`/`lootRange` ×1.5, flee goal | yes: a sack reskin |
+| **Pilferer** | TrollWeak | Grabs dropped coins and wall-side purses (above), then retreats to the portal. Drops its loot when killed. Never targets a monarch or a crown, and flees from a coinless monarch (`no_crown`). | Knights to cut the retreat, no coins left outside walls | 3 | n 8 | Economy | `lootCrownOnly = false` plus a `Crown` loot filter, target list as above, `lootSpeed`/`lootRange` ×1.5, flee goal (loot carried or a coinless monarch within 4 u) | yes: a sack reskin |
 | **Shieldbearer** | ToughTroll | Blocks frontal arrows for itself and for allies up to 2 units behind it. Slow. | Arcing shots (catapult, ballista), fire, melee, flanking | 12 | n 14 | Archer-stacking | `Damageable.ReceiveDamage` prefix (DamageSource Arrow, facing check) | yes: a shield overlay frame set |
 | **Splitter** | ToughTroll | On death, releases 3 greedlings (counted against the entity cap). | Fire, pikemen, killing it at range | 8 | n 18 | Single-target damage | `OnDeath` → `EnemyBlueprint(TrollWeak).Instantiate` ×3 | optional (recolour enough) |
 | **Hookflyer** | Squid | Flies sooner (`flyCooldown` ×0.6) and plucks tower archers first, dropping them outside the walls. | Ballista, javelins, pikemen under towers | 14 | n 24 | Tower builds | `flyCooldown`, target filter on archer `Character` | yes: a hook reskin |
 | **Slinger** | Archer outside Greece if `GetPrefab` is non-null, else TrollWeak with a thrown `GreedProjectile` | Stops at range and shoots wall archers and builders. | Knight sorties, catapults, towers that outrange it | 7 | n 30 | Turtling | the Archer blueprint, or a projectile hook | if Troll-based: throw frames and a projectile sprite |
 | **Broodmother** | Boss | `pukeAmount` ×2, `pukeCooldown` ×0.6, with Pilferer odds in the puke. | Focus fire, knights, killing it before the walls | 60 | n 36, Surge or blood moon only | Slow-damage armies | Boss fields + `SetStartingLevel` | optional |
-| **Dusk Runner** | Troll, at Stealer speed (5.5) | Spawns late from the **other** side and goes for the coins a monarch dropped on the ground. Never targets a monarch or a crown, and its hits on a monarch are dropped (`no_crown`). | A second wall line, a monarch who stays inside | 6 | Gloam+, n 20 | One-sided defence | speed fields, spawn side, target override | optional |
+| **Dusk Runner** | Troll, at Stealer speed (5.5) | Spawns late from the **other** side and runs for that side's dropped coins and wall-side purses (above). Never targets a monarch or a crown, flees from a coinless monarch, and its hits on a monarch are dropped (`no_crown`). | A second wall line, a monarch who stays inside | 6 | Gloam+, n 20 | One-sided defence | speed fields, spawn side, target override | optional |
 
 The Bannerbearer is an elite modifier (§5.4), not a kind.
 
@@ -375,7 +377,7 @@ Elites are always recoloured with palette colours and never scaled: one of their
 ### 5.5 Saves
 
 - Variant state lapses on reload, since waves mostly despawn on load.
-- The director's sidecar restores only live elites. **Where it lives is open** (AUGMENTS §7 Q6): `<save dir>/kmp/director/` (ECOSYSTEM §2.6, inside Steam-cloud-synced `Release/`) or `%LOCALAPPDATA%/kingdom-multiplayer/`, keyed by campaign. The sidecar service itself is a core step (ECOSYSTEM R-steps).
+- The director's sidecar restores only live elites. **Where it lives is open** (AUGMENTS §7 Q6): `<save dir>/kmp/director/` (ECOSYSTEM §2.6, inside Steam-cloud-synced `Release/`) or `%LOCALAPPDATA%/kingdom-multiplayer/`, keyed by campaign. The sidecar service itself is its own core step, ECOSYSTEM R4b (D7 needs it).
 - The director state is always saved (§10).
 - `difficultyLevel` is never written.
 
@@ -409,6 +411,7 @@ The steps cycle through slope, quality, economy, behaviour and endgame, so no si
    - `rules.rs` keeps scaling the vanilla counts in the `AddEnemies` prefix, per category (regular 0.25, boss 0.15, stealer 0).
    - The director puts one curve, `e_N`, on both T and E, so N cancels in pressure. Its top-up is `T − W_v`, relative to the already-scaled vanilla wave.
    - The top-up never adds Stealers and adds bosses only as levels (§3.5), so the boss and stealer rates are not undone.
+   - **How the two meet (a credit-weighted blend).** `W_v` is priced per category in credits, so the vanilla wave's own headcount growth is the credit-weighted blend of `rules.rs`' rates: `W_v(N) / W_v(2) = Σ_c cr_c·n_c·Nf_c(N) / Σ_c cr_c·n_c`, with `Nf_c = 1 + rate_c·(N−2)` (regular 0.25, boss 0.15, stealer 0). In the sim at N=6 that blend is 1.90 on standard nights and 1.77 on blood moons (boss-heavy), against `e_N(6)` = 1.92 and a regular-only 2.0 (DIFFICULTY-SIM §3). The director's top-up `T − W_v` fills whatever gap is left, in non-boss, non-stealer kinds, elites and boss levels; where the blend runs above `e_N` the top-up is simply smaller (never below `q_floor·T`). So the **bodies** of each category scale at their `rules.rs` rate, and the **threat in credits** scales at `e_N`. Pressure `T/E` is then equal across N by construction (`e_N` cancels), which is the §9.3 test; it never relies on `Nf = e_N`.
 2. **One cap story** for headcount, writs and the whole wave (AUGMENTS §2.7 points here; it has no caps of its own):
    - **Headcount**: `Nf` is capped by `max_multiplier` (2.0), as `rules.rs` documents, and scales vanilla counts once, in `AddEnemies`. The director's own headcount term is `e_N` (uncapped; 2.38 at N=8). Past `Nf`'s cap it simply tops up more.
    - **Writs**: their threat enters only through `follow`, which slows to `k_tail` past the knee `ceil[tier]` (1.35 to 1.5) and stops at `ceil_hard` (2.0). It is not under the headcount cap, so a 6-player crew still feels its draft pressure. AUGMENTS' earlier separate tithe and total caps are gone.
@@ -417,6 +420,7 @@ The steps cycle through slope, quality, economy, behaviour and endgame, so no si
 3. **Gates.**
    - `rules.rs` acts in a session (N ≥ 2, caught up).
    - The director runs whenever `[director].enabled` is on and a Coinfall campaign is live, including solo (`e_N(1)` = 0.72).
+   - Both read N from the core `players` service (ECOSYSTEM §2.2, step R4a): 1 in solo, the session's caught-up player count once the multiplayer mod is loaded. `rules.rs` derives `Nf` from it and the director derives `e_N`; neither reads the other's factor, so the director needs no `coop-rules` and no multiplayer mod.
    - `[difficulty].enabled = false` turns off only `Nf` (vanilla bodies). The director's `e_N` keeps working, so the director tops up more.
 4. **Stealers** keep a per-extra-player rate of 0 (multiplier ×1.0) at every tier. No director purchase targets crowns, and no writ or Greedmark scales them.
 5. **Join or leave.**
@@ -430,7 +434,7 @@ The steps cycle through slope, quality, economy, behaviour and endgame, so no si
 ## 8. Co-op fairness
 
 - **Shared and personal power.** Army, defences and the bank are measured for the whole kingdom. Personal cards count per player, under the 1.5× carry guard.
-- **No hunting the weak.** Kinds target the nearest structure, the nearest unit, or (Dusk Runner) the nearest monarch's dropped coins, never "the weakest player". The Surge side is seeded, not chosen by where players stand.
+- **No hunting the weak.** Kinds target the nearest structure, the nearest unit, or (Pilferer, Dusk Runner) the nearest dropped coins or wall-side purse, never "the weakest player". The Surge side is seeded, not chosen by where players stand.
 - **The same night for everyone.** The forecast, first-contact icons and elite visuals go to every peer, late joiners included.
 - **Stress takes the max**, and relief only moves timing.
 - **Writs count at the dawn after they are picked.** `P` is measured at dawn from the writs held then, before the plan, so the forecast shows the effect of everything the crew took by the day before (DIFF-THEORY §2.7).
@@ -563,9 +567,9 @@ The work is named by piece. Gates follow ECOSYSTEM §3-4: RC = the M5/M6 re-proo
 | D2 | `director` crate module: pure planning (T, follow, bank, purchases, remainder RNG), with unit and property tests | none | now | no |
 | D3 | `director-sim` offline binary: the Rust port of `tools/sim/director_sim.py` (weak, reference, strong and high-roll crews), the §3.6 table | D2 | now | no |
 | D4 | Power readers (`Kingdom` sets, wall and tower levels) + probes for pikeman/worker completeness and tower HP | D1 | now (host/solo) | no |
-| D5 | Hook glue: `AddEnemies` product + `cap_total`, `GetEnemies` postfix conversions, `Instantiate` postfix, side table, despawn restore, entity cap | D2, `rules.rs` | after RC; R3 multiplexer (the director's `AddEnemies` and `GetEnemies` hooks share targets with `rules.rs`), unless they are called from inside `rules.rs`' own detours | no |
+| D5 | Hook glue: `AddEnemies` product + `cap_total`, `GetEnemies` postfix conversions, `Instantiate` postfix, side table, despawn restore, entity cap | D2, `rules.rs`, ECOSYSTEM R4a (`players` service for N) | after RC; R3 multiplexer (the director's `AddEnemies` and `GetEnemies` hooks share targets with `rules.rs`), unless they are called from inside `rules.rs`' own detours | no |
 | D6 | Route A kinds (Sapper, Pilferer, Shieldbearer, Splitter first; then Hookflyer, Dusk Runner, Broodmother) and modifiers; host-side behaviour only | D5 | after RC | no |
-| D7 | Tiers: VeryHard in-memory override with an undo list, tier lock, sidecar, unlock profile file | D5 | after RC | no |
+| D7 | Tiers: VeryHard in-memory override with an undo list, tier lock, sidecar, unlock profile file | D5, ECOSYSTEM R4b (sidecar service) | after RC | no |
 | D8 | `director.jsonl` + `director {set, state, dump_plan}` ctl + `wavecalc director:` | D5 | after RC | no |
 | D9 | Card interface: each writ's `power_weight`, `scope`, `threat_tags` and Greedmark events from Coinfall; Tithe pips on the card face (AUGMENTS §2.7, C3) | D2 + Coinfall C1/C2 | with the draft mode | no (the card art is Coinfall's) |
 | D10 | Forecast banner and pips, first-contact silhouette, elite recolour: local (solo/host) | D5, overlay primitive (ECOSYSTEM 2b) | after R3/R4 | reuses game sprites; the silhouette may need art |
@@ -581,7 +585,7 @@ Can run in parallel: D1-D4 now. After RC: D5 → D6, D7 and D8 side by side. D9 
 
 ## 12. Open questions for Stephen
 
-Merged with AUGMENTS' into one list: [AUGMENTS.md §7](AUGMENTS.md#7-open-questions-for-stephen-merged-with-difficultymd). Q7-Q12 there are this doc's (base difficulty, rubber band, fixed ladder, unlocks and rewards, both-sides Surges, Knight and Archer scaling). Whether a card shows its threat is settled: every writ shows its Tithe pips. The card word is settled too: writ.
+Merged with AUGMENTS' into one list: [AUGMENTS.md §7](AUGMENTS.md#7-open-questions-for-stephen-merged-with-difficultymd). Q7-Q12 and Q15-Q17 there are this doc's (base difficulty, rubber band, fixed ladder, unlocks and rewards, both-sides Surges, Knight and Archer scaling; then the sim's three: Surge spikiness, late wave size, and how far Last Light lets a normal crew go). Whether a card shows its threat is settled: every writ shows its Tithe pips. The card word is settled too: writ.
 
 ---
 

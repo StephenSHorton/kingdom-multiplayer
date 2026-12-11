@@ -101,8 +101,8 @@ The high-roll crew never drops below 0.89 after island 1 (its lowest points are 
 5. **Finding 6 (counter-weight)** is a doc fix with no sim numbers: the weight becomes `1 + 0.75 × share`, which reaches the ×1.75 cap at share 1.0.
 
 These values are written into DIFFICULTY.md (§3.2-3.6, §4.1, §4.4, §6, §7, §9.1). The doc-only fixes below need no sim:
-- **5** (crowns): Pilferer and Dusk Runner carry `no_crown`. Their loot skips crowns, they never target a monarch, and their hits on a monarch are dropped (DIFFICULTY §5.2).
-- **7** (Crown screens): a Crown screen needs one eligible Crown writ, not three, and fills the remaining slots with Gems. The launch set's bonus Crown screen is 2 Crowns + 1 Gem (AUGMENTS §2.3).
+- **5** (crowns): Pilferer and Dusk Runner carry `no_crown`. They target only dropped coins and wall-side coin purses, never a monarch or a crown, flee from a coinless monarch, and their hits on a monarch are dropped (DIFFICULTY §5.2).
+- **7** (Crown screens): the launch set gains two stat-tweak Crown writs (#66 Bowyer's Charter, #67 Royal Muster), so it has 4 Crowns and a bonus Crown screen is 3 Crowns. A gated Crown screen needs one eligible Crown writ and fills any empty slot with a Gem (AUGMENTS §2.3, §3).
 - **8**:
   - the forecast pips have a formula (§4.4);
   - behaviour kinds are listed (§5.2);
