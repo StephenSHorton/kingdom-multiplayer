@@ -12,7 +12,8 @@ param(
   [int]$BootTimeoutSeconds = 120, # give up if no tick line appears by then
   [int]$HardTimeoutSeconds = 300, # watchdog for the whole run
   [string]$Game = 'C:\Program Files (x86)\Steam\steamapps\common\Kingdom Two Crowns',
-  [string]$ExpectedSha = 'f627e8278c5f4d2a7cab4c3da50fc5a44d916b98fa591772368dcc7ac4a4b20f'
+  # Empty = any GameAssembly.dll sha256 listed in crates/kmp-loader/data/known_builds.txt (as kmp-rig).
+  [string]$ExpectedSha = ''
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
@@ -50,7 +51,10 @@ try {
   if (Get-Process KingdomTwoCrowns -ErrorAction SilentlyContinue) { throw 'KingdomTwoCrowns is already running; refusing to start another run' }
   $sha = (Get-FileHash (Join-Path $Game 'GameAssembly.dll') -Algorithm SHA256).Hash.ToLower()
   $summary.gameAssemblySha256 = $sha
-  if ($sha -ne $ExpectedSha) { throw "GameAssembly.dll sha256 $sha differs from TARGET.md; STOP" }
+  $knownShas = @(Get-Content (Join-Path $repo 'crates\kmp-loader\data\known_builds.txt') | ForEach-Object { ($_ -split '#')[0].Trim() } |
+    Where-Object { $_ -match '^build\s' } | ForEach-Object { ($_ -split '\s+')[4].ToLower() })
+  if ($ExpectedSha) { $knownShas = @($ExpectedSha.ToLower()) }
+  if ($knownShas -notcontains $sha.ToLower()) { throw "GameAssembly.dll sha256 $sha is not in known_builds.txt (TARGET.md); STOP" }
   if (-not (Test-Path (Join-Path $Game 'version.dll'))) { throw 'version.dll is not installed in the game folder' }
 
   Add-Type -Path (Join-Path $PSScriptRoot 'AudioSessions.cs')

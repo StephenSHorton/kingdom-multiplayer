@@ -116,16 +116,28 @@ pub(crate) fn push_event(n: &mut Net, s: String) {
     }
 }
 
-fn identity() -> Identity {
-    let mut h = [0u8; 32];
-    if let Some(sha) = crate::build_sha() {
-        for (i, b) in h.iter_mut().enumerate() {
-            *b = u8::from_str_radix(sha.get(i * 2..i * 2 + 2).unwrap_or("00"), 16).unwrap_or(0);
-        }
-    }
+/// Our kmp identity. `None` until the build gate has hashed GameAssembly.dll: the hash is what keeps
+/// two different game builds out of one session (the host refuses a different hash), so a session
+/// never starts with a placeholder hash (zeros would match another unhashed peer on any build).
+fn identity() -> Option<Identity> {
+    let sha = crate::build_sha()?;
+    let h = sha_bytes(&sha)?;
     let name = crate::testmode::resolved().map(|p| p.name.clone()).unwrap_or_else(|| "kmp".into());
-    Identity::new(h, crate::VERSION, &name)
+    Some(Identity::new(h, crate::VERSION, &name))
 }
+
+fn sha_bytes(sha: &str) -> Option<[u8; 32]> {
+    if sha.len() != 64 {
+        return None;
+    }
+    let mut h = [0u8; 32];
+    for (i, b) in h.iter_mut().enumerate() {
+        *b = u8::from_str_radix(sha.get(i * 2..i * 2 + 2)?, 16).ok()?;
+    }
+    Some(h)
+}
+
+const NO_BUILD_HASH: &str = "game build not hashed yet (build gate pending or failed); retry in a moment";
 
 /// Encodes one game packet for kmp-net: `[steam channel u8][bytes]`.
 pub(crate) fn frame(channel: i32, data: &[u8]) -> Vec<u8> {
@@ -1048,6 +1060,7 @@ fn cmd_host(req: &Json) -> Json {
         return err("a kmp session already exists");
     }
     let port = req.num("port").unwrap_or(47300.0) as u16;
+    let Some(id) = identity() else { return err(NO_BUILD_HASH) };
     unsafe {
         let Some(r) = router(rt) else { return err("UNetRouter not available") };
         let t = match UdpTransport::bind(port, UdpConfig { accept_incoming: true, ..Default::default() }) {
@@ -1055,7 +1068,7 @@ fn cmd_host(req: &Json) -> Json {
             Err(e) => return err(format!("bind 127.0.0.1:{port}: {e}")),
         };
         let bound = t.local_addr().map(|a| a.port()).unwrap_or(port);
-        let cfg = SessionConfig::new(identity());
+        let cfg = SessionConfig::new(id);
         let max = crate::config_max_players();
         let host = HostSession::new(t, cfg, max, tick_ms());
         let sid = host.session_id();
@@ -1098,12 +1111,13 @@ fn cmd_join(req: &Json) -> Json {
         return err("a kmp session already exists");
     }
     let port = req.num("port").unwrap_or(47300.0) as u16;
+    let Some(id) = identity() else { return err(NO_BUILD_HASH) };
     let t = match UdpTransport::bind(0, UdpConfig::default()) {
         Ok(t) => t,
         Err(e) => return err(format!("bind: {e}")),
     };
     let addr: SocketAddr = ([127, 0, 0, 1], port).into();
-    match ClientSession::connect(t, addr, SessionConfig::new(identity()), tick_ms()) {
+    match ClientSession::connect(t, addr, SessionConfig::new(id), tick_ms()) {
         Ok(c) => {
             start_session(Sess::Client(c), port);
             LOBBY_ENTERED.store(false, Ordering::Release);
@@ -1463,6 +1477,16 @@ pub unsafe fn tick(rt: &Runtime) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sha_bytes_needs_a_full_hash() {
+        let hex = "4ab99cf565637f1064fd63eb387028311583bfed9a78db4398068d7aa62f2c71";
+        let h = sha_bytes(hex).unwrap();
+        assert_eq!((h[0], h[31]), (0x4a, 0x71));
+        assert!(sha_bytes("").is_none());
+        assert!(sha_bytes(&hex[..62]).is_none());
+        assert!(sha_bytes(&("zz".to_string() + &hex[2..])).is_none());
+    }
 
     #[test]
     fn synthetic_ids_round_trip_and_never_match_real_ones() {

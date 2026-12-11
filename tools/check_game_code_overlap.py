@@ -7,7 +7,8 @@ those) and fails when a file shares a run of consecutive code lines
 with the game. Names alone are fine (we resolve classes/methods/fields by name), so lines
 that are only declarations/signatures count separately with a much higher limit.
 
-It also checks that dump/, ref/, tools-dl/ (and decomp/, target/, dist/) are gitignored
+It also checks that dump/, dump-27257709/ (the previous build's dump), ref/, tools-dl/ (and decomp/,
+target/, dist/) are gitignored
 and that git tracks nothing under them.
 
     python -I tools/check_game_code_overlap.py [--verbose] [--no-isil] [--self-test]
@@ -27,7 +28,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DUMP = os.environ.get("KMP_DUMP") or os.path.join(ROOT, "dump")
 CORPORA = [("ilspy-cs", (".cs",)), ("cpp2il-diffable-cs", (".cs",))]
 ISIL = [("cpp2il-isil", (".txt",)), ("cpp2il-isil-annotated", (".txt",))]
-MUST_IGNORE = ["dump", "ref", "tools-dl", "decomp", "target", "dist"]
+MUST_IGNORE = ["dump", "dump-27257709", "ref", "tools-dl", "decomp", "target", "dist"]
 TEXT_EXT = (".rs", ".md", ".py", ".ps1", ".toml", ".txt", ".cs", ".json", ".tsv", ".bat",
             ".patch", ".yml", ".yaml", ".c", ".h", ".cpp", ".lock")
 SKIP_FILES = {"tools/check_game_code_overlap.py"}

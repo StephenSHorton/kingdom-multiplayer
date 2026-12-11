@@ -34,7 +34,8 @@ use win::*;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HOST_EXE: &str = "KingdomTwoCrowns.exe";
 
-/// True once the loader is fully up and the contract + layout + build checks passed.
+/// True when the MethodInfo layout check passed and every required contract entry resolved by name.
+/// The build hash does not change it: an unknown build with a full contract runs co-op (with a warning).
 pub static MP_ENABLED: AtomicBool = AtomicBool::new(false);
 static INIT_DONE: AtomicBool = AtomicBool::new(false);
 static IL2CPP_HOOKED: AtomicBool = AtomicBool::new(false);
@@ -324,7 +325,9 @@ fn post_init(via: &str, ret: i32) {
         error!("coop seam: not installed, required contract entries missing: {:?}", report.missing_required);
     }
     let pump = layout_ok && (test || ctl_port != 0);
-    if layout_ok && (cfg.tick_hooks || pump) {
+    // Self-test tick hooks only on a build whose contract fully resolved (co-op off = game untouched);
+    // the test/ctl pump is separate.
+    if layout_ok && ((cfg.tick_hooks && mp) || pump) {
         let mut methods = cfg.tick_methods.clone();
         if pump {
             // The pump needs an early, always-running Update (SteamManager) plus the main scene's.
@@ -351,7 +354,7 @@ fn post_init(via: &str, ret: i32) {
         }
     }
     if mp {
-        info!("loader ready: multiplayer ENABLED (pending build hash)");
+        info!("loader ready: multiplayer ENABLED (contract complete; the build hash only labels the build)");
     } else {
         warn!("loader ready: multiplayer DISABLED (layout_ok={layout_ok}, missing={:?})", report.missing_required);
     }
@@ -453,8 +456,14 @@ fn hash_gate(ga_path: &str, known_pe: Option<builds::Build>) {
                     *BUILD_INFO.lock().unwrap_or_else(|p| p.into_inner()) = Some((b.label.clone(), "ok".into(), a.clone()));
                 }
                 None => {
-                    warn!("build gate: UNKNOWN build (not in known-good list); multiplayer disabled");
-                    MP_ENABLED.store(false, Ordering::Release);
+                    // Policy (README "Game updates"): an unknown build is allowed when every required
+                    // contract entry resolved by name (post_init decided `MP_ENABLED` from that); the
+                    // hash only labels it. A missing required entry already kept co-op off.
+                    if MP_ENABLED.load(Ordering::Acquire) {
+                        warn!("build gate: UNKNOWN build (not in known_builds); every required contract entry resolved, so co-op stays ON for this untested build");
+                    } else {
+                        warn!("build gate: UNKNOWN build (not in known_builds); co-op stays OFF (required contract entries missing)");
+                    }
                     *BUILD_INFO.lock().unwrap_or_else(|p| p.into_inner()) = Some(("unknown".into(), "unknown-build".into(), a.clone()));
                 }
             }
@@ -464,8 +473,8 @@ fn hash_gate(ga_path: &str, known_pe: Option<builds::Build>) {
         }
         _ => {
             *BUILD_INFO.lock().unwrap_or_else(|p| p.into_inner()) = Some(("unknown".into(), "hash-failed".into(), String::new()));
-            warn!("build gate: hashing failed: {:?} / {:?}; multiplayer disabled", ha.err(), hm.err());
-            MP_ENABLED.store(false, Ordering::Release);
+            // Same policy as an unknown build: the contract check, not the hash, decides.
+            warn!("build gate: hashing failed: {:?} / {:?}; build unidentified, co-op follows the contract check", ha.err(), hm.err());
         }
     }
     info!("multiplayer state after build gate: {}", if MP_ENABLED.load(Ordering::Acquire) { "ENABLED" } else { "DISABLED" });

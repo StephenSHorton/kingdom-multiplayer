@@ -1,5 +1,7 @@
 decomp/
 dump/
+dump-27257709/
+dump-*/
 ref/
 *.log
 target/

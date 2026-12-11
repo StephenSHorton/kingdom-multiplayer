@@ -18,9 +18,9 @@ If the official Kingdom communities don't accept AI-made mods, please don't post
 in their official spaces (Discord, forums, Steam discussions). You need to own Kingdom Two Crowns on
 Steam. This repository contains none of the game's code or asset files.
 
-- Supported game build: Steam app 701160, buildid 27257709 (see [`TARGET.md`](TARGET.md)). On an
-  unknown build, or when a class/method it needs is missing by name, the mod logs it and keeps
-  multiplayer switched off.
+- Supported game builds: Steam app 701160, buildid 27314101 (game 2.5.3) and the earlier 27257709
+  (see [`TARGET.md`](TARGET.md)). What happens after a game update is under
+  [Game updates](#game-updates).
 - The decompiled reference used during development (`dump/`) and other people's mods used as
   reference (`ref/`) are local only, gitignored, and never committed or redistributed.
 
@@ -108,13 +108,29 @@ effect on the next game start.
 
 The environment variable `KMP_DISABLE=1` also turns the mod off for one launch.
 
+## Game updates
+
+The mod never patches game files and finds everything it uses by name when the game starts (the
+"contract": a fixed list of classes, methods and fields). After a game update:
+
+- **Known build** (listed in `crates/kmp-loader/data/known_builds.txt`): co-op runs as tested.
+- **Unknown build, and every required contract entry is found:** co-op runs, and `kmp.log` warns
+  that the build is untested (`build gate: UNKNOWN build ... co-op stays ON`). Everyone in a session
+  must be on the same game build: the mod's handshake refuses a player whose game files differ from
+  the host's.
+- **Unknown build, and any required entry is missing:** co-op is switched off (no co-op hooks are
+  installed, host/join are unavailable) and the game runs unmodified. `kmp.log` lists what is
+  missing.
+
 ## Troubleshooting
 
 - **Log:** `%LOCALAPPDATA%\kingdom-multiplayer\logs\kmp.log`. The game's own log is
   `%USERPROFILE%\AppData\LocalLow\noio\KingdomTwoCrowns\Player.log`.
-- **"build gate: UNKNOWN build" or "required missing" in the log:** the game updated and something
-  the mod needs moved or was renamed. Multiplayer stays switched off until a mod version supports
-  the new build; set `enabled = false` for a fully vanilla game meanwhile.
+- **"build gate: UNKNOWN build" in the log:** the game updated to a build this mod version was not
+  tested on. If the next lines say co-op stays ON, everything the mod needs was found and co-op runs;
+  report problems with the log. **"required missing" / "co-op stays OFF":** something the mod needs
+  moved or was renamed; co-op is off and the game runs as vanilla until a mod version supports the
+  new build. Set `enabled = false` in `kmp.toml` to keep the mod out of the game entirely.
 - **Installer says another mod owns version.dll:** see [Install](#install). Only one `version.dll`
   mod can load.
 - **Installer says the game is running:** close it (check Task Manager for `KingdomTwoCrowns.exe`).

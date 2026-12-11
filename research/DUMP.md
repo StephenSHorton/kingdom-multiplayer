@@ -1,7 +1,7 @@
 # Static IL2CPP dump: Kingdom Two Crowns
 
-Target: buildid 27257709, Unity 6000.3.8f1, IL2CPP x64, `global-metadata.dat` v39 (20.7 MB), `GameAssembly.dll` 225 MB.
-Everything below lives in `dump/` (gitignored). Nothing in the game folder was changed, and the game was never started.
+Target: buildid 27314101 (re-dumped 2026-12-11 with the same toolchain and command lines; first written for buildid 27257709), Unity 6000.3.8f1, IL2CPP x64, `global-metadata.dat` v39 (20.7 MB), `GameAssembly.dll` 225 MB.
+Everything below lives in `dump/` (gitignored). The 27257709 dump is kept in `dump-27257709/` (gitignored, same layout); the RVAs quoted in research/*.md and in the examples below are from that build. `python -I research/tools/build_diff.py <old dump> <new dump> crates/kmp-loader/data/contract.txt` compares two dumps (docs/design/BUILD-DIFF-27314101.md). Re-dump order: Inspector, Cpp2IL diffable-cs, dll_il_recovery, isil, ilspycmd x3, then `pe_exports.py`, `build_index.py`, `usym_index.py`, `resolve.py --annotate` (about two minutes in all on this PC). `index/assembly_type_counts.tsv` was copied from the 27257709 dump: the diffable-cs file set differs only by renumbered compiler-generated names (same counts). Nothing in the game folder was changed, and the game was never started.
 Image base 0x180000000, so **RVA = VA - 0x180000000**. RVAs are only good for this build. Mod code resolves things by name at runtime (TARGET.md).
 
 ## Result: a usable dump exists

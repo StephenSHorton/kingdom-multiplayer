@@ -5,3 +5,8 @@ build 27257709 6b19391f d9b5000 f627e8278c5f4d2a7cab4c3da50fc5a44d916b98fa591772
 rva   27257709 Player Start 0 1DDAE10
 rva   27257709 Player Update 0 1DDFE10
 rva   27257709 Game Update 0 1AEA7D0
+# 27314101: Steam update 2026-12-11 (game 2.5.3, BuildInfo revision 25987). Dump diff: docs/design/BUILD-DIFF-27314101.md
+build 27314101 6b1bd178 d9b6000 4ab99cf565637f1064fd63eb387028311583bfed9a78db4398068d7aa62f2c71 2646c3c081ca5c0ad8189262cf8c4f92f8cc3ac60f178fa69b7b009d849c42f2
+rva   27314101 Player Start 0 1DDB610
+rva   27314101 Player Update 0 1DE0610
+rva   27314101 Game Update 0 1AEA7E0

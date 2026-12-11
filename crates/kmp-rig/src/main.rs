@@ -34,7 +34,22 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const RIG_MUTEX: &str = "Global\\kingdom-multiplayer-rig";
 const GAME_DIR: &str = "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Kingdom Two Crowns";
 const GAME_EXE: &str = "KingdomTwoCrowns.exe";
-const EXPECTED_SHA: &str = "f627e8278c5f4d2a7cab4c3da50fc5a44d916b98fa591772368dcc7ac4a4b20f";
+/// The loader's known-good build list (same file kmp-loader compiles in). A new pin is one
+/// `build` line there; the rig accepts any GameAssembly.dll sha256 listed.
+const KNOWN_BUILDS: &str = include_str!("../../kmp-loader/data/known_builds.txt");
+
+/// (label, GameAssembly.dll sha256) of every `build` line in known_builds.txt.
+fn known_game_builds(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|raw| {
+            let t: Vec<&str> = raw.split('#').next().unwrap_or("").split_whitespace().collect();
+            match t.as_slice() {
+                ["build", label, _ts, _size, ga, _md] if ga.len() == 64 => Some((label.to_string(), ga.to_ascii_lowercase())),
+                _ => None,
+            }
+        })
+        .collect()
+}
 const REG_KEY: &str = "HKCU\\Software\\noio\\KingdomTwoCrowns";
 const STEAM_USERDATA: &str = "C:\\Program Files (x86)\\Steam\\userdata";
 const EST_INSTANCE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -423,8 +438,10 @@ fn supervise(o: &LaunchOpts, run: &Path) -> i32 {
     }
     let game = PathBuf::from(GAME_DIR);
     match sys::sha256_file(&game.join("GameAssembly.dll")) {
-        Ok(h) if h == EXPECTED_SHA => log.say("GameAssembly.dll sha256 matches TARGET.md"),
-        Ok(h) => return fail(&mut st, &log, &format!("GameAssembly.dll sha256 {h} differs from TARGET.md; STOP"), mutex),
+        Ok(h) => match known_game_builds(KNOWN_BUILDS).into_iter().find(|(_, s)| *s == h) {
+            Some((label, _)) => log.say(&format!("GameAssembly.dll sha256 matches known build {label}")),
+            None => return fail(&mut st, &log, &format!("GameAssembly.dll sha256 {h} is not in known_builds.txt (TARGET.md); STOP"), mutex),
+        },
         Err(e) => return fail(&mut st, &log, &e, mutex),
     }
     if let Some(src) = &o.dll {
@@ -858,4 +875,18 @@ fn cmd_kill() -> i32 {
     let _ = st.save();
     println!("{}", st.message);
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_builds_listed_for_the_rig() {
+        let b = known_game_builds(KNOWN_BUILDS);
+        assert!(!b.is_empty());
+        assert!(b.iter().all(|(_, s)| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())));
+        let t = "# c\nbuild A 1 2 AAAA 0000\nbuild B 1 2 ".to_string() + &"ab".repeat(32) + " " + &"cd".repeat(32) + "\nrva B Player Start 0 1\n";
+        assert_eq!(known_game_builds(&t), vec![("B".to_string(), "ab".repeat(32))]);
+    }
 }
