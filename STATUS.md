@@ -94,7 +94,7 @@ Read research/RESEARCH.md and memory note kingdom-multiplayer-project first.
   - Connection health:
     - Host np counters: routed 5638 packets, relayed 1297 messages, sigma-remapped 645 CRPCs, 0 route_fallback, 0 rec_mismatch, 0 dispatch_exceptions, 0 invariant_fires.
     - kmp: all peers Joined, 0 send errors, 0 violations, timeScale 1 everywhere.
-  - Player.log, all three instances: 0 thrown exceptions ("Exception:"), 0 "unknown connection", 0 "non-network activated". The remaining "Exception" mentions are Haglet `Exception&` stack frames (baseline). One game-caught "Failed to call remote method #7 on object 923" during instance 2's catch-up.
+  - Player.log, all three instances: 0 thrown exceptions ("Exception:"), 0 "unknown connection", 0 "non-network activated". The remaining "Exception" mentions are Haglet `Exception&` stack frames (baseline). One game-caught RPC failure on the third joiner ("Failed to call remote method #7 on object 923 ... Object reference not set"), logged before its world sync arrived: the host sent a dynamic CRPC to the joining peer before its world existed. M3 runs had 0. So the joining peer should get no world traffic before its world sync; open for M5. Joins were only tested with the host standing still.
   - isolation.txt: 0 save-tree changes, registry restored, audio peak 0, no game process left. Screenshot `shot-i2-*.bmp` in the run folder.
 - Bugs found live and fixed:
   - The world sync serialized the clone (`GetAppearance` NRE): its `Persistent` is now destroyed.
