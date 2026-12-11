@@ -3,6 +3,7 @@ dump/
 dump-27257709/
 dump-*/
 ref/
+extract/
 *.log
 target/
 tools-dl/
