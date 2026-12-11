@@ -7,7 +7,9 @@
 //!
 //! - Any crown lost loses: `Kingdom.GetCrownsLeft` (2 callers, both in `Enemy.HandleCrownLoss`,
 //!   the game's own lose decision) answers 0 when any monarch's crown is gone, so the game's own
-//!   lose path and outcome selection run. Game over reaches clients through the game's broadcast.
+//!   lose path and outcome selection run. The answer is never above vanilla's, so the rule can
+//!   only add losses. NOT done: game over on clients. Live (M6 run 2) the host lost but
+//!   `Game.SendLoseToClient` ran 0 times and no client lost; the static dump has no caller of it.
 //! - All aboard to sail: `BoatSailPosition.CanPay` postfix; every monarch (host, P2, P3+) must be
 //!   within the sail point's pay distance.
 //! - Dog for the host only: `DogSpawn.OnTriggerEnter2D` prefix ignores a coin not thrown by the
@@ -213,6 +215,12 @@ pub fn crowns_left(has_crown: &[bool], grounded: usize) -> i32 {
     }
 }
 
+/// What the hook returns: our count, never above vanilla's (a loss vanilla would declare, 0, or
+/// the co-op challenge's `<= 1`, is kept).
+pub fn combine_crowns(vanilla: i32, ours: i32) -> i32 {
+    ours.min(vanilla.max(0))
+}
+
 /// All-aboard: every monarch's x within `pay_distance` of the sail point.
 pub fn all_in_range(sail_x: f32, pay_distance: f32, xs: &[Option<f32>]) -> bool {
     xs.iter().all(|x| matches!(x, Some(x) if (x - sail_x).abs() < pay_distance))
@@ -411,7 +419,7 @@ static C_LOSE_SENT: AtomicUsize = AtomicUsize::new(0);
 static C_LOSE_RECV: AtomicUsize = AtomicUsize::new(0);
 
 type CrownsFn = unsafe extern "C-unwind" fn(Ptr, *const c_void) -> i32;
-type CanPayFn = unsafe extern "C-unwind" fn(Ptr, Ptr, *const c_void) -> bool;
+type CanPayFn = unsafe extern "C-unwind" fn(Ptr, Ptr, *const c_void) -> u8;
 type AddFn = unsafe extern "C-unwind" fn(Ptr, i32, Ptr, i32, f32, Ptr, *mut Ptr, *const c_void);
 type GetEnFn = unsafe extern "C-unwind" fn(Ptr, Ptr, i32, i32, i32, u8, *const c_void) -> Ptr;
 type ObjArgFn = unsafe extern "C-unwind" fn(Ptr, Ptr, *const c_void);
@@ -442,7 +450,7 @@ unsafe fn decide_crowns(rt: &Runtime, vanilla: i32) -> Option<i32> {
     let has: Vec<bool> = ms.iter().map(|m| has_crown(rt, m.1).unwrap_or(true)).collect();
     let cs = crowns(rt);
     let ground = cs.iter().filter(|c| grounded(c)).count();
-    let ours = crowns_left(&has, ground);
+    let ours = combine_crowns(vanilla, crowns_left(&has, ground));
     let per: Vec<String> = ms.iter().zip(&has).map(|(m, h)| format!("slot{}={}", m.0, if *h { "crown" } else { "none" })).collect();
     let cdesc: Vec<String> = cs
         .iter()
@@ -504,13 +512,13 @@ unsafe fn boat_rule(rt: &Runtime, bsp: Ptr) -> Option<bool> {
     Some(ok)
 }
 
-unsafe extern "C-unwind" fn h_canpay(this: Ptr, p: Ptr, mi: *const c_void) -> bool {
+unsafe extern "C-unwind" fn h_canpay(this: Ptr, p: Ptr, mi: *const c_void) -> u8 {
     let r = tramp!(T_CANPAY, CanPayFn)(this, p, mi);
-    if !r || CANPAY_BYPASS.load(Ordering::Acquire) {
+    if r == 0 || CANPAY_BYPASS.load(Ordering::Acquire) {
         return r;
     }
     match catch_unwind(|| crate::shared().and_then(|s| boat_rule(&s.rt, this))) {
-        Ok(Some(false)) => false,
+        Ok(Some(false)) => 0,
         _ => r,
     }
 }
@@ -956,10 +964,17 @@ fn cmd_boat(req: &Json) -> Json {
                 j.set("distances", ms.iter().map(|(sl, p)| Json::obj().with("slot", *sl as i32).with("d", pos_x(rt, *p).map(|x| (x - sx).abs() as f64))).collect::<Vec<_>>());
             }
             // FORCED: with no boat at the wharf vanilla CanPay is false before any distance check;
-            // point `_boat` at a live object for this one synchronous probe, then restore it.
-            let forced = force && boat.is_null() && boat_addr.is_some();
+            // point `_boat` (type `Boat`) at a live `Boat` for this one synchronous probe, then
+            // restore it. With no `Boat` in the scene the probe refuses: any other object there
+            // would be read as a Boat by vanilla CanPay (the M6 runs pointed it at the
+            // BoatSailPosition itself, so their vanilla CanPay values were wrong-type reads).
+            let real_boat = if force && boat.is_null() { find_objects(rt, "Boat").into_iter().next() } else { None };
+            let forced = real_boat.is_some() && boat_addr.is_some();
+            if force && boat.is_null() && real_boat.is_none() {
+                j.set("force_refused", "no Boat object in the scene");
+            }
             if forced {
-                rt.set_ref_field(bsp, boat_addr.unwrap(), bsp);
+                rt.set_ref_field(bsp, boat_addr.unwrap(), real_boat.unwrap());
             }
             CANPAY_BYPASS.store(true, Ordering::Release);
             let vanilla = invoke_inst(rt, bsp, "CanPay", &mut [p1]).ok().and_then(|b| rt.unbox::<u8>(b)).map(|v| v != 0);
@@ -1057,6 +1072,15 @@ mod tests {
         assert_eq!(crowns_left(&[true, false], 0), 0);
         assert_eq!(crowns_left(&[false, false], 1), 0);
         assert_eq!(crowns_left(&[false, false], 2), 2);
+    }
+
+    #[test]
+    fn crowns_never_above_vanilla() {
+        assert_eq!(combine_crowns(2, 3), 2);
+        assert_eq!(combine_crowns(0, 3), 0);
+        assert_eq!(combine_crowns(1, 3), 1);
+        assert_eq!(combine_crowns(2, 0), 0);
+        assert_eq!(combine_crowns(-1, 3), 0);
     }
 
     #[test]

@@ -32,8 +32,8 @@ These are the rules the mod is built to (host decides, everyone follows):
 - **Lose together.** The run is lost when **any** player's crown is lost (the game's own co-op
   challenge rule).
 - **All aboard.** The boat sails only when every player is aboard.
-- **One dog, one special steed.** Only the host gets the dog and the special steed; players 3 and up
-  ride a default mount.
+- **One dog, a steed each.** Only the host gets the dog. Every player gets their own steed, like
+  vanilla 2-player mode, special steeds included.
 - **Difficulty scales with player count** on the host (configurable, conservative default).
 - **Player cap** is configurable; the default is whatever testing shows the game holds up to.
 

@@ -232,7 +232,7 @@ Slot s ≥ 2 uses `base(s) = 800 + 10·(s-2)`:
 | +8 | Loki item | `P2LokiItemID` 979 |
 | +9 | reserved | none |
 
-P3+ have no dog id (no dog) and no special-steed ids (no special steed). See §3.5.
+P3+ have no dog id (no dog). Steeds: superseded by Stephen's correction 2026-12-11 (every player gets their own steed, special steeds included), so P3+ need special-steed ids after all; open work, see §3.5.
 
 **Per-peer involution `σ_k`:** swap slot 1's block with slot k's block. Ids outside the two blocks are unchanged.
 - Inbound from k: `id_host = σ_k(id_wire)`.

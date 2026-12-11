@@ -314,11 +314,14 @@ fn post_init(via: &str, ret: i32) {
             }
         }
     }
-    if layout_ok && (test || cfg.coop_hooks) {
+    // `mp`, not just `layout_ok`: a build missing a required contract entry gets no seam hooks.
+    if mp && (test || cfg.coop_hooks) {
         match unsafe { coop::install(&shared.rt) } {
             Ok(n) => info!("coop seam: {n} hooks installed (pass-through until host/join)"),
             Err(e) => error!("coop seam: install failed: {e}; host/join disabled"),
         }
+    } else if layout_ok && (test || cfg.coop_hooks) {
+        error!("coop seam: not installed, required contract entries missing: {:?}", report.missing_required);
     }
     let pump = layout_ok && (test || ctl_port != 0);
     if layout_ok && (cfg.tick_hooks || pump) {
