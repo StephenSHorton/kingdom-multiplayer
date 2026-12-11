@@ -1,0 +1,10 @@
+[package]
+name = "kmp-fakeclient"
+version = "0.1.0"
+edition = "2021"
+description = "Fake joining clients for kingdom-multiplayer soak tests: speak kmp-net plus the game's wire protocol, no game process"
+license = "MIT"
+publish = false
+
+[dependencies]
+kmp-net = { path = "../kmp-net" }

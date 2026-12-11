@@ -1,6 +1,6 @@
 //! kmp-rig: runs several Kingdom Two Crowns instances on one PC to test clients.
 //!
-//!   kmp-rig launch --count N [--base-port 47100] [--ttl 900] [--fps N] [--min-free-gb 12] [--dll <version.dll>]
+//!   kmp-rig launch --count N [--base-port 47100] [--ttl 900] [--fps N] [--min-free-gb 12] [--dll <version.dll>] [--max-players N]
 //!   kmp-rig status
 //!   kmp-rig cmd <i> '<json>'          e.g. kmp-rig cmd 0 '{"cmd":"status"}'
 //!   kmp-rig logs <i> [--player] [--tail N]
@@ -50,7 +50,7 @@ fn main() {
         Some("kill") => cmd_kill(),
         Some("shot") => cmd_shot(&args[1..]),
         _ => {
-            eprintln!("usage: kmp-rig launch --count N [--base-port P] [--ttl S] [--fps N] [--min-free-gb G] [--dll PATH] [--foreground]\n       kmp-rig status | cmd <i> <json> | logs <i> [--player] [--tail N] | shot <i> | kill");
+            eprintln!("usage: kmp-rig launch --count N [--base-port P] [--ttl S] [--fps N] [--min-free-gb G] [--dll PATH] [--max-players N] [--foreground]\n       kmp-rig status | cmd <i> <json> | logs <i> [--player] [--tail N] | shot <i> | kill");
             2
         }
     };
@@ -80,6 +80,8 @@ struct LaunchOpts {
     settle: u64,
     /// Loader build to install into the game folder after the rig mutex is taken.
     dll: Option<PathBuf>,
+    /// `max_players` written into each instance's kmp.toml (0 = leave the loader default).
+    max_players: u32,
 }
 
 fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
@@ -92,6 +94,7 @@ fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
         min_free_gb: num("--min-free-gb", 12.0)?,
         boot_timeout: num("--boot-timeout", 180.0)? as u64,
         settle: num("--settle", 15.0)? as u64,
+        max_players: num("--max-players", 0.0)? as u32,
         dll: match opt(args, "--dll") {
             Some(p) => {
                 let p = std::fs::canonicalize(p).map_err(|e| format!("--dll {p}: {e}"))?;
@@ -103,6 +106,9 @@ fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
             None => None,
         },
     };
+    if o.max_players != 0 && !(2..=64).contains(&o.max_players) {
+        return Err("--max-players must be 2..64".into());
+    }
     if o.count == 0 || o.count > 16 {
         return Err("--count must be 1..16".into());
     }
@@ -128,6 +134,8 @@ fn launch_args(o: &LaunchOpts, run: &Path) -> Vec<String> {
         o.boot_timeout.to_string(),
         "--settle".into(),
         o.settle.to_string(),
+        "--max-players".into(),
+        o.max_players.to_string(),
     ];
     if let Some(d) = &o.dll {
         v.push("--dll".into());
@@ -467,10 +475,11 @@ fn supervise(o: &LaunchOpts, run: &Path) -> i32 {
         let dir = run.join(format!("i{k}"));
         let home = dir.join("home");
         let _ = std::fs::create_dir_all(&home);
-        let _ = std::fs::write(
-            home.join("kmp.toml"),
-            "enabled = true\nmute_audio = true\ntick_hooks = true\ntick_methods = [\"SteamManager.Update\", \"Game.Update\"]\nlog_max_kb = 8192\n",
-        );
+        let mut toml = String::from("enabled = true\nmute_audio = true\ntick_hooks = true\ntick_methods = [\"SteamManager.Update\", \"Game.Update\"]\nlog_max_kb = 8192\n");
+        if o.max_players != 0 {
+            toml.push_str(&format!("max_players = {}\n", o.max_players));
+        }
+        let _ = std::fs::write(home.join("kmp.toml"), toml);
         let port = o.base_port + k as u16;
         let profile = format!("rig{k}");
         let pos = format!("{},{}", 40 + k * 520, 40 + k * 80);
