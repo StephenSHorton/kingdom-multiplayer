@@ -9,6 +9,9 @@ Read research/RESEARCH.md and memory note kingdom-multiplayer-project first.
 - Public release eventually: pitt-style AI disclosure, no game code in repo, overlap checker. Do NOT push / create GitHub repo until Stephen says.
 - In-house: own detours + il2cpp bindings (no retour/BepInEx deps).
 
+## CORRECTION from Stephen (2026-12-11, supersedes any earlier dog/steed rule)
+Every player gets their OWN steed, exactly like vanilla 2-player mode: each player picks/rides steeds normally, special steeds included, for P3+ too. Only ONE player (the host) has the dog. Any code or doc saying 'only host gets special steed' / 'P3+ default mount only' is WRONG and must be changed.
+
 ## Rules for agents
 - cargo ONLY via `tools/build.ps1` (global mutex, 4 jobs, low priority).
 - Game launches ONLY via the rig holding the rig lock: `kmp-rig` (crates/kmp-rig, docs/TESTING.md) for multi-instance runs, `tools/rig/run-game.ps1` for the M1 single run. Muted, windowed small, isolated saves; kill by PID after. From an agent shell start `kmp-rig launch` as a background task (the tool call otherwise stays open until the detached supervisor exits).
