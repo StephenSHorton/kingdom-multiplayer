@@ -262,6 +262,7 @@ pub static C_WAVES: AtomicU64 = AtomicU64::new(0);
 static LAST_CROWNS: Mutex<String> = Mutex::new(String::new());
 static LAST_WAVE: Mutex<String> = Mutex::new(String::new());
 static LAST_BOAT: Mutex<String> = Mutex::new(String::new());
+static LAST_BOAT_KEY: Mutex<String> = Mutex::new(String::new());
 /// (category, multiplier in, factor) per AddEnemies call of the wave being built.
 static WAVE_ADDS: Mutex<Vec<(i32, f32, f64)>> = Mutex::new(Vec::new());
 
@@ -474,11 +475,17 @@ unsafe fn boat_rule(rt: &Runtime, bsp: Ptr) -> Option<bool> {
     let ok = all_in_range(sx, d, &xs);
     let desc: Vec<String> = ms.iter().zip(&xs).map(|(m, x)| format!("slot{}:{:.1}", m.0, x.map(|x| (x - sx).abs()).unwrap_or(f32::NAN))).collect();
     let line = format!("all-aboard {}: sail x {sx:.1}, pay distance {d:.1}, distances [{}]", if ok { "ok" } else { "BLOCKED" }, desc.join(" "));
-    let mut last = lock(&LAST_BOAT);
-    if *last != line {
-        info!("rules: {line}");
-        *last = line;
+    // CanPay runs every frame near the sail point: log only when who is out of range changes.
+    let out: Vec<u8> = ms.iter().zip(&xs).filter(|(_, x)| !all_in_range(sx, d, &[**x])).map(|(m, _)| m.0).collect();
+    let key = format!("{:x} {out:?}", bsp as usize);
+    {
+        let mut k = lock(&LAST_BOAT_KEY);
+        if *k != key {
+            info!("rules: {line}");
+            *k = key;
+        }
     }
+    *lock(&LAST_BOAT) = line;
     if !ok {
         C_BOAT_BLOCKED.fetch_add(1, Ordering::Relaxed);
     }
