@@ -31,11 +31,11 @@ The mod doesn't touch your saves, but this is a test build, so keep a copy anywa
    ```
    git clone https://github.com/StephenSHorton/kingdom-multiplayer
    cd kingdom-multiplayer
-   git checkout b167cfe
+   git checkout a967041
    powershell -NoProfile -ExecutionPolicy Bypass -File tools\build.ps1 build --release -p kmp-loader
    ```
 
-   It should end with `Finished release`. `b167cfe` is the exact version the host runs. Newer
+   It should end with `Finished release`. `a967041` (0.1.0 plus the join fix) works with the host's 0.1.0. Newer
    work on master may not connect to it.
 3. Close Kingdom Two Crowns, then double-click **`Install.bat`** in the `kingdom-multiplayer`
    folder.
