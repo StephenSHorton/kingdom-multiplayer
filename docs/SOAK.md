@@ -207,16 +207,77 @@ Per fake, steady:
    vsync cap. In test mode part of that is the per-packet capture writes. `getter_overrides`
    reached 963k in about 2 minutes, which is the flag-getter hooks firing every frame.
 
-### soak-1796992211 (2026-12-11): 3 fakes, pace: not run
+### soak-1796992211: not run (rig busy)
 
-- It waited 30 launch attempts (about 35 minutes) while another agent's rig run held the mutex, then
-  stopped with "kmp-rig launch never got the rig mutex".
-- It killed nothing: `rig\current` was the other run, and the script left it alone.
-- So these are still unmeasured:
-  - 3 or more fakes, which means slot 3 with ids 810+ (unprobed, STATUS M5 list);
-  - the `pace` pattern live;
-  - any player cap figure.
-- Next, once the rig is free:
-  - `tools\soak.ps1 -Fakes 3 -Pattern pace -Duration 120`;
-  - then step `-Fakes` up with `-MaxPlayers` until fps drops or the counters go nonzero. The rig
-    flag is ready for that; slots past 3 need the loader's id-block probe first.
+- It waited 30 launch attempts (about 35 minutes) while another agent's run held the rig mutex.
+- It killed nothing, because `rig\current` named the other run.
+- `-RigAttempts` sets how many attempts the script makes.
+
+### soak-1796994361 (2026-12-11): 1 host + 3 fakes, pace, 120 s steady
+
+- **Setup.**
+  - Loader e55cf3ff, the M5 build in target\release at the time; it reports the per-peer `leaves`
+    counter.
+  - Rig run `run-1796994852`, `max_players` 4.
+- **Joins.** All three fakes were admitted one after another and reached ready:
+  - slot 1: 1.15 s after its connect;
+  - slot 2 (net id 800): 3.0 s;
+  - slot 3 (net id 810): 4.7 s.
+  - Each got a ~74.3 KB world sync and two puppets (the other two fakes), and answered READY:
+    `ready_msgs` 6.
+  - This is the first live use of slot 3 / the 810 block.
+  - Host Player.log: "Client connected!" ×3, "Catchup Complete!" ×3, 0 exceptions / unknown
+    connection / non-network activated / failed remote method.
+- **Host sees the fakes walk.** Its own `status.players` x for slots 1-3 moved with the fakes'
+  `pace` walks, e.g. `1:-82.32 2:-78.81 3:-75.28`, then `1:-77.73 2:-83.45 3:-77.3`.
+- **Host np counters:**
+
+  | counter | value |
+  |---|---|
+  | routed_pkts | 2973 |
+  | relayed_msgs | 6823 |
+  | crpc_remapped | 2282 |
+  | leaves | 3 |
+  | route_fallback | 0 |
+  | rec_mismatch | 0 |
+  | partial_walks | 0 |
+  | dispatch_exceptions | 0 |
+  | invariant_fires | 0 |
+  | id_window_violations | 0 |
+  | relay_held | 3 (joins) |
+
+  kmp: 0 violations.
+- **After the fakes closed.** The `leaves` counter reached 3, slots 2-3 were gone from
+  `status.players`, and `routed_pkts` stopped (0/s in the after window). The M5 build fixes the
+  leave gap seen in the first run.
+- **Isolation.** 0 save-tree changes, registry restored, audio peak 0, our run's game processes
+  left: none.
+  - The one KingdomTwoCrowns.exe alive at the end belonged to another agent's run, which started
+    right after ours (`rig\current` = run-1796995274).
+
+| window | s | fps | frame ms | host CPU % of one core | status RTT ms p50/max | host game B/s out / in | relayed msg/s | routed pkt/s |
+|---|---|---|---|---|---|---|---|---|
+| baseline | 30 | 143.8 | 6.95 | 82.5 | 6/8 | 0 / 0 | 0 | 0 |
+| steady, 3 fakes pacing | 120 | 143.7 | 6.96 | 71.8 | 5/19 | 939 / 338 | 54.7 | 23.1 |
+| after | 10 | 143.8 | 6.95 | 100.5 | 3/7 | 0 / 0 | 0 | 0 |
+
+| fake | slot | in B/s | out B/s | msgs in/s | relayed in/s | heartbeat RTT p50/max (ms) |
+|---|---|---|---|---|---|---|
+| fake0 | 1 | 594 | 118 | 57.2 | 18.9 | 22/43 |
+| fake1 | 2 | 498 | 118 | 47.7 | 18.9 | 24/52 |
+| fake2 | 3 | 535 | 117 | 47.7 | 18.8 | 23/43 |
+
+- With `pace`, each fake sends ~9.5 position msg/s without pause. Each receives the other two
+  fakes' monarchs at ~18.9 msg/s, so relay fan-out is N·(N−1)·9.5 msg/s on the host (57 at N=3;
+  measured 54.7).
+- **Per client:**
+  - the host sends about 300 B/s of game data (plus relays);
+  - each client sends ~118 B/s;
+  - one join costs ~75 KB.
+- **CPU:** the host's CPU figure swung between windows (82% baseline, 72% steady, 100% after) on a
+  PC also running other agents' builds and game instances. It does not separate our load from
+  theirs. The frame rate stayed at the 144 Hz vsync cap throughout, and the main-thread `status`
+  round trip stayed under 20 ms.
+- **For the cap:** 3 clients are nowhere near a limit on traffic or frame rate. The next steps are
+  `-Fps 0` with uncapped frames (`-Fps 1000`), to see frame-time headroom, and N up to the id-block
+  limit (`MAX_SLOT` 11, ids up to 898) with `-MaxPlayers`.
