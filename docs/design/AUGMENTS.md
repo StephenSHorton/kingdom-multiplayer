@@ -109,7 +109,7 @@ The tier is rolled **per screen**, and the crew shares one tier roll per draft, 
 | Writ | Excluded with |
 |---|---|
 | Red Sky Embers (#4) | Ashen Vigil (#9) |
-| Crown Guard (#50) | any other crown-loss canceller |
+| Stand Together (#50) | any other crown-loss canceller |
 | Herald's Spurs (#30) | Fresh Legs (#31) |
 
 - **Readability**: at most 3 writs tagged **Loud** in the kingdom at once. Effects fire on events (dawn, hit, recruit, blood moon), not as always-on auras. Each Loud trigger gets one pixel-art flash and one sound.
@@ -147,7 +147,7 @@ This is how the mode meets Stephen's requirement: it must stay hard, with tiered
 - **Timing.** A writ works the moment it is picked. It enters the power measure at the next dawn, smoothed (`P_lag`, EMA α 0.5), so the reward is felt before the bill arrives. A retired writ leaves the measure.
 - Per-card weights are overridden in the writ's TOML (§5.3). The numbers are provisional and are refit with the director (DIFFICULTY §9).
 
-**What the card face shows.** Tithe pips = `round(k_up[step] × power_weight / 1.5)`: the part of its weight the director passes through to threat at the current step (`k_up`), shown before the pick. At Dusk that is Copper 1, Gem 2, Crown 3 (a Tithe +5 Crown shows 5). At Last Light it is 2, 3 and 5. Next to the pips sits the silhouette of the enemy kind the writ's Banner makes likelier (below). Greedmarks show their event glyph (a Surge mark) instead of pips.
+**What the card face shows.** Tithe pips = `round(k_up[step] × power_weight / 1.5)`: the part of its weight the director passes through to threat at the current step (`k_up`), shown before the pick. At Dusk that is Copper 1, Gem 2, Crown 3 (a Tithe +5 Crown shows 5). At Last Light it is 2, 3 and 5. Next to the pips sits the silhouette of the enemy kind the writ's Banner makes likelier: the first kind eligible tonight for its first tag, in DIFFICULTY §3.5 table order (below). Greedmarks show their event glyph (a Surge mark) instead of pips.
 
 **Banners steer what Greed sends.** A writ's Banner sets its default `threat_tags`, and the director counter-weights its purchases toward the kinds that beat the crew's strongest axis, at no more than ×1.75 weight per kind. The Banner → tag → kind map lives in DIFFICULTY §3.4 and §3.5 (for example Yew → archer, tower → Shieldbearer, Splitter, Hookflyer; Bastion → wall → Sapper, Slinger). It replaces the old "counter-enemies against Full Banners" rule and runs at every step; a kind is weighted only once it is eligible on that step and night.
 
@@ -158,13 +158,13 @@ Until the content pipeline delivers own-look kinds, these are Route A kinds: van
 | Greedmark | Director event |
 |---|---|
 | Greed's Wager (#61) | Tonight becomes a forced Surge. The pick re-plans tonight once and re-sends the forecast (drafts close at dusk, so this always happens by day). |
-| Many-Crowned Toll (#62) | For the rest of the island, `m_night` is ×1.15 on every night, whatever the crew size. Headcount already enters through the extra Crown writs each player takes, so the curse itself never scales with N. |
+| Many-Crowned Toll (#62) | From tonight (the pick re-plans tonight once, as above) to the end of the island, `m_night` is ×1.15 on every night, whatever the crew size. Headcount already enters through the extra Crown writs each player takes, so the curse itself never scales with N. |
 | Mystery Purse (#63) | Tonight and tomorrow night are forced Surges. |
 | Marked Gem (#52) | When the same monarch holds the gem at 2 dawns in a row, that night is a forced Surge. |
 
 A forced Surge overrides a Quiet night (the crew chose it) and does not move the regular Surge timer.
 
-**Stealers are never scaled.** At every step, stealers keep their `rules.rs` factor of 0 and no director purchase targets crowns. Under the any-crown-loss rule, every extra stealer is an extra way to lose the run.
+**Stealers are never scaled.** At every step, stealers keep their `rules.rs` per-extra-player rate of 0 (multiplier ×1.0 at any crew size) and no director purchase targets crowns. Under the any-crown-loss rule, every extra stealer is an extra way to lose the run.
 
 **One ladder.** The difficulty step is chosen with the Coinfall toggle when the campaign is created and is locked for that campaign (§2.8; DIFFICULTY §6). Each step adds one rule; the draft rules ride inside two of them:
 
@@ -298,7 +298,7 @@ Higher steps also print more Tithe pips per writ, because `k_up` rises.
 |---|---|---|---|---|---|---|---|---|---|
 | 48 | Night Watch | Gem | One crown keeps the watch each night. | The host names a rotating Watch each night: archers within 15 u of the Watch get `perfectArrowProbability` +0.2; 3 coins at dawn if no wall fell | Archer 0x78 (C); wall tracking; `InterfaceOverlay.AddNotification` | B | K | you are always the Watch, reward 2 | Later |
 | 49 | Two Flanks | Gem | Hold both flanks and every archer sees further. | At night, with a monarch outside the castle on each side: archer `shootRange`, `towerShootRange` +25%; latched once per night phase | Archer 0x5C/0x64 (C); sweep | S+B | K | the bonus goes to the flank you are not on | Later |
-| 50 | Crown Guard | Crown | Crowns that stand together do not fall. | Once per island, the first crown loss of a monarch who has another monarch within 6 u is cancelled; they are knocked back and immobilized for 2 s | pre-hook on `Player.LoseCrown` with host confirmation; the any-crown-loss rule in `rules.rs` | B | K | once per reign | Later (§7 Q4) |
+| 50 | Stand Together | Crown | Crowns that stand together do not fall. | Once per island, the first crown loss of a monarch who has another monarch within 6 u is cancelled; they are knocked back and immobilized for 2 s | pre-hook on `Player.LoseCrown` with host confirmation; the any-crown-loss rule in `rules.rs` | B | K | once per reign | Later (§7 Q4) |
 | 51 | Shared Charge | Gem | Your steed's call echoes through your companion's. | Activating your steed ability within 12 u of another monarch fires theirs too, at no cost; an echo is never echoed again | post on `SteedAbility.Activate` 0x20171A0 (C); O→O message | B+N | P | multiplayer only | Later |
 | 52 | Marked Gem | Greedmark, Quest | A marked gem must change hands every dawn. | One monarch carries a marked gem; the same holder at 2 dawns in a row → that night is a forced Surge (director event, §2.7); once everyone has held it → a free Crown screen | director forced Surge (DIFFICULTY §4.1); gem tracking (new) | N | K | multiplayer only | Later |
 | 53 | Swap Meet | Copper | At dawn, the richest monarch tosses coins to the poorest. | The host compares the wallet counts clients send; 3 coins come out of the richest wallet (on its owner's machine) and are spawned by the poorest | `SendWalletCurrencyCount`, `RemoveCurrency`, SpawnCurrency (C) | B | K | multiplayer only | Later |
@@ -409,7 +409,7 @@ Cards live in `mods/coinfall/cards/*.toml`. Each writ composes **effect verbs** 
 |---|---|
 | `field_add`, `field_mul`, `field_set` | class, field, value, cap group, reapply triggers |
 | `window` | apply an effect only between two events (blood moon start and clear, dusk and dawn) |
-| `on_event` | an event plus an action: `spawn_currency` (with cap and ÷N flag), `promote`, `empower_farmland`, `schedule_wave`, `open_screen` |
+| `on_event` | an event plus an action: `spawn_currency` (with cap and ÷N flag), `promote`, `empower_farmland`, `open_screen` (no wave scheduling: a Greedmark's price is a `director_event`) |
 | `deity` | deity plus fallback |
 | `director_event` | a Greedmark price: `forced_surge` (tonight, or a number of nights) or `night_mult` (with a duration) |
 | `draft_rule` | free rerolls, screen size |
@@ -526,7 +526,7 @@ One list for both docs. Recommendations are in brackets.
 1. **Name.** Coinfall, Writs of the Realm or The Crown's Whim? A card is a **writ** either way, and "augment" stays an internal word. [Coinfall; none checked yet for prior use by another game or mod.]
 2. **Toggle.** Opt-in per campaign, or a global setting? [Per campaign.]
 3. **Kingdom pick in co-op.** Coin vote with a rotating tie-break, the host decides, or a pure rotation? [Coin vote.]
-4. **Crown-loss cancellers.** May a Crown writ (Crown Guard, once per island) soften your any-crown-loss rule, or does the pool never touch it? [Allowed, at most one per run, never in the launch set.]
+4. **Crown-loss cancellers.** May a Crown writ (Stand Together, once per island) soften your any-crown-loss rule, or does the pool never touch it? [Allowed, at most one per run, never in the launch set.]
 5. **Islands.** Do writs carry across islands for the whole reign, or reset on each island? [Carry, like carryForward.]
 6. **Sidecar location** (Coinfall and the director). `<save dir>/kmp/<mod>/`, which sits in Steam-cloud-synced `Release/`, or `%LOCALAPPDATA%/kingdom-multiplayer/` keyed by campaign? [`%LOCALAPPDATA%`.]
 7. **How hard is the base step?** Dusk on the game's Very Hard dials, tuned so a reference crew loses a wall on about half of all Surges and loses the run on 20-35% of islands (DIFFICULTY §9.5)? Or a gentler Dusk on Hard dials, with the really-hard feel starting at Nightfall? [Very Hard Dusk.]
