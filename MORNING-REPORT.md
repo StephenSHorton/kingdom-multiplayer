@@ -4,7 +4,10 @@
 
 - Release 0.1.0 is built and **installed in your game folder**. Nothing is published or pushed.
   - Zip: `dist/kingdom-multiplayer-0.1.0.zip`. Its `version.dll` sha256 is `07a13d28...106e0f`, the same file the final live runs used.
-- On one PC, with 5 game copies over the mod's own transport, these all worked: joining (one player joined late, mid-game), distinct skins and steeds, recruiting and building from player 4, waves scaled to the player count, and a leave and rejoin. Any player losing their crown ended the game on every copy.
+- On one PC, with 5 game copies over the mod's own transport, these all worked: joining (one player joined late, mid-game), distinct skins and steeds, recruiting and building from player 4, waves scaled to the player count, and a leave and rejoin.
+- Losing a crown ended the game on every copy:
+  - In the 5-copy run, three crowns (the host's among them) were lost naturally at night.
+  - In a separate 3-copy run, only player 3 lost a crown while the host and player 2 kept theirs. That crown was taken by the test command, not by enemies in play.
 - **The final check found a bug that would have broken the release for real players, and I fixed it.**
   - Outside the test rig, the mod's per-frame co-op work never ran. Every earlier proof ran with a test profile, which forces that work on, so none of them could catch it.
   - On top of that, co-op was off by default (`coop_hooks = false`), and your `kmp.toml` has no such line. So the mod as installed before this pass could not host anyone at all.
@@ -18,7 +21,7 @@
 2. **First normal launch** (just start the game through Steam). Then check `%LOCALAPPDATA%\kingdom-multiplayer\logs\kmp.log` for:
    - `contract check: 239/239 ok` (or `N/N ok` with nothing required missing);
    - `coop seam: 11 hooks installed (pass-through until host/join)`;
-   - `coop pump: 2 main-thread hooks (co-op work runs every frame; pass-through until host/join)` (it can say 1 or 2);
+   - `coop pump: 3 main-thread hooks (co-op work runs every frame; pass-through until host/join)` (3 with your `tick_methods` line; any number above 0 is fine);
    - `steam: NetworkBigBoss.NetworkProtocolVersion 9 -> 1263337737`.
 
    Solo play should behave exactly like vanilla. The only change is that vanilla players can no longer join you online.
@@ -79,6 +82,18 @@ Setup: loader `07a13d28`, max_players 6, fresh campaigns. Logs are in `%LOCALAPP
 
 **Isolation:** 0 save-tree changes, registry restored, audio peak 0.0000, no game process left.
 
+### Run 3: 3 instances, only player 3 loses a crown (run-1797020268)
+
+**Crown dropped:** player 3's crown was dropped on the ground (`crownloss drop`). The game kept running, which is correct, because a dropped crown can still be picked up again.
+
+**Crown stolen:** an enemy then took that crown (`crownloss steal`, a test command that forces the steal). The host and player 2 still wore their crowns, so vanilla's count was 2 and ours was 0.
+- The game sent its own game-over message this time. The mod's message went to both clients in the same frame, and the clients ignored the duplicate.
+- Both clients reached game over within 3 ms.
+- Player 3's screen shows "No Crown, No King" with the two crowned monarchs still standing.
+- Not proven: enemies taking only a player 3+ crown in normal play, without the test command.
+
+**Isolation:** clean.
+
 ### Run 2: 2 instances, Steam lobby flow (run-1797019434)
 
 **Idle before hosting**
@@ -138,7 +153,7 @@ Setup: loader `07a13d28`, max_players 6, fresh campaigns. Logs are in `%LOCALAPP
   - `coop_hooks` on and `tick_hooks` off by default;
   - the steed-ride slot is reset even if the game throws inside `Ride`.
 - `ced35c0`: README for 0.1.0 (host/join, config table, known limitations, troubleshooting, uninstall).
-- A STATUS commit containing this report.
+- A STATUS commit containing this report, then a follow-up with run 3 and doc fixes.
 
 ## Install state
 - Game folder `version.dll` = `07a13d288000d30dea44a291ccc593a89da9fca911563702f426fc428c106e0f` (release 0.1.0), with the record in `kingdom-multiplayer.install.json`.

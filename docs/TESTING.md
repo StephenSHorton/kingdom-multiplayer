@@ -194,7 +194,7 @@ lobby tag `kmp_udp`. A second instance joins that lobby through the same gates a
 ## Real Steam test (two accounts, two PCs) - UNVERIFIED
 
 This is the only test of the real Steam transport and join. Stephen runs it with a friend; no agent
-can. Both PCs: install the same release (same `version.dll`), `coop_hooks = true` in kmp.toml, same
+can. Both PCs: install the same release (same `version.dll`), `coop_hooks` left at its default (true since 0.1.0; no line needed) in kmp.toml, same
 `max_players` (for example 4). Logs are `%APPDATA%\..\LocalLow\noio\KingdomTwoCrowns\Player.log`
 and the mod's `kmp.log`.
 
