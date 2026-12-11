@@ -1308,6 +1308,11 @@ unsafe fn on_caught_up(rt: &Runtime, k: u16) {
             let _ = h.set_caught_up(k, true);
         }
         let sk = n.np.slots.get(&k).copied().unwrap_or(1);
+        // The game keeps a leaving P2's purse on the host but sends its count only when it
+        // changes, so a rejoining slot-1 player saw an empty bag: send it again now.
+        if sk == 1 {
+            n.np.wallet_resend.push_back(1);
+        }
         let others: Vec<(u16, u8)> = n.np.caught.iter().filter(|p| **p != k).map(|p| (*p, n.np.slots.get(p).copied().unwrap_or(1))).collect();
         coop::push_event(n, format!("peer {k} (slot {sk}) caught up; {} other client(s)", others.len()));
         (sk, others)
@@ -1719,6 +1724,10 @@ pub fn id_window(slot: u8, cap: u16) -> (i16, i16) {
 /// Client: keeps NetworkPostbox's id counters inside this client's window. Runs after every
 /// `RefreshStorage` (island load, world sync) and on each tick.
 unsafe fn reseed_window(rt: &Runtime, why: &str) {
+    // Lock-free gate: this runs from the game's RefreshStorage, also during quit.
+    if coop::steam_down() || !coop::CLIENT.load(Ordering::Acquire) {
+        return;
+    }
     let (slot, cap) = match lock(&NET).as_ref() {
         Some(n) if matches!(n.sess, Sess::Client(_)) => match n.np.my_slot {
             Some(s) => (s, n.np.cap.max(2)),

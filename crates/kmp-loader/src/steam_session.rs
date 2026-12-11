@@ -104,12 +104,27 @@ static GAME_PROTO: AtomicI32 = AtomicI32::new(0);
 static VANILLA_PROTO: AtomicI32 = AtomicI32::new(0);
 static P2P_LOGGED: AtomicU64 = AtomicU64::new(0);
 
+/// The game is shutting Steam down: drop every cached Steam handle and pending lobby action.
+pub fn on_steam_shutdown() {
+    with(|s| {
+        s.close_at = 0;
+        s.joined = 0;
+        s.hosting = None;
+        s.prejoin = None;
+        s.join_ready = None;
+        s.api = None;
+    });
+}
+
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = lock(&ST);
     f(g.get_or_insert_with(State::default))
 }
 
 fn ensure_api(s: &mut State) -> bool {
+    if coop::steam_down() {
+        return false;
+    }
     if s.api.is_none() {
         match SteamLobbyApi::load() {
             Ok(a) => s.api = Some(a),
@@ -699,6 +714,9 @@ unsafe fn join_now(rt: &Runtime, lobby: u64) {
 /// coop.rs: the game left the synthetic lobby (LeaveActiveLobby). Leave the real one too and
 /// end our session (host: now; client: after the game's last packets).
 pub fn on_fake_lobby_left() {
+    if coop::steam_down() {
+        return;
+    }
     let (host_lobby, joined) = with(|s| (s.hosting.as_ref().map(|h| h.lobby), s.joined));
     if let Some(l) = host_lobby {
         with(|s| {
@@ -815,7 +833,7 @@ unsafe fn show_message(rt: &Runtime, text: &str) -> &'static str {
 
 /// Main-thread work, from coop::tick.
 pub unsafe fn tick(rt: &Runtime) {
-    if !enabled() {
+    if !enabled() || coop::steam_down() {
         return;
     }
     let now = tick_ms();

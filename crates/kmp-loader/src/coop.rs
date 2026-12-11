@@ -110,6 +110,13 @@ pub(crate) static CLIENT: AtomicBool = AtomicBool::new(false);
 pub(crate) fn session_active() -> bool {
     ACTIVE.load(Ordering::Acquire)
 }
+
+/// Set when the game shuts the Steam API down (quit): no more Steam calls from here on.
+static STEAM_DOWN: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn steam_down() -> bool {
+    STEAM_DOWN.load(Ordering::Acquire)
+}
 static LOBBY_ENTERED: AtomicBool = AtomicBool::new(false);
 static NET_THREAD: AtomicBool = AtomicBool::new(false);
 
@@ -160,14 +167,21 @@ fn net_thread() {
     if NET_THREAD.swap(true, Ordering::AcqRel) {
         return;
     }
-    let _ = std::thread::Builder::new().name("kmp-net".into()).spawn(|| loop {
-        let _ = catch_unwind(AssertUnwindSafe(|| {
-            let mut g = lock(&NET);
-            if let Some(n) = g.as_mut() {
-                pump(n);
-            }
-        }));
-        std::thread::sleep(std::time::Duration::from_millis(1));
+    let _ = std::thread::Builder::new().name("kmp-net".into()).spawn(|| {
+        // Ends once the game shuts Steam down: the session's transport would call into it.
+        while !steam_down() {
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                let mut g = lock(&NET);
+                if steam_down() {
+                    return;
+                }
+                if let Some(n) = g.as_mut() {
+                    pump(n);
+                }
+            }));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        info!("coop: net thread stopped (Steam shut down)");
     });
 }
 
@@ -741,6 +755,9 @@ pub unsafe fn install(rt: &Runtime) -> Result<usize, String> {
             }
         }
     }
+    // Quit: retire the session before the game shuts Steam down. Optional: a miss only loses
+    // the clean shutdown, so it never fails the seam.
+    report.push(install_shutdown_hook(rt));
     // M4: N-player host hooks (dispatch context, join scope, id remap, flag getters).
     report.extend(crate::nplayer::install(rt));
     // M6: rules + difficulty (pass-through outside a hosted session).
@@ -754,6 +771,78 @@ pub unsafe fn install(rt: &Runtime) -> Result<usize, String> {
     register_commands();
     crate::nplayer::register_commands();
     Ok(n)
+}
+
+// ------------------------------------------------------------------ quit: Steam shutdown
+
+static T_SHUTDOWN: AtomicUsize = AtomicUsize::new(0);
+type ShutdownFn = unsafe extern "C-unwind" fn(*const c_void);
+
+unsafe fn install_shutdown_hook(rt: &Runtime) -> String {
+    let ptr = rt
+        .class(STEAMWORKS, "Steamworks", "SteamAPI")
+        .and_then(|k| rt.method(k, "Shutdown", 0))
+        .and_then(|m| rt.method_pointer(m))
+        .filter(|p| rt.in_module(*p));
+    let Some(ptr) = ptr else {
+        error!("coop: SteamAPI.Shutdown not found; a quit mid-session may crash on exit");
+        return "SteamAPI.Shutdown: not found".into();
+    };
+    match crate::detour::install_into(ptr, h_steam_shutdown as *const () as usize, &T_SHUTDOWN) {
+        Ok(h) => {
+            let line = format!("SteamAPI.Shutdown at GameAssembly+0x{:X} (stole {})", ptr - rt.base, h.stolen);
+            info!("coop: hooked {line}");
+            line
+        }
+        Err(e) => {
+            error!("coop: cannot hook SteamAPI.Shutdown: {e}; a quit mid-session may crash on exit");
+            format!("SteamAPI.Shutdown: {e}")
+        }
+    }
+}
+
+/// `Steamworks.SteamAPI.Shutdown()` (SteamManager.OnDestroy on quit). Ends the kmp session and
+/// the net thread while Steam still works; after the real Shutdown the transport's cached Steam
+/// pointers are dead (live: the client's net thread faulted into Steam's unloaded crash handler).
+unsafe extern "C-unwind" fn h_steam_shutdown(mi: *const c_void) {
+    if !STEAM_DOWN.swap(true, Ordering::AcqRel) {
+        let _ = catch_unwind(AssertUnwindSafe(retire_for_shutdown));
+    }
+    tramp!(T_SHUTDOWN, ShutdownFn)(mi)
+}
+
+fn retire_for_shutdown() {
+    // The net thread checks STEAM_DOWN after taking NET, so once we hold it no pump runs.
+    // Bounded: never hang the game's quit on a stuck thread.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    let net = loop {
+        match NET.try_lock() {
+            Ok(mut g) => break Some(g.take()),
+            Err(std::sync::TryLockError::Poisoned(p)) => break Some(p.into_inner().take()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= deadline {
+                    break None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+    };
+    match net {
+        Some(Some(mut n)) => {
+            // Steam still works here: tell the peers we are gone.
+            match &mut n.sess {
+                Sess::Client(c) => c.close(),
+                Sess::Host(h) => h.shutdown(),
+            }
+            drop(n);
+            info!("coop: Steam shutting down: kmp session closed");
+        }
+        Some(None) => {}
+        None => warn!("coop: Steam shutting down: net thread still busy after 500 ms; session left as is"),
+    }
+    kmp_net::steam::mark_steam_dead();
+    session_closed();
+    crate::steam_session::on_steam_shutdown();
 }
 
 // ------------------------------------------------------------------ game access helpers (main thread)
