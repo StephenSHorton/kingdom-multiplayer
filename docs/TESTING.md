@@ -103,6 +103,15 @@ M3 co-op commands (registered by `coop.rs` when the seam hooks are installed; de
 
 Two-instance co-op, in order: `launch --count 2`; `cmd 0 {"cmd":"newgame"}` and `cmd 1 {"cmd":"newgame"}`; wait for `newgame done` in both kmp.logs; `cmd 0 {"cmd":"host","port":47300}`; `cmd 1 {"cmd":"join","port":47300}`; wait for "Successfully caught up to host!" in instance 1's Player.log; `cmd 1 {"cmd":"newgame"}` (skin select); `cmd 1 {"cmd":"move","dx":12}`; compare `status` positions on both. Each session writes `capture.tsv`/`capture.bin` into the instance's home folder (docs/design/CAPTURE-NOTES.md).
 
+Three-instance co-op (M4), in order: `launch --count 3`; `newgame` on 0, 1 and 2, and wait for `newgame done` in all three kmp.logs; poll `status` on 0 until `coop.join_available` is true, then let it settle (`host` too early gets "Denied incoming join, due to unjoinable activity" in the host Player.log; 45 s after the flag was enough); `cmd 0 host`; `cmd 1 join`; wait for "Successfully caught up to host!" in instance 1's Player.log; `cmd 1 newgame` (skin select); wait for `peer 2 slot 1 caught up` in instance 0's kmp.log; `cmd 1 move`; `cmd 2 join` (it is queued and admitted once peer 1 is caught up); wait for the catch-up line in instance 2's Player.log; `cmd 2 newgame`; wait for `slot 2 caught up` in instance 0's kmp.log. Then `status.players` on each instance lists every global slot (`slot`, `x`, `local`/`puppet`); `net.np` on the host has per-peer state and counters (`dispatch_exceptions`, `invariant_fires`, `route_fallback`, `rec_mismatch` must stay 0).
+
+M4 commands:
+
+| Command | Thread | Does |
+|---|---|---|
+| `drop` `{currency?}` | main | the local monarch's `TryDropCurrency` (default coin); reports the wallet before and after |
+| `objects` `{class}` | main | `FindObjectsOfType` count and sorted x of an Assembly-CSharp class (world observable, e.g. `DroppableCurrency`) |
+
 ## Second instance
 
 Several instances start without any workaround:

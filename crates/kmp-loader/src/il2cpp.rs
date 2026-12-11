@@ -62,6 +62,12 @@ api! {
     il2cpp_gchandle_free: fn(usize) -> ();
     il2cpp_is_vm_thread: fn(Ptr) -> bool;
     il2cpp_thread_current: fn() -> Ptr;
+    // M4 (nplayer.rs): reference field writes, nested coroutine classes, System.Type objects.
+    il2cpp_gc_wbarrier_set_field: fn(Ptr, *mut Ptr, Ptr) -> ();
+    il2cpp_class_get_nested_types: fn(Ptr, *mut Ptr) -> Ptr;
+    il2cpp_class_get_type: fn(Ptr) -> Ptr;
+    il2cpp_type_get_object: fn(Ptr) -> Ptr;
+    il2cpp_method_is_generic: fn(Ptr) -> bool;
 }
 
 pub const FIELD_ATTRIBUTE_STATIC: i32 = 0x10;
@@ -248,6 +254,36 @@ impl Runtime {
         }
         let k = (self.api.il2cpp_object_get_class)(obj);
         to_string((self.api.il2cpp_class_get_name)(k))
+    }
+
+    /// A nested type of `outer` whose name starts with `prefix` (compiler-generated coroutine
+    /// classes such as `<SendCatchup>d__98`: matched without the numeric suffix).
+    pub unsafe fn nested_class(&self, outer: Ptr, prefix: &str) -> Option<Ptr> {
+        let mut iter: Ptr = std::ptr::null_mut();
+        loop {
+            let k = (self.api.il2cpp_class_get_nested_types)(outer, &mut iter);
+            if k.is_null() {
+                return None;
+            }
+            if to_string((self.api.il2cpp_class_get_name)(k)).starts_with(prefix) {
+                return Some(k);
+            }
+        }
+    }
+
+    /// The `System.Type` object of a class (for `GetComponent(Type)` and friends).
+    pub unsafe fn type_object(&self, class: Ptr) -> Option<Ptr> {
+        let t = (self.api.il2cpp_class_get_type)(class);
+        if t.is_null() {
+            return None;
+        }
+        let o = (self.api.il2cpp_type_get_object)(t);
+        (!o.is_null()).then_some(o)
+    }
+
+    /// Stores a reference into an object's field through the GC write barrier.
+    pub unsafe fn set_ref_field(&self, obj: Ptr, addr: usize, value: Ptr) {
+        (self.api.il2cpp_gc_wbarrier_set_field)(obj, addr as *mut Ptr, value);
     }
 
     /// True if the calling thread is attached to the il2cpp runtime.

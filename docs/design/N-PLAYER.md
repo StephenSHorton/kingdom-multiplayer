@@ -678,6 +678,46 @@ Every offset is read through `il2cpp_field_get_offset` at runtime. The numbers a
 
 ---
 
+## 10. M4 as built (crates/kmp-loader/src/nplayer.rs, proven live 2026-12-11)
+
+The playerTwo swap held up live; no per-handler hooks were needed.
+
+- One game connection. `SteamNetworkConnection` keeps targeting the first peer's synthetic id G. On the host, `ReadP2PPacket` reports every peer as G and stores the real peer in `LAST_READ_PEER`. The `Receive(byte[], int)` detour re-dispatches through `il2cpp_runtime_invoke`, with a bypass flag, inside a context frame (peer, slot, join). For slot >= 2 the frame swaps `Kingdom.playerTwo` to that slot's Pk (written with the GC write barrier) and restores it on leave. An invariant check in `tick_host` puts the real P2 back if a swap ever leaks (0 fires so far).
+- Ids. `RecvCRPCDynamic` maps a slot's ids with the involution sigma. It swaps the P2 block {901, 924, 955-958, 967, 977, 979} with base(slot) = 800 + 10*(slot-2), up to slot 11. A client's message for an id in another player's block is dropped.
+- Outbound. `SteamNetworkConnection.Send` records each message with a scope:
+  - Only: sent under a slot frame, so it goes to that peer only.
+  - Bcast: sent outside any frame.
+  - All.
+
+  `SendP2PPacket` splits each batch per recipient. It rewrites ids with sigma for that recipient and holds a puppet id until the client reports it READY. A recipient is a peer that is caught up, or the peer currently joining.
+- Flags. The `IsClientPresent` / `HasClientCaughtUp` getters answer "any peer caught up" outside a join frame. Inside the join frame they answer for the joiner. `host_hasClientConnected` is cleared around the second and later `Server_HandleOnConnect` calls, then restored, so the game's full-game reject never fires. `Game.P2StateChanged` is skipped under a slot >= 2 swap.
+- Joins are serialized: one joiner at a time, admitted only once someone is caught up and `joinAvailable` is true. The joiner gets the game's `[1,0,20]` connect reply. Then `Server_HandleOnConnect` runs under the join frame and swap. Catch-up is detected when the `SendCatchup` coroutine's MoveNext returns with raw `host_hasClientCaughtUp` set; this is checked only when no frame is open.
+- Pk and puppets. Both are `Object.Instantiate(playerTwo.gameObject)`, followed by these steps:
+  - The `Persistent` components are destroyed (`DestroyImmediate`), so the clone stays out of the world-sync stream and the island save. Without this, the world sync serialized Pk and `Player.GetAppearance` threw (probe §9.4: yes, it must be done).
+  - `Player._steed` is pointed at the cloned child horse. The field is not serialized, so `Instantiate` leaves it null. A null `_steed` gave an NRE every frame in `Player.Update`, `OverrideActionState` and the coat-of-arms handler.
+  - `hasLocalAuthority` is set false.
+  - Every `PositionSync` in the clone gets `SetLocalSyncState(false, true)`.
+  - `RegisterObject(clone, id, 1)` registers the clone, and its child horse is registered as id+1. The host's Pk uses player id 1. A client's puppet uses 2 + slot, never 0 or 1.
+- Control channel (game channel byte 0xFE):
+  - HELLO(slot): host to joiner.
+  - PUPPET(slot, id, x): host to every caught-up peer.
+  - READY(id): client to host.
+
+  A client relays its own-block code-100 messages; the host re-sends them to every other caught-up peer, rewritten for each recipient.
+- Probes answered:
+  - §9.1: `FinalCatchup` had 0 calls in every 3-instance run.
+  - §9.4: a clone with `Persistent` destroyed is absent from the world sync (`GetAppearance` NRE gone).
+  - Ids 800-801 were free on a fresh island: `GetObjectFromID(800)` was the clone after registration and 901 was unchanged.
+- Not built yet:
+  - The p2Model swap. A skin select (code 62) from slot >= 2 runs against the real P2.
+  - Client dynamic-id windows (§2.3).
+  - Per-peer leave and teardown.
+  - Reply scopes beyond the heartbeat ack (§2.5).
+  - Per-slot save records: the joiner loads P2's record (§3.1b).
+  - The joiner's ProgramDirector stays `JoiningGame`, as in M3.
+
+---
+
 ## Appendix A. Every caller of the two flag getters
 
 The call counts come from a direct-call scan of every method in `dump/cpp2il-isil-annotated`. The grouping is by a name rule and is INFERRED. Names are as in the dump, with `_NestedType__` shown as `+`.

@@ -35,7 +35,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-const ACS: &str = "Assembly-CSharp.dll";
+pub(crate) const ACS: &str = "Assembly-CSharp.dll";
 const STEAMWORKS: &str = "com.rlabrecque.steamworks.net.dll";
 
 /// `NetworkMessageCodes.STEAM_CONNECT`.
@@ -63,50 +63,52 @@ fn is_fake(id: u64) -> bool {
 
 // ------------------------------------------------------------------ session state
 
-enum Sess {
+pub(crate) enum Sess {
     Host(HostSession<UdpTransport>),
     Client(ClientSession<UdpTransport>),
 }
 
 #[derive(Default)]
-struct Stats {
-    pkts_out: u64,
-    bytes_out: u64,
-    pkts_in: u64,
-    bytes_in: u64,
-    send_errors: u64,
-    violations: u64,
-    oversize_reads: u64,
+pub(crate) struct Stats {
+    pub pkts_out: u64,
+    pub bytes_out: u64,
+    pub pkts_in: u64,
+    pub bytes_in: u64,
+    pub send_errors: u64,
+    pub violations: u64,
+    pub oversize_reads: u64,
 }
 
-struct Net {
-    sess: Sess,
+pub(crate) struct Net {
+    pub sess: Sess,
     /// Packets for the game: (synthetic sender id, Steam channel, bytes).
     inbox: VecDeque<(u64, i32, Vec<u8>)>,
     /// Host: peers whose session request was handed to the game.
-    accepted: HashSet<u16>,
+    pub accepted: HashSet<u16>,
     /// Host: peers waiting for the main thread to run OnP2PSessionRequested.
     pending_accept: VecDeque<u16>,
     /// Client: welcomed by the host (main thread then enters the synthetic lobby).
     welcomed: bool,
     my_peer: u16,
     events: VecDeque<String>,
-    stats: Stats,
+    pub stats: Stats,
+    /// M4: N-player routing state (nplayer.rs).
+    pub np: crate::nplayer::NpNet,
     peers_seen: HashMap<u16, String>,
     port: u16,
 }
 
-static NET: Mutex<Option<Net>> = Mutex::new(None);
+pub(crate) static NET: Mutex<Option<Net>> = Mutex::new(None);
 /// True while a kmp session exists: the wrapper hooks route synthetic ids.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static LOBBY_ENTERED: AtomicBool = AtomicBool::new(false);
 static NET_THREAD: AtomicBool = AtomicBool::new(false);
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-fn push_event(n: &mut Net, s: String) {
+pub(crate) fn push_event(n: &mut Net, s: String) {
     info!("coop: {s}");
     n.events.push_back(format!("{} {s}", tick_ms()));
     while n.events.len() > 64 {
@@ -126,7 +128,7 @@ fn identity() -> Identity {
 }
 
 /// Encodes one game packet for kmp-net: `[steam channel u8][bytes]`.
-fn frame(channel: i32, data: &[u8]) -> Vec<u8> {
+pub(crate) fn frame(channel: i32, data: &[u8]) -> Vec<u8> {
     let mut v = Vec::with_capacity(data.len() + 1);
     v.push(channel.clamp(0, 255) as u8);
     v.extend_from_slice(data);
@@ -165,24 +167,50 @@ fn pump(n: &mut Net) {
                         push_event(n, format!("peer {peer} left: {reason:?}"));
                     }
                     HostEvent::Message { from, kind, payload } if kind == kmp_net::kind::GAME && !payload.is_empty() => {
+                        if payload[0] == crate::nplayer::CTRL_CH {
+                            crate::nplayer::on_ctrl(n, from, &payload[1..]);
+                            continue;
+                        }
                         let ch = payload[0] as i32;
                         let data = payload[1..].to_vec();
                         if !n.accepted.contains(&from) {
                             if data == [STEAM_CONNECT] {
                                 // Steam would raise P2PSessionRequest_t here; the packet itself
-                                // only opens the session.
-                                n.accepted.insert(from);
-                                n.pending_accept.push_back(from);
+                                // only opens the session. The first peer takes the game's
+                                // vanilla accept path; later ones wait for admission (M4).
                                 capture(false, fake_user(from), ch, &data, "session-request");
-                                push_event(n, format!("peer {from}: STEAM_CONNECT -> session request"));
+                                match n.np.on_connect(from, crate::config_max_players()) {
+                                    Some(true) => {
+                                        n.accepted.insert(from);
+                                        n.pending_accept.push_back(from);
+                                        push_event(n, format!("peer {from}: STEAM_CONNECT -> session request (slot 1)"));
+                                    }
+                                    Some(false) => {
+                                        let s = n.np.slots.get(&from).copied().unwrap_or(0);
+                                        push_event(n, format!("peer {from}: STEAM_CONNECT -> queued for admission as slot {s}"));
+                                    }
+                                    None => push_event(n, format!("peer {from}: STEAM_CONNECT ignored (already queued or no free slot)")),
+                                }
                                 continue;
                             }
-                            push_event(n, format!("peer {from}: {} bytes before STEAM_CONNECT, dropped", data.len()));
+                            n.np.st.dropped_before_admit += 1;
+                            push_event(n, format!("peer {from}: {} bytes before admission, dropped", data.len()));
                             continue;
                         }
                         n.stats.pkts_in += 1;
                         n.stats.bytes_in += data.len() as u64;
                         capture(false, fake_user(from), ch, &data, "");
+                        // M4: a client's own monarch traffic goes on to the other clients.
+                        let relays = n.np.relay(from, &data);
+                        if let Sess::Host(h) = &mut n.sess {
+                            for (p, bytes) in relays {
+                                if h.send(Target::One(p), kmp_net::kind::GAME, &frame(ch, &bytes)).is_ok() {
+                                    capture(true, fake_user(p), ch, &bytes, "relay");
+                                } else {
+                                    n.stats.send_errors += 1;
+                                }
+                            }
+                        }
                         n.inbox.push_back((fake_user(from), ch, data));
                     }
                     HostEvent::Message { from, kind, .. } => push_event(n, format!("peer {from}: unexpected kind {kind}")),
@@ -207,6 +235,10 @@ fn pump(n: &mut Net) {
                     ClientEvent::PeerJoined(p) => push_event(n, format!("peer joined: {p:?}")),
                     ClientEvent::PeerLeft(p) => push_event(n, format!("peer left: {p}")),
                     ClientEvent::Message { origin, kind, payload } if kind == kmp_net::kind::GAME && !payload.is_empty() => {
+                        if payload[0] == crate::nplayer::CTRL_CH {
+                            crate::nplayer::on_ctrl(n, origin, &payload[1..]);
+                            continue;
+                        }
                         let ch = payload[0] as i32;
                         let data = payload[1..].to_vec();
                         // Clients only ever talk to the host (star); origin 1 = the host.
@@ -289,7 +321,7 @@ fn hex(b: &[u8]) -> String {
 }
 
 /// Logs one whole packet. Game packets are `[i16 count][u8 code][payload]...`.
-fn capture(out: bool, peer: u64, ch: i32, data: &[u8], note: &str) {
+pub(crate) fn capture(out: bool, peer: u64, ch: i32, data: &[u8], note: &str) {
     let mut g = lock(&CAP);
     let Some(c) = g.as_mut() else { return };
     let t = tick_ms() - c.t0;
@@ -394,6 +426,10 @@ unsafe extern "C-unwind" fn h_send(id: u64, data: Ptr, len: u32, ty: i32, ch: i3
             // Every vanilla send is k_EP2PSendReliable (2); note anything else.
             info!("coop: SendP2PPacket send type {ty} on channel {ch} (carried reliable)");
         }
+        // Host (M4): split the batch per recipient by the per-message records.
+        if let Some(r) = crate::nplayer::route_send(ch, bytes) {
+            return Some(r);
+        }
         Some(net_send(id, ch, bytes))
     }));
     match r {
@@ -439,7 +475,13 @@ unsafe extern "C-unwind" fn h_read(dest: Ptr, cap: u32, size: *mut u32, remote: 
         let mut g = lock(&NET);
         let Some(n) = g.as_mut() else { return Some(false) };
         let Some(i) = n.inbox.iter().position(|(_, c, _)| *c == ch) else { return Some(false) };
-        let (from, _, d) = n.inbox.remove(i).unwrap();
+        let (mut from, _, d) = n.inbox.remove(i).unwrap();
+        // Host (M4): the game's one connection targets the first peer's id and drops packets from
+        // any other sender, so every peer is reported as that id; Receive picks the real peer up.
+        if let (Sess::Host(_), Some(first)) = (&n.sess, n.np.first) {
+            crate::nplayer::LAST_READ_PEER.store(peer_of(from).unwrap_or(first), Ordering::Release);
+            from = fake_user(first);
+        }
         let Some((p, arr_len)) = byte_array(dest) else { return Some(false) };
         let room = (cap as usize).min(arr_len);
         if d.len() > room {
@@ -583,10 +625,18 @@ unsafe extern "C-unwind" fn h_conn_send(this: Ptr, code: u8, msg: Ptr, check: bo
         }
     })
     .unwrap_or((0, 0));
+    // M4 host: record each message's span and scope so the flush can be split per recipient.
+    let route = ok && crate::nplayer::ROUTING.load(Ordering::Acquire);
+    if route {
+        let _ = catch_unwind(|| crate::nplayer::conn_send_begin(code));
+    }
     tramp!(T_CSEND, ConnSendFn)(this, code, msg, check, mi);
     if ok {
         let _ = catch_unwind(|| {
             let (n1, s1) = (*((this as usize + on) as *const i16), *((this as usize + os) as *const i32));
+            if route {
+                crate::nplayer::conn_send_end(code, before, (n1, s1));
+            }
             let target = if ot != 0 { *((this as usize + ot) as *const u64) } else { 0 };
             if n1 == before.0 + 1 && s1 > before.1 {
                 capture_msg(code, (s1 - before.1) as i64, false, target);
@@ -649,6 +699,8 @@ pub unsafe fn install(rt: &Runtime) -> Result<usize, String> {
             }
         }
     }
+    // M4: N-player host hooks (dispatch context, join scope, id remap, flag getters).
+    report.extend(crate::nplayer::install(rt));
     let _ = INSTALL_REPORT.set(report);
     INSTALLED.store(true, Ordering::Release);
     register_commands();
@@ -673,11 +725,11 @@ unsafe fn singleton(rt: &Runtime, class: &str) -> Option<Ptr> {
     rt.get_static_field::<Ptr>(parent, "_Inst").filter(|p| !p.is_null())
 }
 
-unsafe fn static_obj(rt: &Runtime, class: &str, getter: &str) -> Option<Ptr> {
+pub(crate) unsafe fn static_obj(rt: &Runtime, class: &str, getter: &str) -> Option<Ptr> {
     rt.call_static(ACS, "", class, getter, &mut []).ok().filter(|p| !p.is_null())
 }
 
-unsafe fn field_addr(rt: &Runtime, obj: Ptr, name: &str) -> Option<usize> {
+pub(crate) unsafe fn field_addr(rt: &Runtime, obj: Ptr, name: &str) -> Option<usize> {
     if obj.is_null() {
         return None;
     }
@@ -693,7 +745,7 @@ unsafe fn field_addr(rt: &Runtime, obj: Ptr, name: &str) -> Option<usize> {
     None
 }
 
-unsafe fn set_bool(rt: &Runtime, obj: Ptr, name: &str, v: bool) -> bool {
+pub(crate) unsafe fn set_bool(rt: &Runtime, obj: Ptr, name: &str, v: bool) -> bool {
     match field_addr(rt, obj, name) {
         Some(a) => {
             *(a as *mut u8) = v as u8;
@@ -703,11 +755,11 @@ unsafe fn set_bool(rt: &Runtime, obj: Ptr, name: &str, v: bool) -> bool {
     }
 }
 
-unsafe fn get_bool(rt: &Runtime, obj: Ptr, name: &str) -> Option<bool> {
+pub(crate) unsafe fn get_bool(rt: &Runtime, obj: Ptr, name: &str) -> Option<bool> {
     field_addr(rt, obj, name).map(|a| *(a as *const u8) != 0)
 }
 
-unsafe fn invoke_inst(rt: &Runtime, obj: Ptr, method: &str, args: &mut [*mut c_void]) -> Result<Ptr, String> {
+pub(crate) unsafe fn invoke_inst(rt: &Runtime, obj: Ptr, method: &str, args: &mut [*mut c_void]) -> Result<Ptr, String> {
     if obj.is_null() {
         return Err(format!("{method}: null object"));
     }
@@ -721,7 +773,7 @@ unsafe fn invoke_inst(rt: &Runtime, obj: Ptr, method: &str, args: &mut [*mut c_v
     Err(format!("{method}/{} not found on {}", args.len(), rt.class_name_of(obj)))
 }
 
-unsafe fn router(rt: &Runtime) -> Option<Ptr> {
+pub(crate) unsafe fn router(rt: &Runtime) -> Option<Ptr> {
     static_obj(rt, "NetworkBigBoss", "get_UNetRouter")
 }
 
@@ -730,12 +782,12 @@ unsafe fn platform(rt: &Runtime) -> Option<Ptr> {
     rt.get_static_field::<Ptr>(k, "Inst").filter(|p| !p.is_null())
 }
 
-unsafe fn kingdom(rt: &Runtime) -> Option<Ptr> {
+pub(crate) unsafe fn kingdom(rt: &Runtime) -> Option<Ptr> {
     let m = singleton(rt, "Managers")?;
     rt.get_field::<Ptr>(m, "kingdom").filter(|p| !p.is_null())
 }
 
-unsafe fn player(rt: &Runtime, two: bool) -> Option<Ptr> {
+pub(crate) unsafe fn player(rt: &Runtime, two: bool) -> Option<Ptr> {
     let k = kingdom(rt)?;
     rt.get_field::<Ptr>(k, if two { "playerTwo" } else { "playerOne" }).filter(|p| !p.is_null())
 }
@@ -763,6 +815,8 @@ fn register_commands() {
         Command { name: "latehook", main_thread: false, handler: cmd_latehook, help: "{class?, method?, ms?, suspend?}: install a counting hook on a running per-frame method from the ctl thread, wait, remove it (detour safety proof)" },
         Command { name: "timescale", main_thread: true, handler: cmd_timescale, help: "{v}: UnityEngine.Time.timeScale (tests: reach the game's own save points sooner)" },
         Command { name: "net", main_thread: false, handler: cmd_net, help: "kmp session, peers, packet counters, events, hook hits" },
+        Command { name: "drop", main_thread: true, handler: cmd_drop, help: "{currency?}: the local monarch drops one currency item (Player.TryDropCurrency; 0 = coins)" },
+        Command { name: "objects", main_thread: true, handler: cmd_objects, help: "{class}: count and x of the live objects of an Assembly-CSharp class (Object.FindObjectsOfType)" },
     ] {
         ctl::register(c);
     }
@@ -912,6 +966,7 @@ fn start_session(sess: Sess, port: u16) {
         my_peer: 0,
         events: VecDeque::new(),
         stats: Stats::default(),
+        np: Default::default(),
         peers_seen: HashMap::new(),
         port,
     });
@@ -1022,22 +1077,9 @@ unsafe fn tick_client(rt: &Runtime) {
 /// Host: hand new peers to the game's own session-request handler; mirror the game's
 /// "client caught up" flag into the kmp session (peers() / status).
 unsafe fn tick_host(rt: &Runtime) {
-    if let Some(r) = router(rt) {
-        if get_bool(rt, r, "host_hasClientCaughtUp") == Some(true) {
-            let mut g = lock(&NET);
-            if let Some(n) = g.as_mut() {
-                let acc: Vec<u16> = n.accepted.iter().copied().collect();
-                if let Sess::Host(h) = &mut n.sess {
-                    for p in acc {
-                        if h.peers().iter().any(|x| x.peer == p && !x.caught_up) {
-                            let _ = h.set_caught_up(p, true);
-                            info!("coop: peer {p} caught up (game flag host_hasClientCaughtUp)");
-                        }
-                    }
-                }
-            }
-        }
-    }
+    // Per-peer caught-up is now an edge inside the joiner's catch-up (nplayer.rs), not a mirror
+    // of the one router flag; admissions of later peers and the swap invariant run here too.
+    crate::nplayer::tick_host(rt);
     let next = lock(&NET).as_mut().and_then(|n| n.pending_accept.pop_front());
     let Some(peer) = next else { return };
     let Some(pm) = platform(rt) else {
@@ -1046,7 +1088,7 @@ unsafe fn tick_host(rt: &Runtime) {
     };
     // P2PSessionRequest_t { CSteamID m_steamIDRemote }
     let mut ev = fake_user(peer).to_le_bytes();
-    let r = invoke_inst(rt, pm, "OnP2PSessionRequested", &mut [ev.as_mut_ptr() as *mut c_void]);
+    let r = crate::nplayer::first_accept_scope(rt, peer, || invoke_inst(rt, pm, "OnP2PSessionRequested", &mut [ev.as_mut_ptr() as *mut c_void]));
     info!("coop: SteamPlatformManager.OnP2PSessionRequested(peer {peer}) -> {r:?}");
 }
 
@@ -1179,6 +1221,58 @@ fn cmd_latehook(req: &Json) -> Json {
     }
 }
 
+/// `drop {currency?}`: the local monarch drops one item (host world change for M4's observable).
+fn cmd_drop(req: &Json) -> Json {
+    let Some(s) = crate::shared() else { return err("runtime not up") };
+    let rt = &s.rt;
+    unsafe {
+        let two = is_client(rt);
+        let Some(p) = player(rt, two) else { return err("local monarch not found") };
+        let before = rt.get_field::<Ptr>(p, "wallet").filter(|w| !w.is_null()).or_else(|| invoke_inst(rt, p, "get_wallet", &mut []).ok());
+        let mut cur: i32 = req.num("currency").unwrap_or(0.0) as i32;
+        let coins = |w: Option<Ptr>| {
+            let mut c: i32 = 0;
+            w.and_then(|w| invoke_inst(rt, w, "GetCurrency", &mut [&mut c as *mut i32 as *mut c_void]).ok()).and_then(|b| rt.unbox::<i32>(b))
+        };
+        let n0 = coins(before);
+        let r = invoke_inst(rt, p, "TryDropCurrency", &mut [&mut cur as *mut i32 as *mut c_void]);
+        let n1 = coins(before);
+        info!("coop: drop currency {cur}: {r:?} (wallet {n0:?} -> {n1:?})");
+        match r {
+            Ok(_) => Json::obj().with("dropped", true).with("wallet_before", n0).with("wallet_after", n1),
+            Err(e) => err(e),
+        }
+    }
+}
+
+/// `objects {class}`: live objects of an Assembly-CSharp class, with their x (sorted).
+fn cmd_objects(req: &Json) -> Json {
+    let Some(s) = crate::shared() else { return err("runtime not up") };
+    let rt = &s.rt;
+    let Some(class) = req.str("class") else { return err("need class") };
+    unsafe {
+        let Some(k) = rt.class(ACS, "", class) else { return err(format!("{class} not found")) };
+        let Some(t) = rt.type_object(k) else { return err("type object") };
+        let Some(ok) = rt.class("UnityEngine.CoreModule.dll", "UnityEngine", "Object") else { return err("UnityEngine.Object") };
+        let Some(m) = rt.methods_named(ok, "FindObjectsOfType", 1).into_iter().find(|m| !(rt.api.il2cpp_method_is_generic)(*m)) else { return err("FindObjectsOfType(Type) not found") };
+        let arr = match rt.invoke(m, std::ptr::null_mut(), &mut [t]) {
+            Ok(a) if !a.is_null() => a,
+            Ok(_) => return err("null array"),
+            Err(e) => return err(e),
+        };
+        let len = (rt.api.il2cpp_array_length)(arr) as usize;
+        let mut xs: Vec<f64> = Vec::new();
+        for i in 0..len.min(500) {
+            let o = *((arr as usize + 0x20 + i * 8) as *const Ptr);
+            if let Some(x) = pos_x(rt, o) {
+                xs.push((x as f64 * 100.0).round() / 100.0);
+            }
+        }
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        Json::obj().with("class", class).with("count", len).with("xs", xs.into_iter().map(Json::from).collect::<Vec<_>>())
+    }
+}
+
 fn cmd_timescale(req: &Json) -> Json {
     let Some(s) = crate::shared() else { return err("runtime not up") };
     let v = req.num("v").unwrap_or(1.0).clamp(0.0, 20.0) as f32;
@@ -1223,6 +1317,7 @@ fn cmd_net(_: &Json) -> Json {
         );
         j.set("events", n.events.iter().map(|e| Json::from(e.clone())).collect::<Vec<_>>());
         j.set("lobby_entered", LOBBY_ENTERED.load(Ordering::Relaxed));
+        j.set("np", crate::nplayer::net_json(n));
     }
     j
 }
@@ -1244,6 +1339,9 @@ pub unsafe fn status_json(rt: &Runtime) -> Json {
         pos.set(name, player(rt, two).and_then(|p| pos_x(rt, p)).map(|x| x as f64));
     }
     j.set("positions", pos);
+    // M4: every player by global slot (host 0, first client 1, later clients 2..).
+    j.set("players", crate::nplayer::players_json(rt));
+    j.set("time_scale", rt.icall("UnityEngine.Time::get_timeScale").map(|p| std::mem::transmute::<*const c_void, unsafe extern "C" fn() -> f32>(p)() as f64));
     let g = lock(&NET);
     if let Some(n) = g.as_ref() {
         j.set("kmp_mode", match n.sess {
@@ -1256,7 +1354,10 @@ pub unsafe fn status_json(rt: &Runtime) -> Json {
         }
         if let Sess::Host(h) = &n.sess {
             j.set("kmp_peers", h.peers().len());
+            j.set("caught_up_peers", n.np.caught.len());
+            j.set("joining", n.np.joining);
         }
+        j.set("my_slot", n.np.my_slot.map(|s| s as i32));
         j.set("kmp_violations", n.stats.violations);
     }
     j
@@ -1269,8 +1370,13 @@ pub unsafe fn tick(rt: &Runtime) {
     }
     tick_newgame(rt);
     if ACTIVE.load(Ordering::Relaxed) {
-        tick_host(rt);
-        tick_client(rt);
+        let host = matches!(lock(&NET).as_ref().map(|n| &n.sess), Some(Sess::Host(_)));
+        if host {
+            tick_host(rt);
+        } else {
+            tick_client(rt);
+            crate::nplayer::tick_client(rt);
+        }
     }
     tick_move(rt);
 }

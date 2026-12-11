@@ -20,6 +20,7 @@ pub mod detour;
 mod exports;
 pub mod il2cpp;
 pub mod json;
+pub mod nplayer;
 pub mod testmode;
 pub mod win;
 

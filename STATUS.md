@@ -19,8 +19,8 @@ Read research/RESEARCH.md and memory note kingdom-multiplayer-project first.
 - [x] M1 loader (independently VERIFIED 2026-12-11, see Verified notes): loads in real game, MethodInfo layout verified, one hook fires, contract check passes (2026-12-11, see M1 notes)
 - [x] M2 rig (independently VERIFIED 2026-12-11, see Verified notes): localhost command channel, multi-instance launcher, save isolation, cloud/achievement stubs in test mode, per-instance RAM measured (2026-12-11, see M2 notes)
 - [x] M3 vanilla 2P over our transport (loopback) + traffic capture (proven live 2026-12-11, see M3 notes)
-- [ ] M4 third peer: per-peer catch-up flags + playerTwo swap spike
-- [ ] M5 relay + puppet monarchs, N players
+- [x] M4 third peer: per-peer catch-up flags + playerTwo swap spike (proven live 2026-12-11, 3 instances, see M4 notes)
+- [ ] M5 relay + puppet monarchs, N players (partial: relay + puppet monarchs work live for 3 players; see M4 notes for what is left)
 - [ ] M6 rules: any-crown loss, all-aboard boat, dog/steed host only, difficulty scaling
 - [ ] M7 Steam lobby + ISteamNetworkingMessages transport + isolation handshake
 - [ ] M8 fake-client soak -> player cap; installer/uninstaller; docs/README disclosure; overlap checker; release zip (not published)
@@ -82,6 +82,29 @@ Read research/RESEARCH.md and memory note kingdom-multiplayer-project first.
 - Save isolation (task item 3), run-1796985066: profile rig2 seeded with a COPY of the backup global-v35 (sha ac5ed62c...); `invoke Managers.game TriggerSave` wrote `profiles/rig2/Release/global-v35` (743770 -> 746342 bytes, sha 8612bf2b...) while the real LocalLow global-v35 kept sha ac5ed62c... and isolation.txt reported 0 changes, registry restored. A fresh new campaign wrote no file in any run (menu, intro, day 2 at timeScale 10, quit, TriggerSave) although `Game.get_CanSave` returned true; cause unknown (not the CanSave flag).
 - Open: the joiner's ProgramDirector state stays `JoiningGame` after its skin select (monarchs synced both ways); kmp `ClientEvent::Message` origin 0 is mapped to the host; 2 players only (game cap) until M4/M5.
 - INSTALL STATE: game folder `version.dll` = M3 build sha256 58be4ea311f9ba8601d818728c6ca6eb7623e7cb511a8a30690f6c960f5311f4 (supersedes 5a766ee2...); `rigbin/kmp-rig.exe` = M3 build sha256 ecedb05f8fba093121d64519d469cb66dd4d268fdafd6e6e506e6e4c7fca2969; Stephen's kmp.toml untouched (coop_hooks absent = off, so normal launches install no seam hooks). Profiles: rig0/rig1 empty; rig2 holds the save written in run-1796985066; the seed copy of global-v35 is in `profiles-seed/rig0-Release-global-v35`.
+
+## M4 notes (third peer, proven live 2026-12-11)
+- Code: `crates/kmp-loader/src/nplayer.rs` (new), hooked from coop.rs. As built, with design deltas: docs/design/N-PLAYER.md §10. The playerTwo swap was safe (0 dispatch exceptions, 0 invariant fires), so no per-handler hooks. il2cpp.rs gained the GC write barrier, nested-class lookup and type objects. contract.txt has an M4 section (148/148 ok).
+- ctl: `status.players` (every global slot with x, local/puppet), `status.coop.time_scale`, `net.np` (per-peer slot/admitted/caught_up/puppets_ready plus counters); new `drop`, `objects`. Recipe in docs/TESTING.md (three-instance co-op).
+- LIVE PROOF, run-1796988744, loader sha256 8a80d39a…:
+  - Joins: 0 hosts; 1 joins, catches up and moves (P2 -79 to -68.9). Then 2 joins while 1 is in play: queued as slot 2, Pk cloned on the host (net id 800, horse 801, 901 unchanged), `Server_HandleOnConnect` under join scope Ok, caught up. Instance 2's Player.log shows "Successfully received world sync data" and "Successfully caught up to host!"; the host logs a second "Client connected!" and "Catchup Complete!". Both clients built a puppet for the other client's slot and sent READY.
+  - Three monarchs on every instance. After the third join: host 0:-80.00 1:-68.92 2:-78.98; i1 0:-79.98 1:-68.94 2:-78.98; i2 0:-79.98 1:-68.92 2:-79.00.
+  - Soak: about 4 minutes of scripted movement, 27 rounds moving all three monarchs, sampled at different phases. Every sample agreed within 0.08 world units on all three instances, for example at t+64s: host 0:-73.76 1:-58.67 2:-83.33; i1 -73.76/-58.69/-83.33; i2 -73.76/-58.67/-83.41 (i2's own monarch is reported mid-step).
+  - World consistency: all three instances listed the same 12 `DroppableCurrency` x positions, including instance 2, which got them through its world sync. The host walked over the pile; all three then listed the same single remaining coin (-14.23). A host `drop` at x -40 appeared on all three within 0.3 s, at -39.96 on the host and -39.94 on the clients, and was gone on all three a few seconds later.
+  - Connection health:
+    - Host np counters: routed 5638 packets, relayed 1297 messages, sigma-remapped 645 CRPCs, 0 route_fallback, 0 rec_mismatch, 0 dispatch_exceptions, 0 invariant_fires.
+    - kmp: all peers Joined, 0 send errors, 0 violations, timeScale 1 everywhere.
+  - Player.log, all three instances: 0 thrown exceptions ("Exception:"), 0 "unknown connection", 0 "non-network activated". The remaining "Exception" mentions are Haglet `Exception&` stack frames (baseline). One game-caught "Failed to call remote method #7 on object 923" during instance 2's catch-up.
+  - isolation.txt: 0 save-tree changes, registry restored, audio peak 0, no game process left. Screenshot `shot-i2-*.bmp` in the run folder.
+- Bugs found live and fixed:
+  - The world sync serialized the clone (`GetAppearance` NRE): its `Persistent` is now destroyed.
+  - The clone's `_steed` was null (NRE every frame): it now points at the cloned horse.
+  - The cloned horse was unregistered ("non-network activated object"): it is now registered as id+1.
+  - The puppet player id was 1 for slot 1: it is now 2+slot.
+  - The puppet start x was read under the swap: catch-up is now handled outside any frame.
+  - Hosting right after `join_available` turned true was denied ("unjoinable activity"); the recipe now waits.
+- Not done / unproven (M5+): p2Model swap (skin select from slot >= 2 hits the real P2); client dynamic-id windows; per-peer leave/teardown; reply scopes beyond the heartbeat ack; joiner loads P2's save record; more than 3 players; real network latency (loopback only); joiners stay `JoiningGame` (as M3). `FinalCatchup` had 0 calls in every run.
+- INSTALL STATE: game folder `version.dll` = M4 build sha256 8a80d39a75ff24fe760377c9736da0dadaf097857f38e90ab1acc680c3e9f895 (supersedes 58be4ea3…); `rigbin/kmp-rig.exe` unchanged (ecedb05f…); Stephen's kmp.toml untouched (tick hooks off, no coop_hooks). The rig2 save written in M3 was moved to `%LOCALAPPDATA%/kingdom-multiplayer/profiles-seed/rig2-from-M3/` so rig2 boots fresh; profiles rig0-2 are fresh campaigns from the M4 runs.
 
 ## Verified notes (independent verifier, 2026-12-11)
 - Tests: `tools/build.ps1 test --workspace` all green: kmp-loader 22 (23 after the fix below), kmp-net 21 unit + 10 multi_peer + 3 udp_localhost, kmp-rig 5.

@@ -138,3 +138,28 @@ field  opt Assembly-CSharp.dll - Kingdom playerTwo
 method opt Assembly-CSharp.dll - Player get_mover 0
 method opt Assembly-CSharp.dll - Mover SetGoalNoHaglet 2
 method opt Assembly-CSharp.dll - Mover Update 0
+# --- M4 N-player host (nplayer.rs). Also nested coroutine classes resolved by name prefix at
+# runtime: UNetRouter+<SendCatchup>d__* MoveNext, UNetRouter+<SendWorldSyncRoutine>d__* MoveNext.
+method opt Assembly-CSharp.dll - SteamNetworkConnection Receive 2
+method opt Assembly-CSharp.dll - NetworkPostbox get_Instance 0
+method opt Assembly-CSharp.dll - NetworkPostbox RecvCRPCDynamic 2
+method opt Assembly-CSharp.dll - NetworkPostbox FinalCatchup 0
+method opt Assembly-CSharp.dll - NetworkPostbox GetObjectFromID 2
+method opt Assembly-CSharp.dll - NetworkPostbox RegisterObject 3
+method opt Assembly-CSharp.dll - UNetRouter Server_HandleOnConnect 0
+method opt Assembly-CSharp.dll - Game P2StateChanged 1
+field  opt Assembly-CSharp.dll - Player playerId
+field  opt Assembly-CSharp.dll - Player hasLocalAuthority
+method opt Assembly-CSharp.dll - Player TryDropCurrency 1
+method opt Assembly-CSharp.dll - Player get_wallet 0
+method opt Assembly-CSharp.dll - Wallet GetCurrency 1
+method opt Assembly-CSharp.dll - PositionSync SetLocalSyncState 2
+class  opt Assembly-CSharp.dll - DroppableCurrency
+method opt UnityEngine.CoreModule.dll UnityEngine Object Instantiate 1
+method opt UnityEngine.CoreModule.dll UnityEngine Object FindObjectsOfType 1
+method opt UnityEngine.CoreModule.dll UnityEngine GameObject GetComponent 1
+method opt UnityEngine.CoreModule.dll UnityEngine GameObject GetComponentInChildren 2
+method opt UnityEngine.CoreModule.dll UnityEngine GameObject GetComponentsInChildren 2
+class  opt Assembly-CSharp.dll - Persistent
+method opt UnityEngine.CoreModule.dll UnityEngine Object DestroyImmediate 1
+field  opt Assembly-CSharp.dll - Player _steed
