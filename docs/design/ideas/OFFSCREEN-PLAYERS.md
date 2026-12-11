@@ -1,0 +1,16 @@
+# Mod idea: off-screen player markers (Stephen, 2026-12-11)
+
+At the left and right screen edges, show a small image of each player who is off screen on that side, and maybe how far away they are.
+
+## Keep it uncluttered (Stephen's rule)
+- **When markers show:** only for players who are off screen. Nothing when everyone is in view.
+- **How they look:** a small pixel portrait of that player's monarch and skin, or the steed as the player rides it, hugging the edge. Low opacity at rest.
+- **How they're placed:** stacked by distance. The nearest sits at the edge and farther ones sit slightly inward and smaller. Markers within a short distance of each other merge into one group with a count.
+- **Distance:** a short hint such as "40 m" in the game's pixel font, or a fading arrow length. One or the other, never both. Hidden entirely within a near threshold.
+- **Settings:** off/on, distance text on/off, and opacity, in `kmp.toml`.
+
+## Tech notes
+- The positions already exist: every client knows every monarch's x through the N-player relay (`nplayer.rs` puppets).
+- It needs the ecosystem's UI overlay primitive (`docs/design/ECOSYSTEM.md`) and the player's skin or steed sprite for the portrait.
+- It is a client-side presentation mod only, with no sync impact. It depends on the multiplayer mod's player list.
+- It's a good early mod on the ecosystem API: small, and it proves the overlay and sprite reading. Pair it with the villager counter.
