@@ -93,6 +93,12 @@ $dll = Join-Path $game 'version.dll'
 if (-not (Test-Path -LiteralPath $dll) -or -not (Test-OurDll $dll)) {
     throw "kingdom-multiplayer is not installed in $game (no version.dll of ours). Run Install.bat first."
 }
+# 0.1.0 does not know second-copy mode: started this way it would use the real saves and the normal
+# Steam lobby flow. Only a dll that reads KMP_SECOND_COPY (0.2.0 and later) may be started.
+$dllText = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($dll))
+if (-not $dllText.Contains('KMP_SECOND_COPY')) {
+    throw "The installed kingdom-multiplayer is too old for a second copy (needs 0.2.0 or later). Install the newer release first."
+}
 $mainHome = Get-KmpHome $HomeDir
 if (-not $SecondHome) { $SecondHome = Join-Path $mainHome 'second' }
 $full = [System.IO.Path]::GetFullPath($SecondHome).TrimEnd('\')

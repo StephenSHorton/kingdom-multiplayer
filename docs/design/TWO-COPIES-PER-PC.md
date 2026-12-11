@@ -111,6 +111,8 @@ opened as conn 0x8000000n`, `forward: sub-peer k closed (...)`.
 
 `Start second copy.bat` runs `tools/second-copy.ps1`:
 
+- **Too old:** it also refuses a dll without second-copy mode (no `KMP_SECOND_COPY` in its bytes,
+  that is 0.1.0). Started that way, the copy would run on the real saves with the normal lobby flow.
 - **Start:** it finds the game folder the way the installer does and refuses if our `version.dll`
   is missing. It then starts `KingdomTwoCrowns.exe` directly with:
   - `SteamAppId`/`SteamGameId` 701160;

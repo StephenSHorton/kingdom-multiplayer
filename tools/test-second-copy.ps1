@@ -22,7 +22,7 @@ function Write-Bytes([string]$Path, [string]$Text) {
     [System.IO.File]::WriteAllBytes($Path, [System.Text.Encoding]::ASCII.GetBytes($Text))
 }
 
-function New-World([string]$name, [switch]$NoDll, [switch]$ForeignDll) {
+function New-World([string]$name, [switch]$NoDll, [switch]$ForeignDll, [switch]$OldDll) {
     $w = Join-Path $base $name
     $steam = Join-Path $w 'Steam'
     $lib = Join-Path $w 'Library2'
@@ -34,7 +34,7 @@ function New-World([string]$name, [switch]$NoDll, [switch]$ForeignDll) {
     Write-Bytes (Join-Path $game 'KingdomTwoCrowns.exe') 'fake exe'
     Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\whoami.exe') -Destination (Join-Path $game 'kmp-test-standin.exe')
     if (-not $NoDll) {
-        $marker = if ($ForeignDll) { 'MZ some other mod' } else { 'MZ fake kmp-loader build: kingdom-multiplayer marker' }
+        $marker = if ($ForeignDll) { 'MZ some other mod' } elseif ($OldDll) { 'MZ fake kmp-loader 0.1.0: kingdom-multiplayer marker' } else { 'MZ fake kmp-loader 0.2.0: kingdom-multiplayer marker KMP_SECOND_COPY' }
         Write-Bytes (Join-Path $game 'version.dll') $marker
     }
     return @{ root = $w; steam = $steam; game = $game; home = (Join-Path $w 'home\kingdom-multiplayer') }
@@ -86,6 +86,9 @@ try {
     $w4 = New-World 'foreign' -ForeignDll
     $r4 = Invoke-Second $w4 @('-DryRun')
     Check 'refuses a foreign version.dll' ($r4.code -ne 0 -and $r4.out -match 'not installed')
+    $w9 = New-World 'old' -OldDll
+    $r9 = Invoke-Second $w9 @('-DryRun')
+    Check 'refuses a 0.1.0 dll (no second-copy mode: it would use the real saves)' ($r9.code -ne 0 -and $r9.out -match 'too old') $r9.out
     $w5 = New-World 'off'
     Write-Bytes (Join-Path $w5.home 'kmp.toml') "local_port = 0`r`n"
     $r5 = Invoke-Second $w5 @('-DryRun')

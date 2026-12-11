@@ -199,16 +199,30 @@ def twopc_play():
         ok = False
     # 2. The forwarded copy leaves, then auto-rejoins through its relay.
     host_caught = count(0, r"slot 3 caught up")
+    i3_caught = count(3, r"Successfully caught up to host!", True)
     log(f"i3 leave: {cmd(3, {'cmd': 'leave'})}")
     if not wait_count(0, r"forward: sub-peer \d+ of conn \d+ closed by its relay", 1, deadline_s=30, what="host sees the forwarded copy leave"):
         ok = False
-    if not wait_count(0, r"slot 3 caught up", host_caught + 1, deadline_s=240, what="forwarded copy rejoined into slot 3"):
+    # The host's "slot 3 caught up" comes after the joiner's skin select, so pick the skin as soon
+    # as i3's game says it caught up.
+    if not wait_count(3, r"Successfully caught up to host!", i3_caught + 1, player=True, deadline_s=240, what="forwarded copy caught up again"):
         return 1
-    log("forwarded copy rejoined; skin select")
-    cmd(3, {"cmd": "newgame", "skin": 3})
-    time.sleep(4)
+    log(f"forwarded copy caught up again; skin select: {cmd(3, {'cmd': 'newgame', 'skin': 3}).get('ok')}")
+    if not wait_count(0, r"slot 3 caught up", host_caught + 1, deadline_s=60, what="host: slot 3 caught up again"):
+        return 1
+    time.sleep(3)
     for i in range(4):
         print(f"  i{i}: " + " ".join(f"{p['slot']}:{p['x']:.2f}/m{p['model']}" for p in cmd(i, {"cmd": "status"})["coop"]["players"] if p.get("x") is not None))
+    # 2b. Every copy moves its own monarch (short moves near camp); all 4 must agree on every x.
+    for i, x in ((0, -9.0), (1, -5.0), (2, -10.0), (3, -3.0)):
+        cmd(i, {"cmd": "move", "x": x})
+    time.sleep(6)
+    rows = [{p["slot"]: p["x"] for p in cmd(i, {"cmd": "status"})["coop"]["players"] if p.get("x") is not None} for i in range(4)]
+    spread = max(max(r[k] for r in rows) - min(r[k] for r in rows) for k in range(4))
+    log(f"after moves, slot x per instance: {rows}; max spread {spread:.3f}")
+    if spread > 0.5:
+        print("FAIL: positions disagree after moves")
+        ok = False
     # 3. Any-crown game over: slot 1's crown dropped and stolen on the host.
     # steal needs a live enemy to carry the crown off.
     log(f"wavespawn: {cmd(0, {'cmd': 'wavespawn'}, timeout=60).get('ok')}")

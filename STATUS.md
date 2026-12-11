@@ -313,7 +313,7 @@ INSTALL STATE: game folder `version.dll` = sha256 97004c3c82feddec1961e5ddf5b9d9
 - Unit tests (kmp-rig 12, 6 new in mirror.rs): exclusions; build links and skips excluded files; install never changes the source dll; install replaces a mirror dll that is a hard link to the source without writing through it; stale or missing stamp rebuilds, keeps our dll and leaves the source tree's hashes unchanged; removing a junction does not delete its target.
 - LIVE run-1797022147 (2 instances, profiles mirror0/1, `--dll` rigbin/version.dll = 07a13d28, the same bytes as release 0.1.0): mirror built on the first launch; both kmp.log `attached:` lines show `exe=...\rig-game\KingdomTwoCrowns.exe self=...\rig-game\VERSION.dll`; Get-Process paths are under rig-game. `steamcheck` on instance 0: Steam API loaded, real local Steam id, session callback, layout_self_check (true, true, true). `drive.py join 2` (UDP 127.0.0.1:47300): host ok, i1 "Successfully caught up to host!", "slot 1 caught up"; both instances see both monarchs (models m1/m2, own steeds); drive.py counts 0 on every field. persistent_data_path = profiles/mirror0 and mirror1 (no save file written in this short run). isolation.txt: 0 save-tree changes, registry restored, audio peak 0.0000, no game left; Steam folder version.dll 07a13d28... before and after (also checked with sha256sum before and after). No firewall prompt: no firewall rule exists for rig-game after the run. The game holds about 30 wildcard UDP sockets on ephemeral ports (seen in a probe run; see below).
 - Probe runs before the change (pre-mirror final-rc rig, Steam folder, NO `--dll`, so nothing was written there): run-1797021647 refused (the stale rigbin copy had an old pin), run-1797021661 reached the menu but ended at its 300 s TTL before the socket check, run-1797021978 used to list the game's sockets. All isolation-clean.
-- Not run: the 4-player two-PC test (two copies per PC). The mirror is what makes it possible on this PC while the Steam folder keeps release 0.1.0.
+- The 4-player two-copies-per-PC test ran later over UDP on one PC (see "Two copies per PC" below); two real PCs are still not run. The mirror is what makes it possible on this PC while the Steam folder keeps release 0.1.0.
 - INSTALL STATE: Steam folder `version.dll` = 07a13d28...106e0f (release 0.1.0, untouched). Mirror `rig-game/version.dll` = 07a13d28... (own file). `rigbin/kmp-rig.exe` = the mirror build (replaces the stale M3 copy). Older rig copies elsewhere in %LOCALAPPDATA%/kingdom-multiplayer still write the Steam folder with `--dll`: do not use them. Stephen's kmp.toml untouched.
 
 ## Two copies per PC (4 players on 2 PCs; loader 0.2.0, PROTO 2, build 27314101)
@@ -337,10 +337,25 @@ INSTALL STATE: game folder `version.dll` = sha256 97004c3c82feddec1961e5ddf5b9d9
   - The forced game over in this run did not happen (`crownloss steal` needs a live enemy; twopc-play now runs `wavespawn` first; NOT re-run).
   - i2 LEAVE with i3 in game: the host dropped peer 5 (slot 3, "closed with its link", Pk deregistered) and peer 2 (slot 1, Server_OnClientDisconnected) in the same millisecond. i3 logged "the session to the first copy ended; leaving the game".
   - Counts: Player.log exceptions 0, kmp ERROR 0, "already in pool" 3/2/2/0.
-- Isolation, all 4 runs: 0 save-tree changes, registry restored, audio peak 0.0000, no game process left, Steam version.dll 07a13d28 before and after.
+- LIVE run-1797026768 (same build, after the commit's driver changes):
+  - Joins and skins: 4 joins, skins m1..m4 distinct on all.
+  - MOVES by all 4 copies (host, host-local copy, relay, forwarded copy) to different x: every slot's x agreed on all 4 copies within 0.024.
+  - Night 1 came during the next step, and a NATURAL any-crown loss followed: slot 1's crown was carried off at x -22. Every copy reported the loss, including the host's own `has_lost` (rules ctl), true on i0..i3. The 3 clients got OP_LOSE within 8 ms.
+  - After that the recruit failed (the camp coins were gone), and i3's rejoin waited with no OP_GO, because a lost game is unjoinable. Both are expected after a loss.
+  - Counts: exceptions 0, "already in pool" 0, kmp ERROR 0.
+  - The driver now moves the monarchs only after the rejoin.
+- NOT run live: the forced game over (`wavespawn` + `crownloss drop` + `steal`). The any-crown proof is the natural night-1 loss in run-1797024882 and run-1797026768.
+- Isolation, all 5 runs: 0 save-tree changes, registry restored, audio peak 0.0000, no game process left, Steam version.dll 07a13d28 before and after.
+- Launcher refuses a 0.1.0 dll. 0.1.0 has no second-copy mode, so it would run on the real saves with the normal lobby flow. The launcher requires `KMP_SECOND_COPY` in the dll bytes. Checked against the real files: rigbin 07a13d28 (0.1.0) refused, rigbin-2copies d5b33738 accepted. Test case in test-second-copy.ps1 (28 checks).
 - Unit-tested only (not run live):
   - the Steam half: a Steam-link host plus a local copy, and a client forwarding over Steam. The Mux is transport-agnostic, and its loopback tests and the UDP end-to-end test cover the framing.
   - the second-copy Steam guard on a real Steam lobby;
   - the launcher's real start (tools/test-second-copy.ps1: 27 checks with a fake game folder and a stand-in exe; DryRun plans);
   - two real PCs.
-- Open: keyboard focus and gamepad routing between two windows on one PC; shared PlayerPrefs (only the window values are restored); the Steam lobby member limit counts accounts; whether a second ISteamNetworkingMessages user on one account would work (we never load it in copy 2); a lost game is unjoinable (vanilla).
+- Open:
+  - Host teardown of a peer that leaves mid-join (run-1797023825: SetLocalSyncState NRE, clients heartbeat-timeout, host stuck unjoinable). OP_GO removes the usual trigger, but closing the second copy's window during its join can still hit it.
+  - OP_GO gates every N-player session (max > 2; the default max_players is 8). The Steam lobby join path has not been run with it.
+  - After OP_GO's 30 s timeout a late peer can still enter while the next one joins (the old race).
+  - A copy welcomed by an unjoinable host (for example a lost game) waits with no message.
+  - `on_lobby_created` -> `attach_local_host` (Steam host plus local copy) has never executed.
+  - Also open: keyboard focus and gamepad routing between two windows on one PC; shared PlayerPrefs (only the window values are restored); the Steam lobby member limit counts accounts; whether a second ISteamNetworkingMessages user on one account would work (we never load it in copy 2); a lost game is unjoinable (vanilla).
