@@ -161,6 +161,16 @@ See STATUS.md, M2 notes, for the measured figures.
 `python -I tools/rig/drive.py <cmd>` talks to the instances of the current run (ports 47100+i).
 - `join N [--skin-offset K] [--host-loaded]`: newgame on every instance (`--host-loaded`: instance 0 booted a seeded save, so only clients), host on 0 at port 47300, then joins 1..N-1 one at a time, waiting for each catch-up, skin select and "slot k caught up".
 - `cmd I '<json>'`: one ctl request. `players [N]`: per instance, every slot's x / coins / model / steed type@object. `counts [N]`: Player.log exceptions, "already in pool", "no object with that ID", "Failed to call remote", "Denied incoming", kmp ERROR lines.
+- `twopc` / `twopc-play`: two copies per PC on one rig (docs/design/TWO-COPIES-PER-PC.md). Launch with
+  `kmp-rig launch --count 4 --max-players 4 --second-copy 1,3 --local-ports 47391,47391,47392,47392 --profile-prefix twopc`.
+  - `--second-copy 1,3` starts those instances with `KMP_SECOND_COPY=1` (second-copy mode, its own test profile, auto-join).
+  - `--local-ports a,b,c,d` writes each instance's `local_port`: i0 (host) listens on 47391 for i1, and i2 forwards
+    i3 from 47392. Without the option every instance gets `local_port = 0` (off).
+  - `twopc`: newgame on i0 and i2 (i1 and i3 start their own campaign at the biome select), host on i0, join i2,
+    then waits until all three joiners caught up (one at a time: the host's OP_GO turns) and gives each a skin.
+  - `twopc-play`, right after (night 1's wave takes idle crowns a few minutes in, and a lost game is unjoinable):
+    recruit by i3, i3 leave and auto-rejoin, an any-crown game over (wavespawn, crownloss drop + steal), then
+    i2 leaves and the host must drop i3 with it ("closed with its link").
 - `kmp-rig launch --profile-prefix gap` gives the run its own profiles (gap0, gap1, ...), so agents running at the same time keep their saves apart. Seed a save by copying it to `profiles/<prefix>0/Release/global-v35` before launch.
 
 Test-only ctl added in the gaps pass: `coins` (every DroppableCurrency: x, fake, policy, dropper), `invoke {class, find: true, method, args}` (`find` = first live object of a non-singleton class; args also take `{"ni": n}` / `{"null": 1}` for `int?`). Example, a boat on the host before the joins: pay the wreck, then `invoke Wharf find CatchupBoat [{null},{ni:30}]`, 30x `PlacePart`, `LaunchBoat`. That boat does not reach clients that are already joined, and its sail never reaches the next island (see STATUS "Gameplay gaps pass").
@@ -192,7 +202,7 @@ lobby tag `kmp_udp`. A second instance joins that lobby through the same gates a
    `JoinLobbyFromBoot`. One account in its own lobby may or may not get a `LobbyEnter_t` from
    Steam; `lobby` on instance 1 shows which happened.
 6. Check that the game's own handshake uses the modded protocol version: the host Player.log line
-   "Client joined with correct game protocol version: 1263337737". Isolation test:
+   "Client joined with correct game protocol version: 1263337993" (PROTO 2; 1263337737 with 0.1.0). Isolation test:
    `cmd 1 {"cmd":"protover","v":9}` before the join. The host then logs "Denied incoming join due
    to invalid client protocol version".
 7. `cmd 0 {"cmd":"invitetest"}` gives `translated: 18400007e000001 -> <real lobby>`. Invitee 0

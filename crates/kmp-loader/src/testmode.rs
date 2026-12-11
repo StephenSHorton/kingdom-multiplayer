@@ -40,7 +40,9 @@ static PROFILE: OnceLock<Option<Profile>> = OnceLock::new();
 /// Validates `KMP_TEST_PROFILE`. `Err` means it is set but unusable (caller must fail closed).
 pub fn profile() -> Result<Option<&'static Profile>, String> {
     let p = PROFILE.get_or_init(|| {
-        let raw = std::env::var_os("KMP_TEST_PROFILE")?;
+        // A second copy (launcher) without a rig profile uses the fixed profile "second", so a
+        // rig run (which always sets KMP_TEST_PROFILE) never writes profiles/second.
+        let raw = profile_source(std::env::var_os("KMP_TEST_PROFILE"), crate::second_copy_env())?;
         // Not valid UTF-8 -> keep an invalid name so validation below fails closed.
         let name = raw.to_str().map(str::to_string).unwrap_or_else(|| "\u{FFFD}".to_string());
         Some(Profile { dir: PathBuf::new(), dir_str: String::new(), name })
@@ -55,6 +57,13 @@ pub fn profile() -> Result<Option<&'static Profile>, String> {
 pub fn active() -> bool {
     matches!(profile(), Ok(Some(_)))
 }
+
+/// The profile name source: the rig's `KMP_TEST_PROFILE` wins; a second copy without one uses
+/// `second`.
+pub fn profile_source(test: Option<std::ffi::OsString>, second_copy: bool) -> Option<std::ffi::OsString> {
+    test.or_else(|| second_copy.then(|| SECOND_COPY_PROFILE.into()))
+}
+pub const SECOND_COPY_PROFILE: &str = "second";
 
 static RESOLVED: OnceLock<Profile> = OnceLock::new();
 
@@ -394,6 +403,23 @@ static WINDOW_TRIES: AtomicU64 = AtomicU64::new(0);
 static FPS_LAST_MS: AtomicU64 = AtomicU64::new(0);
 static RUN_BG_DONE: AtomicBool = AtomicBool::new(false);
 
+/// `Application.runInBackground = true`: an unfocused window keeps simulating (several game
+/// copies on one desktop). Main thread.
+pub unsafe fn run_in_background(rt: &Runtime, why: &str) -> bool {
+    match rt.icall("UnityEngine.Application::set_runInBackground") {
+        Some(p) => {
+            let f: unsafe extern "C" fn(bool) = std::mem::transmute(p);
+            f(true);
+            info!("Application.runInBackground = true ({why})");
+            true
+        }
+        None => {
+            warn!("set_runInBackground icall not found ({why})");
+            false
+        }
+    }
+}
+
 pub unsafe fn tick(rt: &Runtime) {
     deliver_pending(rt);
     if !WINDOW_DONE.load(Ordering::Relaxed) {
@@ -401,14 +427,7 @@ pub unsafe fn tick(rt: &Runtime) {
     }
     if !RUN_BG_DONE.swap(true, Ordering::Relaxed) {
         // Several instances share one desktop: keep unfocused ones simulating.
-        match rt.icall("UnityEngine.Application::set_runInBackground") {
-            Some(p) => {
-                let f: unsafe extern "C" fn(bool) = std::mem::transmute(p);
-                f(true);
-                info!("test profile: Application.runInBackground = true");
-            }
-            None => warn!("test profile: set_runInBackground icall not found"),
-        }
+        run_in_background(rt, "isolated instance");
     }
     if let Some(fps) = std::env::var("KMP_FPS").ok().and_then(|v| v.parse::<i32>().ok()).filter(|f| *f > 0) {
         let now = tick_ms();
@@ -487,6 +506,18 @@ unsafe fn place_window() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn second_copy_profile_name() {
+        assert_eq!(profile_source(None, true), Some("second".into()));
+        assert_eq!(profile_source(Some("rig3".into()), true), Some("rig3".into()), "rig runs keep their own profile");
+        assert_eq!(profile_source(Some("rig0".into()), false), Some("rig0".into()));
+        assert_eq!(profile_source(None, false), None, "a normal launch is never isolated");
+        let base = std::env::temp_dir().join(format!("kmp-second-{}", std::process::id()));
+        let p = resolve_dir_in(&base, SECOND_COPY_PROFILE).unwrap();
+        assert!(p.dir_str.ends_with("kingdom-multiplayer/profiles/second"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn profile_dir_is_outside_real_saves() {

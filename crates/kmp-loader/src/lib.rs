@@ -61,6 +61,28 @@ pub fn shared() -> Option<&'static Shared> {
 static PUMP: AtomicBool = AtomicBool::new(false);
 /// True when a test profile is active (forces mute, isolation stubs).
 static TEST_MODE: AtomicBool = AtomicBool::new(false);
+/// True in a second game copy started by the launcher (env `KMP_SECOND_COPY=1`):
+/// docs/design/TWO-COPIES-PER-PC.md.
+static SECOND_COPY: AtomicBool = AtomicBool::new(false);
+/// Save isolation is mandatory (fail-closed): a test profile or a second copy.
+static ISOLATED: AtomicBool = AtomicBool::new(false);
+
+/// A rig test profile is active (forced mute, test-only drivers such as the Steam UDP swap).
+pub fn test_mode() -> bool {
+    TEST_MODE.load(Ordering::Acquire)
+}
+/// This process is the second game copy on its PC.
+pub fn second_copy() -> bool {
+    SECOND_COPY.load(Ordering::Acquire)
+}
+/// `KMP_SECOND_COPY=1` in this process's environment.
+pub fn second_copy_env() -> bool {
+    std::env::var("KMP_SECOND_COPY").map(|v| v.trim() == "1").unwrap_or(false)
+}
+/// The configured `local_port` (0 = off).
+pub fn config_local_port() -> u16 {
+    SHARED.get().map(|s| s.cfg.local_port as u16).unwrap_or(config::DEFAULT_LOCAL_PORT as u16)
+}
 
 /// Build gate result for `status`: (label or "unknown", gate state, GameAssembly sha256).
 static BUILD_INFO: std::sync::Mutex<Option<(String, String, String)>> = std::sync::Mutex::new(None);
@@ -114,10 +136,13 @@ fn attach(h: HMODULE, missing_exports: usize) {
         return; // e.g. UnityCrashHandler64.exe: plain proxy, no log, no hooks.
     }
     let test_profile = std::env::var_os("KMP_TEST_PROFILE").is_some();
+    let second = second_copy_env();
+    // A second copy must never touch the real saves: same fail-closed isolation as a test profile.
+    let isolated = test_profile || second;
     if std::env::var("KMP_DISABLE").map(|v| v == "1").unwrap_or(false) {
-        if test_profile {
+        if isolated {
             log::init();
-            testmode::fail_closed("KMP_DISABLE=1 together with KMP_TEST_PROFILE");
+            testmode::fail_closed("KMP_DISABLE=1 together with KMP_TEST_PROFILE or KMP_SECOND_COPY");
         }
         return;
     }
@@ -143,16 +168,25 @@ fn attach(h: HMODULE, missing_exports: usize) {
         "config: enabled={} mute_audio={} tick_hooks={} tick_methods={:?}",
         cfg.enabled, cfg.mute_audio, cfg.tick_hooks, cfg.tick_methods
     );
-    if test_profile {
+    if isolated {
         match testmode::profile() {
-            Ok(Some(p)) => info!("TEST PROFILE '{}' requested: isolation hooks are mandatory (fail-closed)", p.name),
-            Ok(None) => {}
+            Ok(Some(p)) => info!(
+                "{} '{}' requested: isolation hooks are mandatory (fail-closed)",
+                if test_profile { "TEST PROFILE" } else { "SECOND COPY profile" },
+                p.name
+            ),
+            Ok(None) => testmode::fail_closed("isolation requested but no profile name"),
             Err(e) => testmode::fail_closed(&e),
         }
-        TEST_MODE.store(true, Ordering::Release);
+        TEST_MODE.store(test_profile, Ordering::Release);
+        SECOND_COPY.store(second, Ordering::Release);
+        ISOLATED.store(true, Ordering::Release);
+        if second {
+            info!("SECOND COPY (KMP_SECOND_COPY=1): saves isolated, Steam lobby guard on, auto-join 127.0.0.1:{} (local_port)", cfg.local_port);
+        }
     }
     if !cfg.enabled {
-        if test_profile {
+        if isolated {
             testmode::fail_closed("kmp.toml has enabled = false");
         }
         info!("disabled by kmp.toml; acting as a plain proxy");
@@ -168,7 +202,7 @@ fn attach(h: HMODULE, missing_exports: usize) {
         let ntdll = GetModuleHandleW(wide("ntdll.dll").as_ptr());
         let reg = GetProcAddress(ntdll, b"LdrRegisterDllNotification\0".as_ptr());
         if reg.is_null() {
-            if test_profile {
+            if isolated {
                 testmode::fail_closed("LdrRegisterDllNotification not found");
             }
             error!("LdrRegisterDllNotification not found; loader stays idle");
@@ -178,7 +212,7 @@ fn attach(h: HMODULE, missing_exports: usize) {
         let mut cookie = std::ptr::null_mut();
         let st = reg(0, dll_notification, std::ptr::null_mut(), &mut cookie);
         if st != 0 {
-            if test_profile {
+            if isolated {
                 testmode::fail_closed(&format!("LdrRegisterDllNotification failed: 0x{st:X}"));
             }
             error!("LdrRegisterDllNotification failed: 0x{st:X}");
@@ -234,7 +268,7 @@ unsafe fn hook_il2cpp_init(ga: HMODULE) {
         }
     }
     if !any {
-        if TEST_MODE.load(Ordering::Acquire) {
+        if ISOLATED.load(Ordering::Acquire) {
             testmode::fail_closed("no il2cpp_init entry point hooked");
         }
         error!("no il2cpp_init entry point hooked; multiplayer disabled");
@@ -267,7 +301,7 @@ fn post_init(via: &str, ret: i32) {
     let mut rt = match unsafe { il2cpp::Runtime::new(ga) } {
         Ok(rt) => rt,
         Err(e) => {
-            if TEST_MODE.load(Ordering::Acquire) {
+            if ISOLATED.load(Ordering::Acquire) {
                 testmode::fail_closed(&format!("il2cpp bindings failed: {e}"));
             }
             error!("il2cpp bindings failed: {e}; multiplayer disabled");
@@ -304,7 +338,9 @@ fn post_init(via: &str, ret: i32) {
     MP_ENABLED.store(mp, Ordering::Release);
 
     let shared = SHARED.get_or_init(|| Shared { rt, cfg: cfg.clone() });
-    let test = TEST_MODE.load(Ordering::Acquire);
+    // `test` from here on means "isolated" (test profile or second copy): the isolation hooks,
+    // the seam and the pump are mandatory. Test-only behaviour checks `test_mode()`.
+    let test = ISOLATED.load(Ordering::Acquire);
     let ctl_port = cfg.effective_ctl_port();
     if test && !layout_ok {
         testmode::fail_closed("MethodInfo layout check failed; isolation hooks impossible");
@@ -586,6 +622,7 @@ fn on_tick(i: usize) {
     let now = tick_ms();
     let _ = FIRST_TICK_MS.compare_exchange(0, now, Ordering::AcqRel, Ordering::Relaxed);
     let test = TEST_MODE.load(Ordering::Relaxed);
+    let isolated = ISOLATED.load(Ordering::Relaxed);
     if let Some(s) = SHARED.get() {
         if s.cfg.mute_audio || test {
             apply_mute(&s.rt);
@@ -593,7 +630,7 @@ fn on_tick(i: usize) {
         if PUMP.load(Ordering::Relaxed) {
             ctl::drain();
             unsafe {
-                if test {
+                if isolated {
                     testmode::tick(&s.rt);
                 }
                 commands::maybe_quit(&s.rt);

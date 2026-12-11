@@ -99,6 +99,19 @@ pub(crate) struct Net {
     pub np: crate::nplayer::NpNet,
     peers_seen: HashMap<u16, String>,
     port: u16,
+    /// Client: 127.0.0.1 port to forward a second local copy from once welcomed (0 = none).
+    pub fwd_port: u16,
+    fwd_opened: bool,
+    /// Client in an N-player session (max > 2): enter the game's lobby only once the host says
+    /// it is our turn (OP_GO). The game's own connect gives up 20 s after the lobby enter, and a
+    /// join queued behind another peer's catch-up can wait longer than that.
+    need_go: bool,
+    /// Client: OP_GO received.
+    pub(crate) go: bool,
+    /// Host: the peer last told OP_GO and when (one join at a time).
+    go_out: Option<(u16, u64)>,
+    /// Started by the second copy's auto-join.
+    pub auto: bool,
 }
 
 pub(crate) static NET: Mutex<Option<Net>> = Mutex::new(None);
@@ -167,6 +180,11 @@ fn net_thread() {
 
 /// Network thread: ticks the session, files incoming game packets. No il2cpp calls here.
 fn pump(n: &mut Net) {
+    pump_session(n);
+    drain_mux_log(n);
+}
+
+fn pump_session(n: &mut Net) {
     let now = tick_ms();
     match &mut n.sess {
         Sess::Host(h) => {
@@ -250,6 +268,7 @@ fn pump(n: &mut Net) {
                     ClientEvent::Welcomed { peer, session, max_peers, .. } => {
                         n.welcomed = true;
                         n.my_peer = peer;
+                        n.need_go = max_peers > 2;
                         push_event(n, format!("welcomed as peer {peer} (session {session:016x}, max {max_peers})"));
                     }
                     ClientEvent::Rejected(r) => push_event(n, format!("rejected: {r:?}")),
@@ -278,6 +297,52 @@ fn pump(n: &mut Net) {
                 }
             }
         }
+    }
+}
+
+/// Network thread, after each session tick: the transport wrapper's log lines (local copies,
+/// forwarding) go to kmp.log and the `net` events.
+fn drain_mux_log(n: &mut Net) {
+    let lines = match &mut n.sess {
+        Sess::Host(h) => h.transport_mut().take_log(),
+        Sess::Client(c) => c.transport_mut().take_log(),
+    };
+    for l in lines {
+        push_event(n, l);
+    }
+}
+
+/// Client, once caught up (the host speaks our protocol and our own join is done, so the
+/// second copy's join does not queue behind ours past the game's 20 s connect timeout): listen on
+/// 127.0.0.1:`fwd_port` and forward a second local copy's traffic to the host as a sub-peer.
+fn open_forwarding(n: &mut Net) {
+    if n.fwd_opened || n.fwd_port == 0 {
+        return;
+    }
+    n.fwd_opened = true;
+    let port = n.fwd_port;
+    let Sess::Client(c) = &mut n.sess else { return };
+    match UdpTransport::bind(port, UdpConfig { accept_incoming: true, ..Default::default() }) {
+        Ok(u) => {
+            let desc = u.local_addr().map(|a| a.to_string()).unwrap_or_else(|_| format!("127.0.0.1:{port}"));
+            c.transport_mut().attach_local(u, &desc);
+            c.transport_mut().set_forwarding(true);
+        }
+        Err(e) => push_event(n, format!("local copy: cannot listen on 127.0.0.1:{port} ({e}); no second copy can join through this one")),
+    }
+}
+
+/// Host: listen for a second copy on this PC at 127.0.0.1:`port` next to the primary link.
+pub(crate) fn attach_local_host(t: &mut AnyTransport, port: u16) {
+    if port == 0 {
+        return;
+    }
+    match UdpTransport::bind(port, UdpConfig { accept_incoming: true, ..Default::default() }) {
+        Ok(u) => {
+            let desc = u.local_addr().map(|a| a.to_string()).unwrap_or_else(|_| format!("127.0.0.1:{port}"));
+            t.attach_local(u, &desc);
+        }
+        Err(e) => warn!("local copy: cannot listen on 127.0.0.1:{port} ({e}); a second copy on this PC cannot join"),
     }
 }
 
@@ -614,12 +679,23 @@ unsafe extern "C-unwind" fn h_leave(lobby: u64, mi: *const c_void) {
             info!("coop: LeaveLobby(synthetic lobby) (not sent to Steam)");
             // M7: leave the real Steam lobby behind it, end our session.
             crate::steam_session::on_fake_lobby_left();
+            local_client_left_lobby();
         }
     });
     if lobby == FAKE_LOBBY {
         return;
     }
     tramp!(T_LEAVE, LeaveFn)(lobby, mi)
+}
+
+/// The game left the synthetic lobby (quit to menu) while in a kmp client session that the Steam
+/// flow does not own (ctl `join`, the second copy's auto-join): close it 3 s later, like `leave`.
+fn local_client_left_lobby() {
+    let local_client = lock(&NET).as_ref().map(|n| matches!(n.sess, Sess::Client(_))).unwrap_or(false);
+    if local_client && !crate::steam_session::joined_through_steam() {
+        crate::nplayer::arm_leave_close(3000);
+        auto_pause_after_leave();
+    }
 }
 
 /// Host-side lobby members (joined kmp peers).
@@ -1105,6 +1181,13 @@ pub(crate) fn start_session(sess: Sess, port: u16) {
         np: Default::default(),
         peers_seen: HashMap::new(),
         port,
+        // A first copy forwards a second copy on this PC; a second copy never forwards.
+        fwd_port: if crate::second_copy() { 0 } else { crate::config_local_port() },
+        fwd_opened: false,
+        need_go: false,
+        go: false,
+        go_out: None,
+        auto: false,
     });
     drop(g);
     cap_open();
@@ -1132,7 +1215,10 @@ fn cmd_host(req: &Json) -> Json {
         let bound = t.local_addr().map(|a| a.port()).unwrap_or(port);
         let cfg = SessionConfig::new(id);
         let max = crate::config_max_players();
-        let host = HostSession::new(AnyTransport::from(t), cfg, max, tick_ms());
+        let mut at = AnyTransport::from(t);
+        let local_port = req.num("local_port").map(|v| v as u16).unwrap_or_else(crate::config_local_port);
+        attach_local_host(&mut at, local_port);
+        let host = HostSession::new(at, cfg, max, tick_ms());
         let sid = host.session_id();
         start_session(Sess::Host(host), bound);
         // UNetRouter.CommonCoreHost without the Haglet trigger (that one belongs to the menu's
@@ -1173,30 +1259,211 @@ fn cmd_join(req: &Json) -> Json {
         return err("a kmp session already exists");
     }
     let port = req.num("port").unwrap_or(47300.0) as u16;
-    let Some(id) = identity() else { return err(NO_BUILD_HASH) };
-    let t = match UdpTransport::bind(0, UdpConfig::default()) {
-        Ok(t) => t,
-        Err(e) => return err(format!("bind: {e}")),
-    };
-    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
-    match ClientSession::connect(AnyTransport::from(t), AnyAddr::Udp(addr), SessionConfig::new(id), tick_ms()) {
-        Ok(c) => {
-            start_session(Sess::Client(c), port);
-            LOBBY_ENTERED.store(false, Ordering::Release);
-            info!("coop: JOIN 127.0.0.1:{port}: kmp handshake sent; the game enters the lobby once welcomed");
-            Json::obj().with("connecting", format!("127.0.0.1:{port}"))
-        }
-        Err(e) => err(format!("connect: {e:?}")),
+    let fwd = req.num("forward_port").map(|v| v as u16);
+    match join_udp(port, fwd, false) {
+        Ok(fp) => Json::obj().with("connecting", format!("127.0.0.1:{port}")).with("forward_port", fp),
+        Err(e) => err(e),
     }
 }
 
-/// Client: once welcomed, run the game's own lobby-entered handler for the synthetic lobby.
+/// Starts a kmp client to 127.0.0.1:`port` (ctl `join`, the second copy's auto-join).
+/// `forward_port`: override of the local port this client forwards a second copy from.
+/// Returns the forward port in use (0 = none).
+fn join_udp(port: u16, forward_port: Option<u16>, auto: bool) -> Result<u16, String> {
+    let Some(id) = identity() else { return Err(NO_BUILD_HASH.into()) };
+    let t = UdpTransport::bind(0, UdpConfig::default()).map_err(|e| format!("bind: {e}"))?;
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    let c = ClientSession::connect(AnyTransport::from(t), AnyAddr::Udp(addr), SessionConfig::new(id), tick_ms()).map_err(|e| format!("connect: {e:?}"))?;
+    start_session(Sess::Client(c), port);
+    let fp = {
+        let mut g = lock(&NET);
+        let n = g.as_mut().unwrap();
+        if let Some(f) = forward_port {
+            n.fwd_port = f;
+        }
+        n.auto = auto;
+        n.fwd_port
+    };
+    LOBBY_ENTERED.store(false, Ordering::Release);
+    info!(
+        "coop: JOIN 127.0.0.1:{port}{}: kmp handshake sent; the game enters the lobby once welcomed{}",
+        if auto { " (second copy auto-join)" } else { "" },
+        if fp != 0 { format!("; forwards a local copy from 127.0.0.1:{fp} once welcomed") } else { String::new() }
+    );
+    Ok(fp)
+}
+
+// --- second copy: auto-join the first copy on this PC (docs/design/TWO-COPIES-PER-PC.md)
+
+/// Next time the auto-join may try (tick_ms).
+static AUTO_NEXT: AtomicU64 = AtomicU64::new(0);
+/// When the game first ran a campaign or the title menu (settle before joining).
+static AUTO_READY_SINCE: AtomicU64 = AtomicU64::new(0);
+static AUTO_ENDED_LEFT: AtomicBool = AtomicBool::new(false);
+const AUTO_RETRY_MS: u64 = 10_000;
+const AUTO_SETTLE_MS: u64 = 5_000;
+/// After a leave, wait this long before joining again (close the window to stop).
+pub(crate) const AUTO_REJOIN_PAUSE_MS: u64 = 20_000;
+
+/// A leave (the game's quit-to-menu or ctl `leave`): the second copy joins again only later.
+pub(crate) fn auto_pause_after_leave() {
+    if crate::second_copy() {
+        AUTO_NEXT.store(tick_ms() + AUTO_REJOIN_PAUSE_MS, Ordering::Release);
+        info!("second copy: left; joining the first copy again in {} s", AUTO_REJOIN_PAUSE_MS / 1000);
+    }
+}
+
+/// Pure decision for one auto-join tick (unit-tested).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AutoStep {
+    Wait,
+    /// A try that ended before the game joined: drop it, retry later.
+    DropFailed,
+    /// The session ended while the game was in the joined world: leave it (game disconnect).
+    LeaveGame,
+    Join,
+}
+
+pub(crate) fn auto_step(port: u16, session: Option<(ClientState, bool)>, lobby_entered: bool, running_game: bool, now: u64, next: u64, ready_since: u64) -> AutoStep {
+    match session {
+        Some((ClientState::Closed, true)) if !lobby_entered => AutoStep::DropFailed,
+        Some((ClientState::Closed, _)) if lobby_entered => AutoStep::LeaveGame,
+        Some(_) => AutoStep::Wait,
+        None if port == 0 || !running_game || now < next || ready_since == 0 || now < ready_since + AUTO_SETTLE_MS => AutoStep::Wait,
+        None => AutoStep::Join,
+    }
+}
+
+unsafe fn tick_autojoin(rt: &Runtime) {
+    let now = tick_ms();
+    if now < AUTO_NEXT.load(Ordering::Acquire) {
+        return;
+    }
+    let (session, reason) = {
+        let g = lock(&NET);
+        match g.as_ref() {
+            Some(n) => match &n.sess {
+                Sess::Client(c) => (Some((c.state(), n.auto)), c.leave_reason()),
+                Sess::Host(_) => (Some((ClientState::Joined, false)), None),
+            },
+            None => (None, None),
+        }
+    };
+    let state = rt.call_static(ACS, "", "ProgramDirector", "get_state", &mut []).ok().and_then(|b| rt.unbox::<i32>(b)).unwrap_or(0);
+    let running = state == 0x100;
+    if running {
+        let _ = AUTO_READY_SINCE.compare_exchange(0, now, Ordering::AcqRel, Ordering::Relaxed);
+    }
+    let port = crate::config_local_port();
+    match auto_step(port, session, LOBBY_ENTERED.load(Ordering::Acquire), running, now, AUTO_NEXT.load(Ordering::Acquire), AUTO_READY_SINCE.load(Ordering::Acquire)) {
+        AutoStep::Wait => {}
+        AutoStep::DropFailed => {
+            lock(&NET).take();
+            session_closed();
+            AUTO_NEXT.store(now + AUTO_RETRY_MS, Ordering::Release);
+            info!("second copy: join 127.0.0.1:{port} ended before the game joined ({reason:?}); retry in {} s", AUTO_RETRY_MS / 1000);
+        }
+        AutoStep::LeaveGame => {
+            if !AUTO_ENDED_LEFT.swap(true, Ordering::AcqRel) {
+                info!("second copy: the session to the first copy ended ({reason:?}); leaving the game");
+                crate::nplayer::leave_game(rt);
+                AUTO_NEXT.store(now + AUTO_REJOIN_PAUSE_MS, Ordering::Release);
+            }
+        }
+        AutoStep::Join => {
+            AUTO_ENDED_LEFT.store(false, Ordering::Release);
+            AUTO_NEXT.store(now + AUTO_RETRY_MS, Ordering::Release);
+            match join_udp(port, Some(0), true) {
+                Ok(_) => info!("second copy: auto-join 127.0.0.1:{port} (the first copy on this PC)"),
+                Err(e) => warn!("second copy: auto-join 127.0.0.1:{port} not started: {e}"),
+            }
+        }
+    }
+}
+
+/// Main thread, client: open forwarding once this copy's own join caught up.
+unsafe fn tick_forward_open(rt: &Runtime) {
+    let due = lock(&NET).as_ref().map(|n| matches!(n.sess, Sess::Client(_)) && n.welcomed && !n.fwd_opened && n.fwd_port != 0).unwrap_or(false);
+    if !due {
+        return;
+    }
+    let caught_up = router(rt).and_then(|r| get_bool(rt, r, "client_hasCaughtUp")).unwrap_or(false);
+    if caught_up {
+        if let Some(n) = lock(&NET).as_mut() {
+            push_event(n, format!("caught up: forwarding for a second copy on this PC opens on 127.0.0.1:{}", n.fwd_port));
+            open_forwarding(n);
+            drain_mux_log(n);
+        }
+    }
+}
+
+/// Second copy at the biome select (fresh profile, or the game dropped back there after a failed
+/// join): start a local campaign in its own profile, so it is in a game and can join.
+static AUTO_NEWGAME_NEXT: AtomicU64 = AtomicU64::new(0);
+unsafe fn tick_auto_newgame(rt: &Runtime) {
+    let now = tick_ms();
+    if now < AUTO_NEWGAME_NEXT.load(Ordering::Relaxed) || lock(&NET).is_some() || lock(&NEWGAME).is_some() {
+        return;
+    }
+    let state = rt.call_static(ACS, "", "ProgramDirector", "get_state", &mut []).ok().and_then(|b| rt.unbox::<i32>(b)).unwrap_or(0);
+    if state != 0x20 {
+        return;
+    }
+    AUTO_NEWGAME_NEXT.store(now + 30_000, Ordering::Relaxed);
+    *lock(&NEWGAME) = Some(NewGame { deadline: now + 120_000, next: now + 3000, biome_steps: 0, presses: 0, change: -1, skin_steps: 0, seen_shown: false });
+    info!("second copy: at the biome select; starting a local campaign (own profile) so it can join the first copy");
+}
+
+/// Main thread: a local copy is connected (host-local or forwarded) -> keep this window
+/// simulating when the other window has focus.
+static BG_FOR_LOCAL: AtomicBool = AtomicBool::new(false);
+unsafe fn tick_local_background(rt: &Runtime) {
+    if BG_FOR_LOCAL.load(Ordering::Relaxed) {
+        return;
+    }
+    let n = lock(&NET).as_ref().map(|n| match &n.sess {
+        Sess::Host(h) => h.transport().local_peers(),
+        Sess::Client(c) => c.transport().local_peers(),
+    });
+    if n.unwrap_or(0) > 0 && !BG_FOR_LOCAL.swap(true, Ordering::AcqRel) {
+        crate::testmode::run_in_background(rt, "a second game copy on this PC is connected");
+    }
+}
+
+/// Client: enter the game's lobby once welcomed and, in an N-player session, told it is our turn.
+pub(crate) fn lobby_enter_ready(welcomed: bool, need_go: bool, go: bool) -> bool {
+    welcomed && (!need_go || go)
+}
+
+/// How long the host waits for a peer it told OP_GO to send its STEAM_CONNECT before it tells
+/// the next one.
+pub(crate) const GO_TIMEOUT_MS: u64 = 30_000;
+
+/// Host: which waiting peer (kmp-joined, not yet connected in the game) to tell OP_GO now, if
+/// any. `waiting` is in join order; `busy` = a game join is in progress or queued, or the host is
+/// not joinable.
+pub(crate) fn next_go(waiting: &[u16], busy: bool, out: Option<(u16, u64)>, now: u64) -> Option<u16> {
+    if let Some((p, t)) = out {
+        if waiting.contains(&p) && now.saturating_sub(t) < GO_TIMEOUT_MS {
+            return None;
+        }
+    }
+    if busy {
+        return None;
+    }
+    // After a timeout, the next one in line gets its turn (the late one waits for a later turn).
+    let skip = out.filter(|(p, t)| waiting.contains(p) && now.saturating_sub(*t) >= GO_TIMEOUT_MS).map(|(p, _)| p);
+    waiting.iter().copied().find(|p| Some(*p) != skip).or(skip)
+}
+
+/// Client: once welcomed (and admitted), run the game's own lobby-entered handler for the
+/// synthetic lobby.
 unsafe fn tick_client(rt: &Runtime) {
     if LOBBY_ENTERED.load(Ordering::Acquire) {
         return;
     }
-    let welcomed = lock(&NET).as_ref().map(|n| matches!(n.sess, Sess::Client(_)) && n.welcomed).unwrap_or(false);
-    if !welcomed {
+    let ready = lock(&NET).as_ref().map(|n| matches!(n.sess, Sess::Client(_)) && lobby_enter_ready(n.welcomed, n.need_go, n.go)).unwrap_or(false);
+    if !ready {
         return;
     }
     LOBBY_ENTERED.store(true, Ordering::Release);
@@ -1214,12 +1481,39 @@ unsafe fn tick_client(rt: &Runtime) {
 
 static HOLD_LOGGED: AtomicU64 = AtomicU64::new(0);
 
+/// Host: one game join at a time. Tell the next kmp-joined peer that has not connected in the
+/// game yet that it may enter the lobby (OP_GO), once no other join is in progress.
+unsafe fn tick_go(rt: &Runtime) {
+    let snapshot = lock(&NET).as_ref().and_then(|n| match &n.sess {
+        Sess::Host(h) => {
+            let waiting: Vec<u16> = h.peers().iter().map(|p| p.peer).filter(|p| !n.np.slots.contains_key(p) && !n.accepted.contains(p)).collect();
+            let busy = n.np.joining.is_some() || !n.np.admit_queue.is_empty() || !n.pending_accept.is_empty();
+            Some((waiting, busy, n.go_out))
+        }
+        _ => None,
+    });
+    let Some((waiting, busy, out)) = snapshot else { return };
+    if waiting.is_empty() {
+        return;
+    }
+    let busy = busy || crate::nplayer::join_available(rt) != Some(true);
+    let now = tick_ms();
+    if let Some(p) = next_go(&waiting, busy, out, now) {
+        if let Some(n) = lock(&NET).as_mut() {
+            n.go_out = Some((p, now));
+            push_event(n, format!("peer {p}: your turn to join (OP_GO); {} waiting", waiting.len()));
+        }
+        crate::nplayer::send_go(p);
+    }
+}
+
 /// Host: hand new peers to the game's own session-request handler; mirror the game's
 /// "client caught up" flag into the kmp session (peers() / status).
 unsafe fn tick_host(rt: &Runtime) {
     // Per-peer caught-up is now an edge inside the joiner's catch-up (nplayer.rs), not a mirror
     // of the one router flag; admissions of later peers and the swap invariant run here too.
     crate::nplayer::tick_host(rt);
+    tick_go(rt);
     let next = lock(&NET).as_ref().and_then(|n| n.pending_accept.front().copied());
     let Some(peer) = next else { return };
     // The game denies a join while the host is in an unjoinable segment (NetworkBigBoss
@@ -1472,9 +1766,44 @@ fn cmd_net(_: &Json) -> Json {
         );
         j.set("events", n.events.iter().map(|e| Json::from(e.clone())).collect::<Vec<_>>());
         j.set("lobby_entered", LOBBY_ENTERED.load(Ordering::Relaxed));
+        j.set("local", local_json(n));
         j.set("np", crate::nplayer::net_json(n));
     }
     j
+}
+
+/// Two copies per PC: the transport wrapper's state.
+fn local_json(n: &Net) -> Json {
+    let t = match &n.sess {
+        Sess::Host(h) => h.transport(),
+        Sess::Client(c) => c.transport(),
+    };
+    let st = t.stats();
+    let subs: Vec<Json> = t.sub_peers().iter().map(|(v, c, s)| Json::obj().with("conn", format!("0x{v:08x}")).with("link_conn", *c).with("sub", *s)).collect();
+    Json::obj()
+        .with("transport", t.kind())
+        .with("listener", t.local_desc().to_string())
+        .with("local_peers", t.local_peers())
+        .with("forward_port", n.fwd_port)
+        .with("forwarding", n.fwd_opened)
+        .with("auto_join", n.auto)
+        .with("second_copy", crate::second_copy())
+        .with("sub_peers", subs)
+        .with(
+            "stats",
+            Json::obj()
+                .with("subs_opened", st.subs_opened)
+                .with("subs_closed", st.subs_closed)
+                .with("subs_refused", st.subs_refused)
+                .with("local_direct_opened", st.local_direct_opened)
+                .with("fwd_msgs_up", st.fwd_msgs_up)
+                .with("fwd_bytes_up", st.fwd_bytes_up)
+                .with("fwd_msgs_down", st.fwd_msgs_down)
+                .with("fwd_bytes_down", st.fwd_bytes_down)
+                .with("dropped_closed_sub", st.dropped_closed_sub)
+                .with("dropped_oversize", st.dropped_oversize)
+                .with("dropped_unexpected", st.dropped_unexpected),
+        )
 }
 
 /// Extra fields for `status` (main thread): router flags, joinAvailable, monarch positions.
@@ -1535,6 +1864,12 @@ pub unsafe fn tick(rt: &Runtime) {
     }
     tick_move(rt);
     crate::steam_session::tick(rt);
+    tick_local_background(rt);
+    tick_forward_open(rt);
+    if crate::second_copy() {
+        tick_auto_newgame(rt);
+        tick_autojoin(rt);
+    }
 }
 
 #[cfg(test)]
@@ -1559,6 +1894,55 @@ mod tests {
         assert_eq!(peer_of(0x0110_0001_04B3_A990), None); // a real-looking account id
         assert!(is_fake(FAKE_LOBBY));
         assert!(!is_fake(0));
+    }
+
+    #[test]
+    fn lobby_enter_waits_for_its_turn_in_n_player_sessions() {
+        assert!(!lobby_enter_ready(false, false, false));
+        assert!(lobby_enter_ready(true, false, false), "2-player session: enter at the welcome");
+        assert!(!lobby_enter_ready(true, true, false), "N-player: not our turn yet");
+        assert!(lobby_enter_ready(true, true, true));
+    }
+
+    #[test]
+    fn host_hands_out_one_join_turn_at_a_time() {
+        // Nobody waiting / host busy: nothing.
+        assert_eq!(next_go(&[], false, None, 0), None);
+        assert_eq!(next_go(&[3, 4], true, None, 0), None);
+        // Idle: the first in line.
+        assert_eq!(next_go(&[3, 4], false, None, 0), Some(3));
+        // 3 was told and has not connected yet: wait, even if the host looks idle.
+        assert_eq!(next_go(&[3, 4], false, Some((3, 0)), GO_TIMEOUT_MS - 1), None);
+        // 3 connected (no longer waiting) and its join is done: 4's turn.
+        assert_eq!(next_go(&[4], false, Some((3, 0)), 5000), Some(4));
+        // 3 never connected: after the timeout the next one goes; 3 alone gets it again.
+        assert_eq!(next_go(&[3, 4], false, Some((3, 0)), GO_TIMEOUT_MS), Some(4));
+        assert_eq!(next_go(&[3], false, Some((3, 0)), GO_TIMEOUT_MS), Some(3));
+        // A told peer that left frees the turn.
+        assert_eq!(next_go(&[4], false, Some((3, 0)), 1), Some(4));
+    }
+
+    #[test]
+    fn auto_join_steps() {
+        use ClientState::*;
+        let ready = 1000;
+        let t = ready + AUTO_SETTLE_MS;
+        // No session, game running long enough, due: join.
+        assert_eq!(auto_step(47390, None, false, true, t, 0, ready), AutoStep::Join);
+        // Not yet settled, not running, port off, or not due: wait.
+        assert_eq!(auto_step(47390, None, false, true, t - 1, 0, ready), AutoStep::Wait);
+        assert_eq!(auto_step(47390, None, false, false, t, 0, ready), AutoStep::Wait);
+        assert_eq!(auto_step(0, None, false, true, t, 0, ready), AutoStep::Wait);
+        assert_eq!(auto_step(47390, None, false, true, t, t + 1, ready), AutoStep::Wait);
+        assert_eq!(auto_step(47390, None, false, true, t, 0, 0), AutoStep::Wait);
+        // A try that failed before the game joined is dropped; a manual (ctl) session is not.
+        assert_eq!(auto_step(47390, Some((Closed, true)), false, true, t, 0, ready), AutoStep::DropFailed);
+        assert_eq!(auto_step(47390, Some((Closed, false)), false, true, t, 0, ready), AutoStep::Wait);
+        // Ended while in the joined world: leave the game (then rejoin after the pause).
+        assert_eq!(auto_step(47390, Some((Closed, true)), true, true, t, 0, ready), AutoStep::LeaveGame);
+        // A live session: nothing to do.
+        assert_eq!(auto_step(47390, Some((Joined, true)), true, true, t, 0, ready), AutoStep::Wait);
+        assert_eq!(auto_step(47390, Some((Handshaking, true)), false, true, t, 0, ready), AutoStep::Wait);
     }
 
     #[test]

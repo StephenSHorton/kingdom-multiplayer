@@ -47,6 +47,11 @@ pub const OP_SKIN: u8 = 4;
 pub const OP_GONE: u8 = 5;
 /// host -> client: `[op]` game over (the host lost; see rules.rs `relay_lose`)
 pub const OP_LOSE: u8 = 6;
+/// host -> client: `[op]` your turn to join: enter the game's lobby now (no other join is in
+/// progress). Clients of an N-player session wait for it after the kmp welcome, because the
+/// game's own connect gives up 20 s after the lobby enter and a join queued behind another
+/// peer's catch-up can wait longer (protocol 2).
+pub const OP_GO: u8 = 7;
 
 /// P2's fixed CRPC ids (monarch, default horse, ruler abilities, items); NetworkPostbox constants.
 pub const P2_BLOCK: [i16; 9] = [901, 924, 955, 956, 957, 958, 967, 977, 979];
@@ -1199,6 +1204,12 @@ pub(crate) fn on_ctrl(n: &mut coop::Net, from: u16, b: &[u8]) {
             n.np.skin_queue.push_back((b[1], mt));
             coop::push_event(n, format!("host: slot {} skin is MonarchType {mt}", b[1]));
         }
+        (Sess::Client(_), Some(&OP_GO)) => {
+            if !n.go {
+                n.go = true;
+                coop::push_event(n, "host: your turn to join".to_string());
+            }
+        }
         (Sess::Client(_), Some(&OP_LOSE)) => {
             n.np.lose_pending = true;
             coop::push_event(n, "host: game over".to_string());
@@ -1416,6 +1427,11 @@ unsafe fn admit_next(rt: &Runtime) {
 pub(crate) unsafe fn join_available(rt: &Runtime) -> Option<bool> {
     let boss = coop::static_obj(rt, "NetworkBigBoss", "get_Instance")?;
     invoke_inst(rt, boss, "get_joinAvailable", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)).map(|v| v != 0)
+}
+
+/// Host: tells peer `k` it may enter the game's lobby now.
+pub(crate) fn send_go(k: u16) {
+    ctrl_send(vec![(k, vec![OP_GO])]);
 }
 
 /// Host: tells peer `k` its global slot and the player cap (client id windows, status).
@@ -2352,12 +2368,24 @@ fn cmd_leave(_: &Json) -> Json {
         if !client {
             return err("not a kmp client");
         }
-        let boss = coop::static_obj(rt, "NetworkBigBoss", "get_Instance");
-        let r = boss.map(|b| invoke_inst(rt, b, "Disconnect", &mut [std::ptr::null_mut()]));
-        LEAVE_AT.store(tick_ms() + 3000, Ordering::Release);
-        info!("np: leave: NetworkBigBoss.Disconnect(null) -> {r:?}; kmp session closes in 3 s");
-        Json::obj().with("game_disconnect", format!("{r:?}"))
+        let r = leave_game(rt);
+        coop::auto_pause_after_leave();
+        Json::obj().with("game_disconnect", r)
     }
+}
+
+/// Client: the game's own disconnect now, the kmp session close 3 s later (main thread).
+pub(crate) unsafe fn leave_game(rt: &Runtime) -> String {
+    let boss = coop::static_obj(rt, "NetworkBigBoss", "get_Instance");
+    let r = boss.map(|b| invoke_inst(rt, b, "Disconnect", &mut [std::ptr::null_mut()]));
+    arm_leave_close(3000);
+    info!("np: leave: NetworkBigBoss.Disconnect(null) -> {r:?}; kmp session closes in 3 s");
+    format!("{r:?}")
+}
+
+/// Close the kmp client session (and remove puppets) `ms` from now, unless already armed.
+pub(crate) fn arm_leave_close(ms: u64) {
+    let _ = LEAVE_AT.compare_exchange(0, tick_ms() + ms, Ordering::AcqRel, Ordering::Relaxed);
 }
 
 /// `pay {ms?}`: holds the local monarch's pay key (the real input path) for `ms`.

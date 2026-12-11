@@ -85,7 +85,7 @@ client                                   host
 ```
 
 - **HELLO** payload: `proto u16 | game_build_hash [32] | mod_version str | name str`. `str` = `len u8 | utf8`. Max 546 bytes.
-  - `proto`: `wire::PROTO` (currently 1). Bump it on any wire change.
+  - `proto`: `wire::PROTO` (currently 2: the forward frame of docs/design/TWO-COPIES-PER-PC.md and the OP_GO join turn). Bump it on any wire change.
   - `game_build_hash`: the build gate hash (TARGET.md).
   - `name`: for display only. It is never used for identity.
 - **WELCOME** payload: `peer u16 | session u64 | max_peers u16 | count u16 | (peer u16 | name str) * count`.

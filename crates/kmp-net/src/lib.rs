@@ -5,6 +5,7 @@
 //!   [`udp`] (127.0.0.1 only, own reliable-ordered channels with fragmentation),
 //!   [`steam`] (ISteamNetworkingMessages flat API; logic unit-tested against a fake Steam,
 //!   the real two-account path UNVERIFIED), and [`any::AnyTransport`] to pick one at runtime.
+//! - [`mux`]: a second game copy per PC (local listener on the host, forwarding on a client).
 //! - [`steam_lobby`]: our Steam lobby (tags, join gates, member tracker, flat matchmaking).
 //! - [`limits`]: Steam's limits, enforced by every backend.
 //! - Session: [`wire`] (envelope + handshake), [`validate`], [`host`], [`client`].
@@ -16,6 +17,7 @@ pub mod client;
 pub mod host;
 pub mod limits;
 pub mod loopback;
+pub mod mux;
 pub mod rng;
 pub mod session;
 pub mod steam;

@@ -127,7 +127,29 @@ pub fn enabled() -> bool {
 }
 
 fn test_run() -> bool {
-    crate::testmode::resolved().is_some()
+    // Rig test profiles only; a second copy is isolated too but is no test run.
+    crate::test_mode()
+}
+
+/// Second-copy guard (docs/design/TWO-COPIES-PER-PC.md): the lobby flow is off, and this
+/// process never creates, joins or leaves a real Steam lobby. The account's lobby belongs to the
+/// first copy: a second copy leaving it would take the account (and the first copy) out.
+static GUARD: AtomicBool = AtomicBool::new(false);
+pub fn guard() -> bool {
+    GUARD.load(Ordering::Acquire)
+}
+const GUARD_MSG: &str = "This is the second copy: it joins the first copy on this PC by itself. Host or join with the first copy.";
+
+/// Guard counters (for `lobby` / tests): creates refused, joins refused, real callbacks swallowed, invites dropped.
+static GUARD_COUNTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+fn guard_hit(i: usize, what: &str) {
+    let n = GUARD_COUNTS[i].fetch_add(1, Ordering::Relaxed) + 1;
+    info!("steam guard (second copy): {what} (#{n})");
+}
+
+/// The client session belongs to the Steam flow (entered a real lobby).
+pub fn joined_through_steam() -> bool {
+    lock(&ST).as_ref().map(|s| s.joined != 0).unwrap_or(false)
 }
 
 /// Our lobby tags (None until the build hash exists).
@@ -176,6 +198,13 @@ fn hit(i: usize) {
 
 /// `SteamMatchmaking.CreateLobby(ELobbyType, int cMaxMembers)`: friends-only, our cap.
 unsafe extern "C-unwind" fn h_create(ty: i32, max: i32, mi: *const c_void) -> u64 {
+    if guard() {
+        let _ = catch_unwind(|| {
+            guard_hit(0, "CreateLobby refused");
+            say(GUARD_MSG.into());
+        });
+        return 0; // k_uAPICallInvalid
+    }
     let (t2, m2) = catch_unwind(|| {
         hit(0);
         if !enabled() {
@@ -195,6 +224,13 @@ unsafe extern "C-unwind" fn h_create(ty: i32, max: i32, mi: *const c_void) -> u6
 
 /// `SteamMatchmaking.JoinLobby(CSteamID)`: never join a lobby without our tags.
 unsafe extern "C-unwind" fn h_join(lobby: u64, mi: *const c_void) -> u64 {
+    if guard() {
+        let _ = catch_unwind(|| {
+            guard_hit(1, &format!("JoinLobby({lobby:x}) refused"));
+            say(GUARD_MSG.into());
+        });
+        return 0;
+    }
     let go = catch_unwind(|| {
         hit(1);
         if !enabled() {
@@ -275,6 +311,10 @@ fn real_lobby_for(lobby: u64) -> Option<u64> {
 
 /// `SteamMatchmaking.InviteUserToLobby(lobby, invitee)`.
 unsafe extern "C-unwind" fn h_invite(lobby: u64, who: u64, mi: *const c_void) -> bool {
+    if guard() {
+        let _ = catch_unwind(|| guard_hit(3, "invite dropped"));
+        return false;
+    }
     let r = catch_unwind(|| {
         hit(2);
         if coop::peer_of(who).is_some() {
@@ -294,6 +334,10 @@ unsafe extern "C-unwind" fn h_invite(lobby: u64, who: u64, mi: *const c_void) ->
 
 /// `SteamFriends.ActivateGameOverlayInviteDialog(lobby)`.
 unsafe extern "C-unwind" fn h_overlay(lobby: u64, mi: *const c_void) {
+    if guard() {
+        let _ = catch_unwind(|| guard_hit(3, "invite overlay dropped"));
+        return;
+    }
     let r = catch_unwind(|| {
         hit(3);
         let real = real_lobby_for(lobby);
@@ -313,6 +357,11 @@ unsafe extern "C-unwind" fn h_overlay(lobby: u64, mi: *const c_void) {
 /// managed exception there would unwind past any postfix. Only the `activeLobbyID` rewrite
 /// waits for the game's handler (which sets it); `tick` repeats it if that handler threw.
 unsafe extern "C-unwind" fn h_created(this: Ptr, cb: *const u8, mi: *const c_void) {
+    if guard() {
+        // Never ours (CreateLobby is refused here): the game must not become a lobby host.
+        let _ = catch_unwind(|| guard_hit(2, "LobbyCreated_t swallowed"));
+        return;
+    }
     let _ = catch_unwind(AssertUnwindSafe(|| {
         hit(4);
         if cb.is_null() || !enabled() {
@@ -355,6 +404,17 @@ unsafe fn point_game_at_synthetic_lobby(rt: &Runtime) -> bool {
 
 /// `SteamPlatformManager.OnLobbyEntered(LobbyEnter_t)` (24 bytes: by pointer).
 unsafe extern "C-unwind" fn h_entered(this: Ptr, cb: *const u8, mi: *const c_void) {
+    if guard() {
+        // Our synthetic lobby (the auto-join's game join) goes to the game; a real lobby's enter
+        // is swallowed and never left (leaving would pull the account out of the first copy's).
+        let lobby = if cb.is_null() { 0 } else { std::ptr::read_unaligned(cb as *const u64) };
+        if lobby != coop::FAKE_LOBBY {
+            let _ = catch_unwind(|| guard_hit(2, &format!("LobbyEnter_t for real lobby {lobby:x} swallowed (not left)")));
+            return;
+        }
+        tramp!(T_ENTERED, CbPtrFn)(this, cb, mi);
+        return;
+    }
     let skip = catch_unwind(AssertUnwindSafe(|| {
         hit(5);
         if cb.is_null() || !enabled() {
@@ -437,7 +497,7 @@ unsafe extern "C-unwind" fn h_p2pfail(this: Ptr, cb: *const u8, mi: *const c_voi
         }
         let id = std::ptr::read_unaligned(cb as *const u64);
         let err = *cb.add(8);
-        let skip = swallow_p2p_failure(enabled(), id);
+        let skip = swallow_p2p_failure(enabled() || guard(), id);
         if skip {
             with(|s| s.c.vanilla_p2p_failures_ignored += 1);
             info!("steam: old-API P2P failure from real id {id:x} (error {err}) not passed to the game (not a kmp peer)");
@@ -536,6 +596,8 @@ unsafe fn on_lobby_created(rt: &Runtime, pm: Ptr, lobby: u64) {
             }
         },
     };
+    let mut transport = transport;
+    coop::attach_local_host(&mut transport, crate::config_local_port());
     let kind = transport.kind();
     let host = HostSession::new(transport, cfg, cap, tick_ms());
     let sid = host.session_id();
@@ -1075,7 +1137,14 @@ pub unsafe fn install(rt: &Runtime) -> Vec<String> {
         }
     }
     *lock(&ST) = Some(State::default());
-    INSTALLED.store(true, Ordering::Release);
+    if crate::second_copy() {
+        // Hooks stay in place as a guard; the lobby flow itself never runs here.
+        GUARD.store(true, Ordering::Release);
+        info!("steam: second copy: lobby flow OFF, guard ON (no real lobby is created, joined or left by this process)");
+        report.push("steam guard (second copy)".into());
+    } else {
+        INSTALLED.store(true, Ordering::Release);
+    }
     register_commands();
     report
 }
@@ -1183,7 +1252,10 @@ fn cmd_steamleave(_: &Json) -> Json {
 fn cmd_lobby(req: &Json) -> Json {
     let Some(sh) = crate::shared() else { return err("runtime not up") };
     let rt = &sh.rt;
-    let mut j = Json::obj().with("installed", enabled()).with("game_protocol", GAME_PROTO.load(Ordering::Relaxed)).with("vanilla_protocol", VANILLA_PROTO.load(Ordering::Relaxed));
+    let mut j = Json::obj()
+        .with("guard", guard())
+        .with("guard_counts", GUARD_COUNTS.iter().map(|c| Json::from(c.load(Ordering::Relaxed))).collect::<Vec<_>>())
+        .with("installed", enabled()).with("game_protocol", GAME_PROTO.load(Ordering::Relaxed)).with("vanilla_protocol", VANILLA_PROTO.load(Ordering::Relaxed));
     let hits: Vec<Json> = HIT_NAMES.iter().zip(HITS.iter()).map(|(n, c)| Json::obj().with("name", *n).with("calls", c.load(Ordering::Relaxed))).collect();
     j.set("hook_hits", hits);
     let want = parse_id(req, "lobby");

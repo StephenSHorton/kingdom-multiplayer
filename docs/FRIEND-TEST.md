@@ -47,7 +47,7 @@ The mod doesn't touch your saves, but this is a test build, so keep a copy anywa
    - `contract check: 239/239 ok`
    - `build gate: OK`
    - `coop pump: ` followed by a number above 0 and `main-thread hooks`
-   - `NetworkProtocolVersion 9 -> 1263337737`
+   - `NetworkProtocolVersion 9 -> 1263337993` (0.2.0; 0.1.0 showed 1263337737)
 
    If any of them is missing, send Stephen that `kmp.log` before going on.
 

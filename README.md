@@ -105,6 +105,14 @@ slot opens for the next joiner.
 3. If the lobby is not a kingdom-multiplayer game, uses another mod version, or is full, the game
    shows a one-line message ("Can't join: ...") and nothing else happens.
 
+### Two players on one PC (second copy)
+
+Host or join as usual, then double-click `Start second copy.bat`. It opens a second, windowed
+copy of the game with its own saves. That copy starts a campaign of its own and then joins your
+game through your copy, over 127.0.0.1 only: no ports are opened and Steam sees no second lobby
+member. Close its window to stop. Both copies share the keyboard focus. Not yet tried on two real
+PCs: see docs/design/TWO-COPIES-PER-PC.md for what is and isn't tested.
+
 ## Configuration
 
 `%LOCALAPPDATA%\kingdom-multiplayer\kmp.toml` (plain `key = value` lines, `#` comments,

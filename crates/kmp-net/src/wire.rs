@@ -10,7 +10,8 @@ pub const HEADER_LEN: usize = 16;
 pub const MAX_PAYLOAD: usize = MAX_MESSAGE - HEADER_LEN;
 
 /// Our session protocol version (the handshake's `proto`). Bump on any wire change.
-pub const PROTO: u16 = 1;
+/// 2: forward frames (mux.rs) for a second game copy per PC.
+pub const PROTO: u16 = 2;
 
 /// The game's `NetworkBigBoss.NetworkProtocolVersion` on build 27314101 (vanilla handshake).
 pub const VANILLA_GAME_PROTO: i32 = 9;

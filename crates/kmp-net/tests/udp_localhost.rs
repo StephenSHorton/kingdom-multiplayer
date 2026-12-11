@@ -203,3 +203,91 @@ fn udp_session_host_and_three_clients() {
     assert!(hev.contains(&HostEvent::PeerLeft { peer: gone, reason: LeaveReason::Transport(DisconnectReason::ClosedByPeer) }));
     host.shutdown();
 }
+
+/// Two copies per PC over real 127.0.0.1 sockets: host (primary UDP + local listener),
+/// A2 on the host's local port, B1 on the primary port forwarding B2 from its own local port.
+#[test]
+fn udp_mixed_host_and_forwarded_copy_end_to_end() {
+    use kmp_net::any::{AnyAddr, AnyTransport};
+    let clock = Clock(Instant::now());
+    let mut ht = AnyTransport::from(udp(true, 0.02, 31));
+    let host_addr = ht.inner().udp_addr().unwrap();
+    let hl = udp(true, 0.02, 32);
+    let hl_addr = hl.local_addr().unwrap();
+    ht.attach_local(hl, &hl_addr.to_string());
+    let mut host = HostSession::new(ht, cfg("A1"), 8, clock.ms());
+    let mut a2 = ClientSession::connect(udp(false, 0.02, 33), hl_addr, cfg("A2"), clock.ms()).unwrap();
+    let mut b1 = ClientSession::connect(AnyTransport::from(udp(false, 0.02, 34)), AnyAddr::Udp(host_addr), cfg("B1"), clock.ms()).unwrap();
+    let mut b2: Option<ClientSession<UdpTransport>> = None;
+    let mut names: HashMap<String, PeerId> = HashMap::new();
+    let mut got: Vec<(String, PeerId, Vec<u8>)> = Vec::new();
+    let mut left = Vec::new();
+    let mut b2_closed = false;
+    let mut sent = false;
+    let mut b1_closed_at = None;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        let now = clock.ms();
+        for e in host.tick(now) {
+            match e {
+                HostEvent::PeerJoined { peer, name, .. } => {
+                    names.insert(name, peer);
+                }
+                HostEvent::Message { from, kind, payload } => {
+                    host.relay(from, Target::JoinedExcept(from), kind, &payload).unwrap();
+                }
+                HostEvent::PeerLeft { peer, .. } => left.push(peer),
+                _ => {}
+            }
+        }
+        let mut collect = |who: &str, evs: Vec<ClientEvent>| {
+            for e in evs {
+                if let ClientEvent::Message { origin, payload, .. } = e {
+                    got.push((who.to_string(), origin, payload));
+                }
+            }
+        };
+        collect("A2", a2.tick(now));
+        let ev = b1.tick(now);
+        if b1.state() == ClientState::Joined && b2.is_none() {
+            let l = udp(true, 0.02, 35);
+            let b2_addr = l.local_addr().unwrap();
+            b1.transport_mut().attach_local(l, "b1-local");
+            b1.transport_mut().set_forwarding(true);
+            b2 = Some(ClientSession::connect(udp(false, 0.02, 36), b2_addr, cfg("B2"), now).unwrap());
+        }
+        collect("B1", ev);
+        if let Some(c) = b2.as_mut() {
+            let ev = c.tick(now);
+            b2_closed |= ev.iter().any(|e| matches!(e, ClientEvent::Disconnected(_)));
+            collect("B2", ev);
+        }
+        let all_in = names.len() == 3 && [a2.state(), b1.state()].iter().all(|s| *s == ClientState::Joined) && b2.as_ref().map(|c| c.state()) == Some(ClientState::Joined);
+        if all_in && !sent {
+            sent = true;
+            a2.send(kind::GAME, b"a2").unwrap();
+            b2.as_mut().unwrap().send(kind::GAME, b"b2").unwrap();
+            host.send(Target::Joined, kind::GAME, b"host").unwrap();
+        }
+        let delivered = |who: &str, m: &[u8]| got.iter().any(|(w, _, p)| w == who && p == m);
+        if sent && b1_closed_at.is_none() && delivered("B2", b"a2") && delivered("A2", b"b2") && delivered("B1", b"b2") && delivered("B2", b"host") {
+            // B2's traffic came with its own peer id, through B1.
+            assert!(got.iter().any(|(w, o, p)| w == "A2" && *o == names["B2"] && p == b"b2"));
+            b1.close();
+            b1_closed_at = Some(Instant::now());
+        }
+        if b1_closed_at.is_some() && left.len() == 2 && b2_closed {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(b1_closed_at.is_some(), "four copies never exchanged traffic; got {got:?}");
+    let mut l = left.clone();
+    l.sort();
+    let mut want = vec![names["B1"], names["B2"]];
+    want.sort();
+    assert_eq!(l, want, "the relay and its forwarded copy left the host");
+    assert!(b1_closed_at.unwrap().elapsed() < Duration::from_secs(5), "no waiting for a timeout");
+    assert!(b2_closed);
+    assert_eq!(host.peers().len(), 1);
+}

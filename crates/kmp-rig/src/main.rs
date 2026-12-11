@@ -103,6 +103,18 @@ struct LaunchOpts {
     /// Test profile name prefix (`rig` -> profiles rig0, rig1, ...). Lets agents that run at the
     /// same time keep their own save profiles.
     profile_prefix: String,
+    /// Instances started as a second game copy (env `KMP_SECOND_COPY=1`; docs/design/TWO-COPIES-PER-PC.md).
+    second_copy: Vec<usize>,
+    /// `local_port` per instance (kmp.toml); instances past the list get 0 (off), so rig runs
+    /// never use the players' default port.
+    local_ports: Vec<u16>,
+}
+
+fn parse_list<T: std::str::FromStr>(v: Option<&str>, name: &str) -> Result<Vec<T>, String> {
+    match v {
+        None => Ok(vec![]),
+        Some(s) => s.split(',').filter(|x| !x.trim().is_empty()).map(|x| x.trim().parse::<T>().map_err(|_| format!("bad {name} entry '{x}'"))).collect(),
+    }
 }
 
 fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
@@ -117,6 +129,8 @@ fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
         settle: num("--settle", 15.0)? as u64,
         max_players: num("--max-players", 0.0)? as u32,
         profile_prefix: opt(args, "--profile-prefix").unwrap_or("rig").to_string(),
+        second_copy: parse_list(opt(args, "--second-copy"), "--second-copy")?,
+        local_ports: parse_list(opt(args, "--local-ports"), "--local-ports")?,
         dll: match opt(args, "--dll") {
             Some(p) => {
                 let p = std::fs::canonicalize(p).map_err(|e| format!("--dll {p}: {e}"))?;
@@ -137,6 +151,12 @@ fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
     }
     if o.count == 0 || o.count > 16 {
         return Err("--count must be 1..16".into());
+    }
+    if let Some(i) = o.second_copy.iter().find(|i| **i >= o.count) {
+        return Err(format!("--second-copy {i}: no such instance (count {})", o.count));
+    }
+    if o.local_ports.len() > o.count {
+        return Err("--local-ports: more entries than instances".into());
     }
     Ok(o)
 }
@@ -165,6 +185,14 @@ fn launch_args(o: &LaunchOpts, run: &Path) -> Vec<String> {
         "--profile-prefix".into(),
         o.profile_prefix.clone(),
     ];
+    if !o.second_copy.is_empty() {
+        v.push("--second-copy".into());
+        v.push(o.second_copy.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(","));
+    }
+    if !o.local_ports.is_empty() {
+        v.push("--local-ports".into());
+        v.push(o.local_ports.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(","));
+    }
     if let Some(d) = &o.dll {
         v.push("--dll".into());
         v.push(d.to_string_lossy().into_owned());
@@ -512,6 +540,8 @@ fn supervise(o: &LaunchOpts, run: &Path) -> i32 {
         if o.max_players != 0 {
             toml.push_str(&format!("max_players = {}\n", o.max_players));
         }
+        toml.push_str(&format!("local_port = {}\n", o.local_ports.get(k).copied().unwrap_or(0)));
+        let second = o.second_copy.contains(&k);
         let _ = std::fs::write(home.join("kmp.toml"), toml);
         let port = o.base_port + k as u16;
         let profile = format!("{}{k}", o.profile_prefix);
@@ -531,6 +561,12 @@ fn supervise(o: &LaunchOpts, run: &Path) -> i32 {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        if second {
+            cmd.env("KMP_SECOND_COPY", "1");
+            log.say(&format!("instance {k}: second copy (KMP_SECOND_COPY=1), local_port {}", o.local_ports.get(k).copied().unwrap_or(0)));
+        } else {
+            cmd.env_remove("KMP_SECOND_COPY");
+        }
         if o.fps > 0 {
             cmd.env("KMP_FPS", o.fps.to_string());
         } else {
@@ -906,5 +942,24 @@ mod tests {
         assert!(b.iter().all(|(_, s)| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())));
         let t = "# c\nbuild A 1 2 AAAA 0000\nbuild B 1 2 ".to_string() + &"ab".repeat(32) + " " + &"cd".repeat(32) + "\nrva B Player Start 0 1\n";
         assert_eq!(known_game_builds(&t), vec![("B".to_string(), "ab".repeat(32))]);
+    }
+
+    fn args(s: &str) -> Vec<String> {
+        s.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn second_copy_and_local_ports_parse_and_round_trip_to_the_supervisor() {
+        let o = parse_launch(&args("--count 4 --second-copy 1,3 --local-ports 47391,47391,47392,47392")).unwrap();
+        assert_eq!(o.second_copy, vec![1, 3]);
+        assert_eq!(o.local_ports, vec![47391, 47391, 47392, 47392]);
+        let back = parse_launch(&launch_args(&o, Path::new("x"))[1..]).unwrap();
+        assert_eq!((back.second_copy, back.local_ports), (vec![1, 3], vec![47391, 47391, 47392, 47392]));
+        // Defaults: no second copies, every local_port 0.
+        let d = parse_launch(&args("--count 2")).unwrap();
+        assert!(d.second_copy.is_empty() && d.local_ports.is_empty());
+        assert!(parse_launch(&args("--count 2 --second-copy 2")).is_err());
+        assert!(parse_launch(&args("--count 2 --local-ports 1,2,3")).is_err());
+        assert!(parse_launch(&args("--count 2 --local-ports 1,x")).is_err());
     }
 }

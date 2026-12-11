@@ -33,6 +33,10 @@ pub struct Config {
     pub coop_hooks: bool,
     /// Player cap for a kmp host (the host counts). The game itself still accepts one client.
     pub max_players: i64,
+    /// Two game copies per PC (docs/design/TWO-COPIES-PER-PC.md): 127.0.0.1 port where the first
+    /// copy listens for a second copy while it hosts or is joined, and where a second copy
+    /// (launcher, env `KMP_SECOND_COPY=1`) joins. 0 = off.
+    pub local_port: i64,
     /// M6 `[rules]` / `[difficulty]` (rules.rs).
     pub rules: crate::rules::RulesConfig,
     pub warnings: Vec<String>,
@@ -42,6 +46,9 @@ pub struct Config {
 /// host held 12 players (the hard limit, `nplayer::MAX_PLAYERS`) at +32% frame time; 8 is the
 /// conservative default, below the hard limit, with gameplay proven live up to 6 instances.
 pub const DEFAULT_MAX_PLAYERS: i64 = 8;
+
+/// Default `local_port` (127.0.0.1 only: no firewall prompt, nothing reachable from outside).
+pub const DEFAULT_LOCAL_PORT: i64 = 47390;
 
 pub const DEFAULT_TEXT: &str = "# kingdom-multiplayer config (kmp.toml)\n\
 # enabled = false turns the mod into a plain version.dll proxy.\n\
@@ -57,7 +64,10 @@ ctl_port = 0\n\
 # Co-op hooks (host/join through the game's online co-op menu). false = game runs vanilla.\n\
 coop_hooks = true\n\
 # Player cap for a host, host included (soak: docs/SOAK.md). Hard limit 12.\n\
-max_players = 8\n";
+max_players = 8\n\
+# A second game copy on this PC (\"Start second copy.bat\") joins this one on 127.0.0.1:local_port\n\
+# while it hosts or is joined. 0 = off. Both copies read the same value.\n\
+local_port = 47390\n";
 
 impl Default for Config {
     fn default() -> Self {
@@ -70,6 +80,7 @@ impl Default for Config {
             ctl_port: 0,
             coop_hooks: true,
             max_players: DEFAULT_MAX_PLAYERS,
+            local_port: DEFAULT_LOCAL_PORT,
             rules: crate::rules::RulesConfig::default(),
             warnings: Vec::new(),
         }
@@ -176,6 +187,7 @@ impl Config {
                     }
                     c.max_players = (*i).min(hard);
                 }
+                ("local_port", Value::Int(i)) if (0..=65535).contains(i) => c.local_port = *i,
                 (k, v) if crate::rules::RulesConfig::is_key(k) => {
                     if !c.rules.apply(k, v) {
                         warnings.push(format!("unknown or mistyped key '{k}'"));
@@ -229,6 +241,16 @@ mod tests {
         assert!(c.warnings.is_empty(), "{:?}", c.warnings);
         assert!(c.coop_hooks && !c.tick_hooks);
         assert_eq!(c.max_players, DEFAULT_MAX_PLAYERS);
+        assert_eq!(c.local_port, DEFAULT_LOCAL_PORT, "0.1.0 files get the local-copy port");
+    }
+
+    #[test]
+    fn local_port_parses_and_rejects_bad_values() {
+        assert_eq!(Config::from_text("local_port = 0\n").local_port, 0);
+        assert_eq!(Config::from_text("local_port = 47391\n").local_port, 47391);
+        let c = Config::from_text("local_port = 70000\n");
+        assert_eq!(c.local_port, DEFAULT_LOCAL_PORT);
+        assert_eq!(c.warnings.len(), 1);
     }
 
     #[test]

@@ -6,10 +6,12 @@
   2. python tools\check_game_code_overlap.py --self-test (no game code in tracked files)
   3. python tools\check_contract.py (contract vs dump)
   4. cargo test --workspace (through tools\build.ps1), unless -SkipCargoTests
-  5. tools\test-install.ps1 (installer/uninstaller against a fake game folder)
+  5. tools\test-install.ps1 (installer/uninstaller against a fake game folder) and
+     tools\test-second-copy.ps1 (second-copy launcher, fake game folder, stand-in exe)
   6. stages dist\release\kingdom-multiplayer-<version>\ and zips it:
-     version.dll, Install.bat, Uninstall.bat, tools\install.ps1, tools\uninstall.ps1,
-     tools\common.ps1, tools\kmp.default.toml, README.md, LICENSE, VERSION, SHA256SUMS.txt
+     version.dll, Install.bat, Uninstall.bat, Start second copy.bat, tools\install.ps1,
+     tools\uninstall.ps1, tools\second-copy.ps1, tools\common.ps1, tools\kmp.default.toml,
+     README.md, LICENSE, VERSION, SHA256SUMS.txt
   Any failing step stops the release. Version comes from crates\kmp-loader\Cargo.toml.
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File tools\release.ps1
@@ -55,6 +57,8 @@ if (-not $SkipCargoTests) {
 
 Step 'installer test (fake game folder)'
 Invoke-Checked 'installer test' { powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-install.ps1') }
+Step 'second-copy launcher test (fake game folder)'
+Invoke-Checked 'second-copy test' { powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-second-copy.ps1') }
 
 Step 'stage'
 $dist = Join-Path $root 'dist'
@@ -63,10 +67,10 @@ $zip = Join-Path $dist "$name.zip"
 if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path (Join-Path $stage 'tools') | Out-Null
 Copy-Item -LiteralPath $dll -Destination (Join-Path $stage 'version.dll')
-foreach ($f in 'Install.bat', 'Uninstall.bat', 'README.md', 'LICENSE') {
+foreach ($f in 'Install.bat', 'Uninstall.bat', 'Start second copy.bat', 'README.md', 'LICENSE') {
     Copy-Item -LiteralPath (Join-Path $root $f) -Destination (Join-Path $stage $f)
 }
-foreach ($f in 'install.ps1', 'uninstall.ps1', 'common.ps1', 'kmp.default.toml') {
+foreach ($f in 'install.ps1', 'uninstall.ps1', 'second-copy.ps1', 'common.ps1', 'kmp.default.toml') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination (Join-Path $stage "tools\$f")
 }
 [System.IO.File]::WriteAllText((Join-Path $stage 'VERSION'), "$version`r`n", (New-Object System.Text.UTF8Encoding($false)))

@@ -315,3 +315,32 @@ INSTALL STATE: game folder `version.dll` = sha256 97004c3c82feddec1961e5ddf5b9d9
 - Probe runs before the change (pre-mirror final-rc rig, Steam folder, NO `--dll`, so nothing was written there): run-1797021647 refused (the stale rigbin copy had an old pin), run-1797021661 reached the menu but ended at its 300 s TTL before the socket check, run-1797021978 used to list the game's sockets. All isolation-clean.
 - Not run: the 4-player two-PC test (two copies per PC). The mirror is what makes it possible on this PC while the Steam folder keeps release 0.1.0.
 - INSTALL STATE: Steam folder `version.dll` = 07a13d28...106e0f (release 0.1.0, untouched). Mirror `rig-game/version.dll` = 07a13d28... (own file). `rigbin/kmp-rig.exe` = the mirror build (replaces the stale M3 copy). Older rig copies elsewhere in %LOCALAPPDATA%/kingdom-multiplayer still write the Steam folder with `--dll`: do not use them. Stephen's kmp.toml untouched.
+
+## Two copies per PC (4 players on 2 PCs; loader 0.2.0, PROTO 2, build 27314101)
+- Design: docs/design/TWO-COPIES-PER-PC.md. The host's transport is `Mux<Link, UdpTransport>` (crates/kmp-net/src/mux.rs). It takes the primary link (Steam or UDP) plus a 127.0.0.1:`local_port` listener for the host PC's second copy. A client copy forwards its PC's second copy to the host as a sub-peer over its own link (frame `0xF7`, op, sub u16, payload), with no open ports. Second-copy mode (`KMP_SECOND_COPY=1`): isolated saves (profile `second`, or the rig's test profile), a Steam lobby guard (no real lobby is created, joined or left; the protocol version is still set), and auto-join of 127.0.0.1:`local_port`. Launcher: `Start second copy.bat` + tools/second-copy.ps1 (own KMP_HOME, -logFile, windowed; it restores the Screenmanager registry values).
+- New for every N-player session: one game join at a time (`OP_GO`, control op 7). A client waits after the kmp welcome until the host says it is its turn, because the game's connect gives up 20 s after the lobby enter.
+- Rig: `kmp-rig launch --second-copy 1,3 --local-ports a,b,c,d`; drive.py `twopc` and `twopc-play` (docs/TESTING.md). Build used: `%LOCALAPPDATA%/kingdom-multiplayer/rigbin-2copies/` (kmp-rig.exe abb0ee97..., version.dll d5b33738d94cf862a238ae1048b7904b35a7759b69cb57f5e281ab7f5ee13551, loader 0.2.0). It is a newer rig with the mirror code; the Steam folder kept 07a13d28 (release 0.1.0) before and after every run.
+- LIVE run-1797023353 (UDP, 4 instances, earlier build): i0 hosted, and its local copy i1 joined through the host-local listener (session conn 0x40000001). i2 joined, and i3 joined through i2 as sub-peer 1 (host conn 0x80000001). But i3's game timed out ("Connection failed due to timeout") while queued behind the other catch-ups, so forwarding now opens only once the relay has caught up.
+- LIVE run-1797023825 (that fix, without OP_GO): i1 and i3 still raced other joins. i3 timed out during admission 3 times. After the third, the host logged a Pk `SetLocalSyncState` NRE, both other clients dropped with "heartbeat timeout", and the host stayed unjoinable. This led to OP_GO. The host's teardown of a peer that leaves during its join is still NOT proven safe.
+- LIVE run-1797024882 (OP_GO build d5b33738):
+  - Joins: four players. i1 (host-local) and i3 (forwarded) started their own campaigns and auto-joined. The host handed out turns one at a time (peer 3, then peer 4).
+  - Skins: m1..m4 distinct and the same on all 4 copies. Steeds: each slot has its own steed object on every copy. Positions agree (-8 / -7 within 0.02).
+  - Host `net.local`: transport udp+local, local_peers 1, sub_peers [0x80000001 = link conn 1, sub 1], about 19k messages forwarded down, all drop counters 0.
+  - NATURAL any-crown game over on night 1: the trolls took slot 1's and slot 2's crowns. GetCrownsLeft gave vanilla 1, ours 0. OP_LOSE went to 3 peers, and `has_lost` became true on i1, i2 and i3 (the forwarded copy) within 3 ms of the host.
+  - i2 (relay) leave, after the loss: the host dropped i2 and i3's waiting sub-peer in the same millisecond ("closed with its link").
+  - (The recruit tried in this run came after the game over, so it does not count; see the next run.)
+- LIVE run-1797026038 (same build, `twopc` + `twopc-play`):
+  - Joins: 4 joins, skins m1..m4 distinct on all copies, own steeds.
+  - RECRUIT by the forwarded copy (slot 3): Beggar 8->7 and Peasant 0->1 on all 4, and slot 3's wallet 9 on all 4.
+  - i3 LEAVE: the host logged "sub-peer 1 ... closed by its relay" and deregistered 810 and its horse.
+  - i3 AUTO-REJOIN: about 20 s later it was a new peer 5 (sub-peer 2) and got OP_GO. It first started its own campaign at the biome select and then caught up into slot 3 again. The positions and models agree.
+  - The forced game over in this run did not happen (`crownloss steal` needs a live enemy; twopc-play now runs `wavespawn` first; NOT re-run).
+  - i2 LEAVE with i3 in game: the host dropped peer 5 (slot 3, "closed with its link", Pk deregistered) and peer 2 (slot 1, Server_OnClientDisconnected) in the same millisecond. i3 logged "the session to the first copy ended; leaving the game".
+  - Counts: Player.log exceptions 0, kmp ERROR 0, "already in pool" 3/2/2/0.
+- Isolation, all 4 runs: 0 save-tree changes, registry restored, audio peak 0.0000, no game process left, Steam version.dll 07a13d28 before and after.
+- Unit-tested only (not run live):
+  - the Steam half: a Steam-link host plus a local copy, and a client forwarding over Steam. The Mux is transport-agnostic, and its loopback tests and the UDP end-to-end test cover the framing.
+  - the second-copy Steam guard on a real Steam lobby;
+  - the launcher's real start (tools/test-second-copy.ps1: 27 checks with a fake game folder and a stand-in exe; DryRun plans);
+  - two real PCs.
+- Open: keyboard focus and gamepad routing between two windows on one PC; shared PlayerPrefs (only the window values are restored); the Steam lobby member limit counts accounts; whether a second ISteamNetworkingMessages user on one account would work (we never load it in copy 2); a lost game is unjoinable (vanilla).

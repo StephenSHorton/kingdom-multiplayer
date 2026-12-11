@@ -21,6 +21,9 @@ coop_hooks = true
 # Multiplayer player cap for a host (the host counts). Hard limit 12 (one id block per
 # player); higher values are clamped. 8 is the soaked default (docs/SOAK.md).
 max_players = 8
+# A second game copy on this PC ("Start second copy.bat") joins this one on 127.0.0.1:local_port
+# while it hosts or is joined. 0 = off. Both copies read the same value.
+local_port = 47390
 
 [rules]
 # Host-side co-op rules (online sessions only; solo play is untouched).
