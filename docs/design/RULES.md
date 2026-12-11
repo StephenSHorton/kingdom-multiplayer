@@ -116,6 +116,8 @@ The live count is read when each wave is built, so a join or leave takes effect 
 
 ## Live results
 
+> **Verifier correction (M5/M6 merge check, 2026-12-11).** `_boat` is typed `Boat` (dump offset 0x150). Both runs below forced it to the `BoatSailPosition` itself, so their vanilla `CanPay` values (false in run 1, true in run 2) come from vanilla reading a BoatSailPosition as a Boat: not evidence about vanilla. The boat results show only the rule's own distance evaluation (the "all-aboard BLOCKED/ok" log lines). `boat force_boat` now points `_boat` at a real `Boat` in the scene or refuses. The crowns hook now returns `min(ours, vanilla)` (`combine_crowns`), so it never answers above vanilla. Neither change has run in the game yet.
+
 ### Run 1: `rig/run-1796993959` (3 instances, loader sha256 e3cb0371...)
 
 The run was started with `kmp-rig launch --count 3 --dll`. It used fresh campaigns, `newgame` on all three, `host` on instance 0, then `join` on 1 and 2. `rules` on the host reported `session_players 3`, `client_slots [1,2]` and factors regular 1.25 / boss 1.15 / stealer 1.0.
