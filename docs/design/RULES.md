@@ -166,3 +166,30 @@ The `Debug` wave's own content threw 2 game-caught NREs on the host (`EnemyBluep
 - Proving the block needs a campaign with a boat at the wharf. The backup seed `profiles-seed/rig0-Release-global-v35` has islands with `Boat` + `BoatSailPosition` (campaign 0, lands 0-8), but hosting a seeded campaign in 3P has no recipe yet.
 
 Isolation (run 1): 0 save-tree changes, registry restored, audio peak 0.0000 over 912 samples, no game process left.
+
+### Run 2: `rig/run-1797001947`, loader sha256 a9facdcd... ON A NEW GAME BUILD (STOP)
+
+Steam auto-updated the game to buildid **27314101** at 08:13:27 (appmanifest `LastUpdated` 1797002007), the same second the rig's sha check passed. The loaded GameAssembly reports sha256 `4ab99cf5...`, not TARGET.md's `f627e827...`, and the RVAs moved (`GetCrownsLeft` +0x1BC3550 became +0x1BC3E70). Every hook still resolved by name and installed. Per the repo rule, live testing STOPPED after this run. The results below are from the new build and need a re-run once TARGET.md is re-pinned.
+
+**All aboard: PROVEN discriminating (new build).**
+- Setup: 3P session, sail point x 50.4, pay distance 1.5, `_boat` forced non-null for the probe.
+- Host and P2 at the sail point, slot 2 (Pk, a client) 9.7 away: `can_pay_vanilla true`, `rule_eval false`, `can_pay_rule false`. The log showed `all-aboard BLOCKED ... distances [slot0:0.0 slot1:0.1 slot2:9.7]`.
+- Slot 2 walked in: `rule_eval true`, `can_pay_rule true`, and `all-aboard ok`.
+- `boat_blocked` counter 3. The log fired only on changes (3 lines).
+
+**Any-crown loss: PROVEN discriminating on the host (new build).**
+- `crownloss slot 2 drop`: slot 2's crown went to the ground (grounded, `held_by_foe false`). `has_lost` stayed false.
+- `crownloss slot 2 steal`: forced `heldByFoe`, then the game's own `Enemy.HandleCrownLoss` (Troll). The hook logged:
+  ```
+  GetCrownsLeft vanilla=2 ours=0: monarchs [slot0=crown slot1=crown slot2=none], grounded 0
+  ```
+  Host `Game.HasLost` went false -> true and ProgramDirector state became 256. Vanilla would have answered 2 (no loss).
+
+**Game over on clients: NOT PROVEN, and likely broken.**
+- 8 s after the loss, the host's `Game.SendLoseToClient` had run 0 times (log-only hook, `lose_sent 0`).
+- Neither client got `Game.Recv_ClientsideLose` (`lose_received 0`). Both kept `HasLost false` and state 512.
+- `SendLoseToClient` is gated on `NetworkBigBoss.HasClientCaughtUp && IsClientPresent`, and it may run late (after the lose sequence) or not at all in a kmp session.
+- Next step: hook `Game.Lose` on the host and push the lose RPC to every caught-up peer (or call `Recv_ClientsideLose` on clients over the kmp channel).
+
+Isolation (run 2): 0 save-tree changes, registry restored, audio peak 0.0000 over 1422 samples, no game process left.
+
