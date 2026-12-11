@@ -88,6 +88,7 @@ The tier is rolled **per screen**, and the crew shares one tier roll per draft, 
 - **Filling a Crown screen.** A Crown screen always shows 3 cards.
   - Its cards are drawn from the **eligible** Crown writs: gate met (or waived on a bonus screen), not already held in this reign, not excluded (§2.5). A Crown screen draws from every Crown writ whatever its scope; a K or All Crown picked on a player's own Crown screen joins the kingdom.
   - If more than 3 are eligible, the usual pulled/wild rule picks 3. If fewer than 3 are, each empty slot becomes a Gem writ from the same pool rules.
+  - **Simultaneous Crown screens** (Many-Crowned Toll gives every player one at once) may show the same Crown to two players. The no-duplicate rule holds: the host confirms the first pick it receives, and any other screen showing that writ redraws that slot (another eligible Crown, else a Gem) before its owner can pick it.
   - The launch set has **4 Crown writs** (Tithe Barn, Oath of Spear and Shield, Bowyer's Charter, Royal Muster), so the bonus Crown screens the launch Greedmarks pay out (Greed's Wager, Many-Crowned Toll) are 3 Crowns on their first payout. The Gem fill is for gated screens with one or two gates met, and for late screens once the crew holds most Crowns (for example Many-Crowned Toll at 4+ players).
 
 ### 2.4 Rerolls and banish
@@ -106,6 +107,8 @@ The tier is rolled **per screen**, and the crew shares one tier roll per draft, 
 - **Blessing bonuses** answer `Activated` through a postfix on `CampaignSaveData.GetDeityStatus` (CONFIRMED readers). The vanilla save is never written. Knight and Pike blessings also call `Kingdom.ActivateStatueBuffForCollection`. Every blessing has a **fallback** for when that statue is already active, so a bonus is never dead.
 - **Hard caps from all sources:**
   - archer cooldown reduction: 35%;
+  - archer `perfectArrowProbability`: 0.6 from all sources (#5, #48, #66);
+  - vagrant camp `spawnInterval`: at least ×0.5 of vanilla from all sources (#36, #67, Camp Raised);
   - wall bonus HP from writs: +60%;
   - every coin or gem generator has a per-day, per-night or per-island cap, and that cap is **divided by the player count, rounded up**, where the writ is kingdom-wide.
 - **Exclusions**: the pairs in the table below are never offered together, and the first holds the slot.
@@ -184,7 +187,7 @@ A forced Surge overrides a Quiet night (the crew chose it) and does not move the
 Higher steps also print more Tithe pips per writ, because `k_up` rises.
 
 **One cap story** (DIFFICULTY §7 holds the maths):
-- Headcount: counted once. The `rules.rs` factor `Nf` scales vanilla bodies in `AddEnemies` (capped by `max_multiplier` 2.0). The director uses one headcount curve, `e_N`, on both its target and its expected power, so crew size cancels out of pressure; it only tops up past the vanilla wave.
+- Headcount: counted once. The player-count factor `Nf` (today in `rules.rs`, moving to a core service, ECOSYSTEM R4a) scales vanilla bodies in `AddEnemies` (capped by `max_multiplier` 2.0). The director uses one headcount curve, `e_N`, on both its target and its expected power, so crew size cancels out of pressure; it only tops up past the vanilla wave.
 - Writs: their threat enters through `follow`, which slows to a quarter past the step's knee `ceil` (1.35 to 1.5), so a card never becomes free. It is not under the headcount cap, so a 6-player crew still feels its draft pressure.
 - Whole product: `cap_total` (3.0) caps the whole multiplier on vanilla counts, the Very Hard dial included (Very Hard × player factor), and `entity_cap` caps live Greed. Credits past either cap become elites, not bodies.
 
@@ -281,7 +284,7 @@ Higher steps also print more Tithe pips per writ, because `k_up` rises.
 |---|---|---|---|---|---|---|---|---|---|
 | 36 | Open Gates | Copper | More wanderers seek your court. | `BeggarCamp.maxBeggars` +1 per camp (+1 more per player beyond 2); `spawnInterval` ×0.75 | BeggarCamp 0x20/0x24 (C) | S | K | +1 | **L** |
 | 37 | Hand-Me-Downs | Gem | Some recruits arrive already holding a tool. | 25% of recruits get `Character.Promote(tool)` again at once with a random tool among bow, hammer and scythe; at most 3 a day ÷ N | post on `Beggar.HandleOnPickupPlayerCurrency` 0x1E2EEE0, `Promote(tool)` 0x2462B30 (C) | B | K | same | **L** |
-| 67 | Royal Muster | Crown (gate: Camp 2+) | The crown's call fills every camp. | `BeggarCamp.maxBeggars` +2 per camp and `spawnInterval` ×0.6 (with #36 at most ×0.5 in all); `power_weight` 5, not 10, because recruits it brings already count in `P_army` (count once, §2.7) | BeggarCamp 0x20/0x24 (C) | S | K | same | **L** |
+| 67 | Royal Muster | Crown (gate: Camp 2+) | The crown's call fills every camp. | `BeggarCamp.maxBeggars` +2 per camp and `spawnInterval` ×0.6 (floor ×0.5 from all sources, §2.5); `power_weight` 5, not 10, because recruits it brings already count in `P_army` (count once, §2.7) | BeggarCamp 0x20/0x24 (C) | S | K | same | **L** |
 | 38 | Self-Hire | Copper | At dawn, one vagrant per camp hires themselves. | At `OnDayStart`, the beggar nearest each camp is promoted to villager | OnDayStart, `Promote(tag)` 0x2462670 (C); which beggar belongs to which camp (nearest, I) | B | K | same | Later |
 | 39 | Chain Gang | Gem | Recruit a vagrant and the one beside them joins too. | After a recruit, the nearest other vagrant within 3 u is promoted too, once per coin | post on `HandleOnPickupPlayerCurrency` (C) | B | K | same | Later |
 | 40 | Press Gang | Gem | Vagrants you call come armed. | A vagrant you recruit is promoted with the nearest stocked shop's tool, and that shop item is used up | HandleOnPickupPlayerCurrency (player argument I); shop item consumption path (I) | B | P (host side H) | same | Later |
@@ -302,7 +305,7 @@ Higher steps also print more Tithe pips per writ, because `k_up` rises.
 
 | # | Name | Tier | Text | Effect | Hooks | Diff | Scope | Solo | Set |
 |---|---|---|---|---|---|---|---|---|---|
-| 48 | Night Watch | Gem | One crown keeps the watch each night. | The host names a rotating Watch each night: archers within 15 u of the Watch get `perfectArrowProbability` +0.2; 3 coins at dawn if no wall fell | Archer 0x78 (C); wall tracking; `InterfaceOverlay.AddNotification` | B | K | you are always the Watch, reward 2 | Later |
+| 48 | Night Watch | Gem | One crown keeps the watch each night. | The host names a rotating Watch each night: archers within 15 u of the Watch get `perfectArrowProbability` +0.2 (0.6 cap, §2.5); 3 coins at dawn if no wall fell | Archer 0x78 (C); wall tracking; `InterfaceOverlay.AddNotification` | B | K | you are always the Watch, reward 2 | Later |
 | 49 | Two Flanks | Gem | Hold both flanks and every archer sees further. | At night, with a monarch outside the castle on each side: archer `shootRange`, `towerShootRange` +25%; latched once per night phase | Archer 0x5C/0x64 (C); sweep | S+B | K | the bonus goes to the flank you are not on | Later |
 | 50 | Stand Together | Crown | Crowns that stand together do not fall. | Once per island, the first crown loss of a monarch who has another monarch within 6 u is cancelled; they are knocked back and immobilized for 2 s | pre-hook on `Player.LoseCrown` with host confirmation; the any-crown-loss rule in `rules.rs` | B | K | once per reign | Later (§7 Q4) |
 | 51 | Shared Charge | Gem | Your steed's call echoes through your companion's. | Activating your steed ability within 12 u of another monarch fires theirs too, at no cost; an echo is never echoed again | post on `SteedAbility.Activate` 0x20171A0 (C); O→O message | B+N | P | multiplayer only | Later |
