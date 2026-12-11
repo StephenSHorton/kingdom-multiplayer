@@ -3,12 +3,15 @@
 //! - [`transport::Transport`]: one interface, three backends:
 //!   [`loopback`] (in-process, virtual time, fault injection),
 //!   [`udp`] (127.0.0.1 only, own reliable-ordered channels with fragmentation),
-//!   [`steam`] (ISteamNetworkingMessages flat API; UNVERIFIED skeleton).
+//!   [`steam`] (ISteamNetworkingMessages flat API; logic unit-tested against a fake Steam,
+//!   the real two-account path UNVERIFIED), and [`any::AnyTransport`] to pick one at runtime.
+//! - [`steam_lobby`]: our Steam lobby (tags, join gates, member tracker, flat matchmaking).
 //! - [`limits`]: Steam's limits, enforced by every backend.
 //! - Session: [`wire`] (envelope + handshake), [`validate`], [`host`], [`client`].
 //!
 //! See docs/PROTOCOL.md at the repo root.
 
+pub mod any;
 pub mod client;
 pub mod host;
 pub mod limits;
@@ -16,6 +19,9 @@ pub mod loopback;
 pub mod rng;
 pub mod session;
 pub mod steam;
+#[cfg(test)]
+mod steam_fake;
+pub mod steam_lobby;
 pub mod transport;
 pub mod udp;
 pub mod validate;

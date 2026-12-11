@@ -46,6 +46,11 @@ pub struct ClientSession<T: Transport> {
     /// Reliable non-CONTROL messages that overtook WELCOME (ordering is per channel).
     early: Vec<(u8, Vec<u8>)>,
     early_bytes: usize,
+    /// Why the session ended (None while it runs or after a local `close`).
+    leave_reason: Option<LeaveReason>,
+    /// Everyone in the session as the host announced it (host included), and its cap.
+    roster: Vec<PeerEntry>,
+    max_peers: u16,
 }
 
 /// Bound on messages held before WELCOME.
@@ -79,6 +84,9 @@ impl<T: Transport> ClientSession<T> {
             events: Vec::new(),
             early: Vec::new(),
             early_bytes: 0,
+            leave_reason: None,
+            roster: Vec::new(),
+            max_peers: 0,
         })
     }
 
@@ -137,10 +145,21 @@ impl<T: Transport> ClientSession<T> {
         }
     }
 
+    /// The session as the host announced it: every peer (host included) and the cap.
+    pub fn roster(&self) -> (&[PeerEntry], u16) {
+        (&self.roster, self.max_peers)
+    }
+
+    /// Why the session ended: rejected (with the host's reason), timed out, transport loss.
+    pub fn leave_reason(&self) -> Option<LeaveReason> {
+        self.leave_reason
+    }
+
     fn fail(&mut self, reason: LeaveReason) {
         if self.state != ClientState::Closed {
             self.t.disconnect(self.host);
             self.state = ClientState::Closed;
+            self.leave_reason = Some(reason);
             self.events.push(ClientEvent::Disconnected(reason));
         }
     }
@@ -178,6 +197,8 @@ impl<T: Transport> ClientSession<T> {
                         self.last_ping = self.now;
                         // WELCOME consumed seq 0 on CONTROL.
                         self.val.accept_hello();
+                        self.roster = w.peers.clone();
+                        self.max_peers = w.max_peers;
                         self.events.push(ClientEvent::Welcomed { peer: w.peer, session: w.session, max_peers: w.max_peers, peers: w.peers });
                         // Replay what overtook WELCOME, in arrival order (per channel order holds).
                         let early = std::mem::take(&mut self.early);
@@ -222,11 +243,18 @@ impl<T: Transport> ClientSession<T> {
                     }
                 }
                 kind::PEER_JOINED => match wire::decode_peer_joined(env.payload) {
-                    Ok(p) => self.events.push(ClientEvent::PeerJoined(p)),
+                    Ok(p) => {
+                        self.roster.retain(|e| e.peer != p.peer);
+                        self.roster.push(p.clone());
+                        self.events.push(ClientEvent::PeerJoined(p))
+                    }
                     Err(_) => self.events.push(ClientEvent::Violation(Violation::Malformed)),
                 },
                 kind::PEER_LEFT => match wire::decode_u16(env.payload) {
-                    Ok(p) => self.events.push(ClientEvent::PeerLeft(p)),
+                    Ok(p) => {
+                        self.roster.retain(|e| e.peer != p);
+                        self.events.push(ClientEvent::PeerLeft(p))
+                    }
                     Err(_) => self.events.push(ClientEvent::Violation(Violation::Malformed)),
                 },
                 kind::REJECT => {
@@ -261,6 +289,7 @@ impl<T: Transport> ClientSession<T> {
                 TransportEvent::Disconnected(c, r) if c == self.host => {
                     if self.state != ClientState::Closed {
                         self.state = ClientState::Closed;
+                        self.leave_reason = Some(LeaveReason::Transport(r));
                         self.events.push(ClientEvent::Disconnected(LeaveReason::Transport(r)));
                     }
                 }
