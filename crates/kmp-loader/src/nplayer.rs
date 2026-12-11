@@ -1950,6 +1950,124 @@ unsafe extern "C-unwind" fn h_paystate(this: Ptr, key: bool, down: bool, touch: 
     }
 }
 
+// --- steeds (every player rides their own steed; see docs/design/N-PLAYER.md 3.5)
+
+static T_RIDE: AtomicUsize = AtomicUsize::new(0);
+static T_STEEDCODE: AtomicUsize = AtomicUsize::new(0);
+pub static C_PK_RIDES: AtomicU64 = AtomicU64::new(0);
+pub static C_STEED_REMAP: AtomicU64 = AtomicU64::new(0);
+type RideFn = unsafe extern "C-unwind" fn(Ptr, Ptr, u8, u8, *const c_void);
+type SteedCodeFn = unsafe extern "C-unwind" fn(i32, *const c_void) -> i16;
+
+thread_local! {
+    /// Host: the slot (>= 2) whose monarch is inside `Player.Ride` right now.
+    static RIDE_SLOT: Cell<u8> = const { Cell::new(0) };
+}
+
+/// P2's default horse code and the slot block offset it maps to (`P2_BLOCK[1]`).
+const P2_DEFAULT_HORSE: i16 = 924;
+
+/// Host: `Player.Ride(steed, replace, applyToCampaign)` on a slot >= 2 monarch (Pk).
+/// - The host re-registers the ridden steed under `SteedTypeToCode(type)`. For P2's default
+///   horse that is 924, which is the real P2's horse: Pk's horse takes its own block id
+///   (base + 1) instead (the `SteedTypeToCode` hook below, while RIDE_SLOT is set).
+/// - `applyToCampaign` is forced off: the campaign keeps one steed record per vanilla player,
+///   and Pk is not P2.
+unsafe extern "C-unwind" fn h_ride(this: Ptr, steed: Ptr, replace: u8, apply: u8, mi: *const c_void) {
+    let slot = catch_unwind(|| {
+        let me = this as usize;
+        let s = lock(&PK).iter().find(|x| x.1 == me).map(|x| x.0)?;
+        let ty = crate::shared().and_then(|sh| sh.rt.get_field::<i32>(steed, "steedType")).unwrap_or(-1);
+        let n = C_PK_RIDES.fetch_add(1, Ordering::Relaxed);
+        if n < 50 {
+            info!("np: slot {s} monarch rides steed type {ty} (replace {replace}, applyToCampaign {apply} -> 0)");
+        }
+        Some(s)
+    })
+    .ok()
+    .flatten();
+    match slot {
+        Some(s) => {
+            RIDE_SLOT.with(|c| c.set(s));
+            tramp!(T_RIDE, RideFn)(this, steed, replace, 0, mi);
+            RIDE_SLOT.with(|c| c.set(0));
+        }
+        None => tramp!(T_RIDE, RideFn)(this, steed, replace, apply, mi),
+    }
+}
+
+unsafe extern "C-unwind" fn h_steedcode(ty: i32, mi: *const c_void) -> i16 {
+    let code = tramp!(T_STEEDCODE, SteedCodeFn)(ty, mi);
+    let s = RIDE_SLOT.with(|c| c.get());
+    if s >= 2 && code == P2_DEFAULT_HORSE {
+        C_STEED_REMAP.fetch_add(1, Ordering::Relaxed);
+        return sigma(s, code);
+    }
+    code
+}
+
+static T_STEEDPAY: AtomicUsize = AtomicUsize::new(0);
+pub static C_STEED_PAY_REFUSED: AtomicU64 = AtomicU64::new(0);
+type SteedPayFn = unsafe extern "C-unwind" fn(Ptr, Ptr, *const c_void) -> u8;
+
+/// `Steed.CanPay(player)`: a steed is offered for payment when the game thinks nobody rides it.
+/// A slot >= 2 monarch (Pk on the host, a puppet on a client) is a clone whose steed the game
+/// does not count as ridden, so the host paid for P3's steed and both monarchs ended up on it
+/// (with an NRE in Steed.SetMode). Refuse a steed that any other monarch rides.
+unsafe extern "C-unwind" fn h_steed_canpay(this: Ptr, payer: Ptr, mi: *const c_void) -> u8 {
+    let r = tramp!(T_STEEDPAY, SteedPayFn)(this, payer, mi);
+    if r == 0 {
+        return r;
+    }
+    let ridden = catch_unwind(AssertUnwindSafe(|| {
+        let Some(sh) = crate::shared() else { return false };
+        let rt = &sh.rt;
+        let mut ms: Vec<Ptr> = Vec::new();
+        ms.extend(player(rt, false));
+        ms.extend(player(rt, true));
+        ms.extend(lock(&PK).iter().map(|x| x.1 as Ptr));
+        ms.extend(lock(&PUPPETS).iter().map(|x| x.2 as Ptr));
+        ms.into_iter().filter(|m| !m.is_null() && *m != payer).any(|m| rt.get_field::<Ptr>(m, "_steed") == Some(this))
+    }))
+    .unwrap_or(false);
+    if ridden {
+        if C_STEED_PAY_REFUSED.fetch_add(1, Ordering::Relaxed) < 5 {
+            info!("np: Steed.CanPay refused: another monarch rides this steed");
+        }
+        return 0;
+    }
+    r
+}
+
+// --- island arrival (host): P3+ land with everyone else
+
+static T_STARTPOS: AtomicUsize = AtomicUsize::new(0);
+pub static C_PK_PLACED: AtomicU64 = AtomicU64::new(0);
+type StartPosFn = unsafe extern "C-unwind" fn(Ptr, Ptr, Ptr, Ptr, Ptr, u8, u8, u8, *const c_void);
+
+/// Host: `CampaignSaveData.ApplyStartPosition(p1, p2, boat, wreck, sailingIn, newReign, newIsland)`
+/// places the two vanilla monarchs on an island (load, arrival by boat). Every slot >= 2 monarch
+/// (Pk) is put at P2's spot (P1's when P2 is absent) so all players start the island together;
+/// the client then drives its Pk from there.
+unsafe extern "C-unwind" fn h_startpos(this: Ptr, p1: Ptr, p2: Ptr, boat: Ptr, wreck: Ptr, sail: u8, reign: u8, newi: u8, mi: *const c_void) {
+    tramp!(T_STARTPOS, StartPosFn)(this, p1, p2, boat, wreck, sail, reign, newi, mi);
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let Some(sh) = crate::shared() else { return };
+        let rt = &sh.rt;
+        let anchor = if !p2.is_null() { p2 } else { p1 };
+        if anchor.is_null() {
+            return;
+        }
+        let Some(x) = pos_x(rt, anchor) else { return };
+        let pks: Vec<(u8, usize)> = lock(&PK).iter().map(|x| (x.0, x.1)).collect();
+        for (slot, pk) in pks {
+            let r = set_x(rt, pk as Ptr, x);
+            C_PK_PLACED.fetch_add(1, Ordering::Relaxed);
+            info!("np: island start (sailingIn {sail}, newIsland {newi}): slot {slot} monarch placed at x={x:.1} -> {r:?}");
+        }
+    }));
+}
+
 pub unsafe fn install_m5(rt: &Runtime) -> Vec<String> {
     let mut report = Vec::new();
     let mut hook = |class: &str, method: &str, argc: i32, h: usize, slot: &'static AtomicUsize| {
@@ -1974,6 +2092,10 @@ pub unsafe fn install_m5(rt: &Runtime) -> Vec<String> {
     hook("UNetRouter", "RecvLeaveNow", 1, h_leavenow as *const () as usize, &T_LEAVENOW);
     hook("UNetRouter", "Disconnect", 2, h_disconnect as *const () as usize, &T_DISCONNECT);
     hook("Player", "UpdatePayState", 3, h_paystate as *const () as usize, &T_PAYSTATE);
+    hook("Player", "Ride", 3, h_ride as *const () as usize, &T_RIDE);
+    hook("NetworkPostbox", "SteedTypeToCode", 1, h_steedcode as *const () as usize, &T_STEEDCODE);
+    hook("CampaignSaveData", "ApplyStartPosition", 7, h_startpos as *const () as usize, &T_STARTPOS);
+    hook("Steed", "CanPay", 1, h_steed_canpay as *const () as usize, &T_STEEDPAY);
     report
 }
 
@@ -2390,7 +2512,9 @@ pub unsafe fn players_json(rt: &Runtime) -> Json {
                 .with("src", what)
                 .with("x", p.and_then(|p| pos_x(rt, p)).map(|x| x as f64))
                 .with("coins", p.and_then(|p| wallet_coins(rt, p)))
-                .with("model", p.and_then(|p| model_of(rt, p))),
+                .with("model", p.and_then(|p| model_of(rt, p)))
+                .with("steed", p.and_then(|p| rt.get_field::<Ptr>(p, "_steed")).filter(|s| !s.is_null()).and_then(|s| rt.get_field::<i32>(s, "steedType")))
+                .with("steed_obj", p.and_then(|p| rt.get_field::<Ptr>(p, "_steed")).filter(|s| !s.is_null()).map(|s| format!("{:x}", s as usize & 0xffffff))),
         );
     };
     add(0, if host { "playerOne (local)" } else { "playerOne (host)" }, player(rt, false));
@@ -2465,6 +2589,10 @@ pub(crate) fn net_json(n: &coop::Net) -> Json {
             .with("foreign_echoes", C_FOREIGN_ECHO.load(Ordering::Relaxed))
             .with("stale_despawns", C_STALE_DESPAWN.load(Ordering::Relaxed))
             .with("wallet_resends", C_WALLET_RESEND.load(Ordering::Relaxed))
+            .with("pk_rides", C_PK_RIDES.load(Ordering::Relaxed))
+            .with("steed_remaps", C_STEED_REMAP.load(Ordering::Relaxed))
+            .with("pk_placed", C_PK_PLACED.load(Ordering::Relaxed))
+            .with("steed_pay_refused", C_STEED_PAY_REFUSED.load(Ordering::Relaxed))
             .with("pay_frames", C_PAY_FRAMES.load(Ordering::Relaxed))
             .with("scoped_dispatch", C_SCOPED_DISPATCH.load(Ordering::Relaxed))
             .with("swapped_dispatch", C_SWAPPED_DISPATCH.load(Ordering::Relaxed))

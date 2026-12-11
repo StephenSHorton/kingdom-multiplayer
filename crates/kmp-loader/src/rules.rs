@@ -311,7 +311,7 @@ unsafe fn managers_field(rt: &Runtime, name: &str) -> Option<Ptr> {
     rt.get_field::<Ptr>(m, name).filter(|p| !p.is_null())
 }
 
-unsafe fn find_objects(rt: &Runtime, class: &str) -> Vec<Ptr> {
+pub(crate) unsafe fn find_objects(rt: &Runtime, class: &str) -> Vec<Ptr> {
     let Some(k) = rt.class(ACS, "", class) else { return vec![] };
     let Some(t) = rt.type_object(k) else { return vec![] };
     let Some(ok) = rt.class("UnityEngine.CoreModule.dll", "UnityEngine", "Object") else { return vec![] };
@@ -320,7 +320,7 @@ unsafe fn find_objects(rt: &Runtime, class: &str) -> Vec<Ptr> {
     array_items(rt, arr, 2000)
 }
 
-unsafe fn array_items(rt: &Runtime, arr: Ptr, max: usize) -> Vec<Ptr> {
+pub(crate) unsafe fn array_items(rt: &Runtime, arr: Ptr, max: usize) -> Vec<Ptr> {
     if arr.is_null() {
         return vec![];
     }
@@ -436,7 +436,7 @@ static C_LOSE_OP_RECV: AtomicUsize = AtomicUsize::new(0);
 static C_LOSE_DEDUPED: AtomicUsize = AtomicUsize::new(0);
 /// Seconds after the host's `Game.Lose` without the game's own `SendLoseToClient` before the
 /// host tells the clients itself (vanilla sends it from `Game.Run` after the crown-loss sequence).
-const LOSE_BACKSTOP_MS: u64 = 45_000;
+const LOSE_BACKSTOP_MS: u64 = 5_000;
 
 type LoseFn = unsafe extern "C-unwind" fn(Ptr, u8, *const c_void);
 

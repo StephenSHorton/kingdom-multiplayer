@@ -38,6 +38,8 @@ The game decides a crown loss in `Enemy.HandleCrownLoss(Damageable, Crown, IUnit
 
 It then picks the outcome (cave loss, `LossReload` with a Greed queen, or `Game.Lose`), and the game broadcasts the loss to clients.
 
+**Clients (gaps pass, proven live):** vanilla `Game.SendLoseToClient` (static RPC 1051, called from `Game+<_Run>d__124.MoveNext`) reaches only one caught-up client, and in some losses is not sent at all. The host sends kmp control op `OP_LOSE` to every caught-up peer together with the game's RPC, or 5 s after `Game.Lose` when the game sent none; each client runs `Game.Recv_ClientsideLose` once (HasLost dedupe). Counters in `rules`: lose_op_sent, lose_op_received, lose_deduped.
+
 `GetCrownsLeft` has two callers in `HandleCrownLoss`. (Correction from the 27314101 re-dump, docs/design/BUILD-DIFF-27314101.md: there is a third call site in the `CliffPortalState` traversal code, an MP-challenge `GetCrownsLeft() <= 1` check followed by `Game.Lose` under `HasWorldAuth`. It exists in both builds; the old dump's listing cut that function short. The postfix therefore also feeds that path; it can only make it lose earlier, which matches the any-crown rule. Not exercised live.) The vanilla body counts only P1 and P2, each through `hasCrown` or `droppedP1Crown`/`droppedP2Crown` not held by a foe.
 
 **Rule (postfix on `GetCrownsLeft`, session only).** Our answer is 0 when **more monarchs lack a crown than dropped crowns lie on the ground**, and the monarch count otherwise.

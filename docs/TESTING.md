@@ -17,7 +17,7 @@ kmp-rig launch --count 2 --dll <your folder>\version.dll
 
 | Command | What it does |
 |---|---|
-| `kmp-rig launch --count N [--ttl 900] [--base-port 47100] [--fps N] [--min-free-gb 12] [--boot-timeout 180] [--settle 15] [--dll <path\to\version.dll>] [--max-players N] [--foreground]` | Starts a detached supervisor, then waits until every instance reaches the menu: the title menu (`RunningGame`) with a saved campaign, or the biome select screen (`ShowingSplash`) with a fresh profile. Prints each instance's status and the resource figures. |
+| `kmp-rig launch --count N [--ttl 900] [--base-port 47100] [--fps N] [--min-free-gb 12] [--boot-timeout 180] [--settle 15] [--dll <path\to\version.dll>] [--max-players N] [--profile-prefix rig] [--foreground]` | Starts a detached supervisor, then waits until every instance reaches the menu: the title menu (`RunningGame`) with a saved campaign, or the biome select screen (`ShowingSplash`) with a fresh profile. Prints each instance's status and the resource figures. |
 | `kmp-rig status` | Shows the run phase, then for each instance: PID, whether it is alive, the control-channel `status` reply, and RAM, CPU and GPU memory. |
 | `kmp-rig cmd <i> '<json>'` | Sends one request line to instance `i` and prints the reply. |
 | `kmp-rig logs <i> [--player] [--tail N]` | Shows the tail of the instance's `kmp.log`, or its `Player.log` with `--player`. |
@@ -140,3 +140,12 @@ Several instances start without any workaround:
 - Each instance logs in to the same Steam account through the local Steam client.
 
 See STATUS.md, M2 notes, for the measured figures.
+
+## Driver script (tools/rig/drive.py)
+
+`python -I tools/rig/drive.py <cmd>` talks to the instances of the current run (ports 47100+i).
+- `join N [--skin-offset K] [--host-loaded]`: newgame on every instance (`--host-loaded`: instance 0 booted a seeded save, so only clients), host on 0 at port 47300, then joins 1..N-1 one at a time, waiting for each catch-up, skin select and "slot k caught up".
+- `cmd I '<json>'`: one ctl request. `players [N]`: per instance, every slot's x / coins / model / steed type@object. `counts [N]`: Player.log exceptions, "already in pool", "no object with that ID", "Failed to call remote", "Denied incoming", kmp ERROR lines.
+- `kmp-rig launch --profile-prefix gap` gives the run its own profiles (gap0, gap1, ...), so agents running at the same time keep their saves apart. Seed a save by copying it to `profiles/<prefix>0/Release/global-v35` before launch.
+
+Test-only ctl added in the gaps pass: `coins` (every DroppableCurrency: x, fake, policy, dropper), `invoke {class, find: true, method, args}` (`find` = first live object of a non-singleton class; args also take `{"ni": n}` / `{"null": 1}` for `int?`). Example, a boat on the host before the joins: pay the wreck, then `invoke Wharf find CatchupBoat [{null},{ni:30}]`, 30x `PlacePart`, `LaunchBoat`. That boat does not reach clients that are already joined, and its sail never reaches the next island (see STATUS "Gameplay gaps pass").

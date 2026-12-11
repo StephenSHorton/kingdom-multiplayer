@@ -198,6 +198,15 @@ method opt Assembly-CSharp.dll - SkinSelectMessage Deserialize 1
 method opt Assembly-CSharp.dll - UNetRouter SendPlayerData 0
 method opt Assembly-CSharp.dll - Wallet TryToGrabCurrency 1
 method opt Assembly-CSharp.dll - NetworkBigBoss HandleRecvPoolDespawn 1
+method opt Assembly-CSharp.dll - Player Ride 3
+method opt Assembly-CSharp.dll - Steed CanPay 1
+method opt Assembly-CSharp.dll - CampaignSaveData ApplyStartPosition 7
+method opt Assembly-CSharp.dll - NetworkPostbox SteedTypeToCode 1
+field  opt Assembly-CSharp.dll - Steed steedType
+field  opt Assembly-CSharp.dll - Player _steed
+field  opt Assembly-CSharp.dll - BiomeSelect _filteredSkinSelectors
+field  opt Assembly-CSharp.dll - BiomeSelect _lockedSkinSelectors
+field  opt Assembly-CSharp.dll - BiomeSelect _activeSkinSelectorIndex
 # --- M6 rules + difficulty (rules.rs). EnemyType values are read by name.
 method opt Assembly-CSharp.dll - Kingdom GetCrownsLeft 0
 method opt Assembly-CSharp.dll - Enemy HandleCrownLoss 3

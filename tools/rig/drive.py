@@ -1,7 +1,7 @@
 """Scripted driver for kmp-rig runs (talks to each instance's ctl port on 127.0.0.1).
 
 Usage: python -I tools/rig/drive.py <scenario> [args...]
-  join N [--skin-offset K]   newgame on 0..N-1, host on 0, serial joins 1..N-1 (docs/TESTING.md)
+  join N [--skin-offset K] [--host-loaded]   newgame on 0..N-1 (1..N-1 with --host-loaded: i0 booted a seeded save), host on 0, serial joins 1..N-1 (docs/TESTING.md)
   cmd I '<json>'             one request, pretty reply
   players                    status.coop.players on every instance (slot, x, coins, model)
   counts                     Player.log/kmp.log line counts of the known trouble lines per instance
@@ -64,11 +64,14 @@ def log(msg):
     print(time.strftime("%H:%M:%S"), msg, flush=True)
 
 
-def join(n, skin_offset=0):
-    for i in range(n):
+def join(n, skin_offset=0, host_loaded=False):
+    # host_loaded: instance 0 booted into a seeded campaign (a profile with a save), so only the
+    # clients start campaigns before joining.
+    first = 1 if host_loaded else 0
+    for i in range(first, n):
         r = cmd(i, {"cmd": "newgame"})
         log(f"newgame i{i}: {r.get('ok')}")
-    for i in range(n):
+    for i in range(first, n):
         if not wait_count(i, r"newgame done", 1, deadline_s=240):
             return 1
     log("all campaigns running")
@@ -80,7 +83,7 @@ def join(n, skin_offset=0):
         log(f"join i{k}: {cmd(k, {'cmd': 'join', 'port': 47300})}")
         if not wait_count(k, r"Successfully caught up to host!", before + 1, True, 300, "catch-up"):
             return 1
-        log(f"newgame (skin) i{k}: {cmd(k, {'cmd': 'newgame', 'skin': k + skin_offset}).get('ok')}")
+        log(f"newgame (skin) i{k}: {cmd(k, {'cmd': 'newgame', 'skin': (k + skin_offset) % 5}).get('ok')}")
         if not wait_count(k, r"newgame done", nd + 1, deadline_s=150, what="skin select done"):
             log(f"i{k}: skin select wait timed out; continuing")
         if not wait_count(0, rf"slot {k} caught up", cu + 1, deadline_s=120, what=f"slot {k} caught up"):
@@ -94,7 +97,7 @@ def players(n):
         try:
             st = cmd(i, {"cmd": "status"})
             ps = st.get("coop", {}).get("players", [])
-            print(f"i{i}: " + " ".join(f"{p.get('slot')}:{p.get('x') if p.get('x') is None else round(p['x'], 2)}/c{p.get('coins')}/m{p.get('model')}" for p in ps))
+            print(f"i{i}: " + " ".join(f"{p.get('slot')}:{p.get('x') if p.get('x') is None else round(p['x'], 2)}/c{p.get('coins')}/m{p.get('model')}/s{p.get('steed')}@{p.get('steed_obj')}" for p in ps))
         except OSError as e:
             print(f"i{i}: {e}")
 
@@ -121,7 +124,7 @@ def main():
         return 2
     if a[0] == "join":
         off = int(a[a.index("--skin-offset") + 1]) if "--skin-offset" in a else 0
-        return join(int(a[1]), off)
+        return join(int(a[1]), off, "--host-loaded" in a)
     if a[0] == "cmd":
         print(json.dumps(cmd(int(a[1]), json.loads(a[2]), timeout=60), indent=1))
         return 0

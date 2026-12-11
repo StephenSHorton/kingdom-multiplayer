@@ -97,6 +97,9 @@ struct LaunchOpts {
     dll: Option<PathBuf>,
     /// `max_players` written into each instance's kmp.toml (0 = leave the loader default).
     max_players: u32,
+    /// Test profile name prefix (`rig` -> profiles rig0, rig1, ...). Lets agents that run at the
+    /// same time keep their own save profiles.
+    profile_prefix: String,
 }
 
 fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
@@ -110,6 +113,7 @@ fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
         boot_timeout: num("--boot-timeout", 180.0)? as u64,
         settle: num("--settle", 15.0)? as u64,
         max_players: num("--max-players", 0.0)? as u32,
+        profile_prefix: opt(args, "--profile-prefix").unwrap_or("rig").to_string(),
         dll: match opt(args, "--dll") {
             Some(p) => {
                 let p = std::fs::canonicalize(p).map_err(|e| format!("--dll {p}: {e}"))?;
@@ -123,6 +127,9 @@ fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
     };
     if o.max_players != 0 && !(2..=64).contains(&o.max_players) {
         return Err("--max-players must be 2..64".into());
+    }
+    if o.profile_prefix.is_empty() || o.profile_prefix.len() > 24 || !o.profile_prefix.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("--profile-prefix: 1..24 of [A-Za-z0-9_-]".into());
     }
     if o.count == 0 || o.count > 16 {
         return Err("--count must be 1..16".into());
@@ -151,6 +158,8 @@ fn launch_args(o: &LaunchOpts, run: &Path) -> Vec<String> {
         o.settle.to_string(),
         "--max-players".into(),
         o.max_players.to_string(),
+        "--profile-prefix".into(),
+        o.profile_prefix.clone(),
     ];
     if let Some(d) = &o.dll {
         v.push("--dll".into());
@@ -498,7 +507,7 @@ fn supervise(o: &LaunchOpts, run: &Path) -> i32 {
         }
         let _ = std::fs::write(home.join("kmp.toml"), toml);
         let port = o.base_port + k as u16;
-        let profile = format!("rig{k}");
+        let profile = format!("{}{k}", o.profile_prefix);
         let pos = format!("{},{}", 40 + k * 520, 40 + k * 80);
         let mut cmd = Command::new(game.join(GAME_EXE));
         cmd.current_dir(&game)

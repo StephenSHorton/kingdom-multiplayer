@@ -944,6 +944,24 @@ unsafe fn tick_newgame(rt: &Runtime) {
             ng.skin_steps -= 1;
         }
     }
+    // A joiner's skin screen: the select on a locked skin (DLC or not unlocked in the host's
+    // campaign) opens the Royal Wardrobe store popup instead of picking it, and the joiner timed
+    // out there (the 6th joiner; a seeded campaign whose unlocks differ). Step right past every
+    // skin in `_lockedSkinSelectors` before pressing select.
+    if state == 0x200 && get_bool(rt, bs, "<BiomeSelected>k__BackingField") == Some(true) && get_bool(rt, bs, "<SkinSelected>k__BackingField") != Some(true) {
+        let mut steps = 0;
+        while steps < 32 && active_skin_locked(rt, bs) == Some(true) {
+            let mut side: i32 = 1;
+            let mut anim: u8 = 0;
+            if invoke_inst(rt, bs, "ChangeSelectedSkin", &mut [&mut side as *mut i32 as *mut c_void, &mut anim as *mut u8 as *mut c_void]).is_err() {
+                break;
+            }
+            steps += 1;
+        }
+        if steps > 0 {
+            info!("coop: newgame: stepped past {steps} locked skin(s)");
+        }
+    }
     while ng.biome_steps > 0 {
         // Side.Right = 1
         let mut side: i32 = 1;
@@ -970,6 +988,25 @@ unsafe fn tick_newgame(rt: &Runtime) {
     }
 }
 
+/// Whether the skin screen's active selector is one of the locked ones.
+unsafe fn active_skin_locked(rt: &Runtime, bs: Ptr) -> Option<bool> {
+    let list_items = |name: &str| -> Option<Vec<Ptr>> {
+        let l = rt.get_field::<Ptr>(bs, name).filter(|p| !p.is_null())?;
+        let n = rt.get_field::<i32>(l, "_size")?.max(0) as usize;
+        let items = rt.get_field::<Ptr>(l, "_items")?;
+        Some(crate::rules::array_items(rt, items, n.min(256)))
+    };
+    let filtered = list_items("_filteredSkinSelectors")?;
+    let locked = list_items("_lockedSkinSelectors").unwrap_or_default();
+    let i = rt.get_field::<i32>(bs, "_activeSkinSelectorIndex")?;
+    let n = filtered.len() as i32;
+    if n == 0 {
+        return None;
+    }
+    let cur = filtered[i.rem_euclid(n) as usize];
+    Some(locked.contains(&cur))
+}
+
 /// `invoke {class, method, args?: [{"i": n} | {"f": x} | {"b": bool}]}`: instance call on a
 /// singleton (`get_Inst`/`_Inst`, `get_Instance`, static `Inst`). For bring-up and tests.
 fn cmd_invoke(req: &Json) -> Json {
@@ -977,7 +1014,13 @@ fn cmd_invoke(req: &Json) -> Json {
     let rt = &s.rt;
     let (Some(class), Some(method)) = (req.str("class"), req.str("method")) else { return err("need class and method") };
     unsafe {
-        let obj = singleton(rt, class).or_else(|| static_obj(rt, class, "get_Instance")).or_else(|| rt.class(ACS, "", class).and_then(|k| rt.get_static_field::<Ptr>(k, "Inst")).filter(|p| !p.is_null()));
+        // `find: true`: the first live object of the class (Object.FindObjectsOfType), for
+        // test-only calls on scene objects that are not singletons (e.g. Wharf.LaunchBoat).
+        let obj = if req.bool("find") == Some(true) {
+            crate::rules::find_objects(rt, class).into_iter().next()
+        } else {
+            singleton(rt, class).or_else(|| static_obj(rt, class, "get_Instance")).or_else(|| rt.class(ACS, "", class).and_then(|k| rt.get_static_field::<Ptr>(k, "Inst")).filter(|p| !p.is_null()))
+        };
         let Some(mut obj) = obj else { return err(format!("{class}: no instance")) };
         // Optional `field`: call on an object field of the singleton instead.
         if let Some(f) = req.str("field") {
@@ -996,8 +1039,14 @@ fn cmd_invoke(req: &Json) -> Json {
                     b[..4].copy_from_slice(&(f as f32).to_le_bytes());
                 } else if let Some(x) = v.bool("b") {
                     b[0] = x as u8;
+                } else if let Some(i) = v.num("ni") {
+                    // Nullable<int> with a value: { hasValue, value }
+                    b[0] = 1;
+                    b[4..].copy_from_slice(&(i as i32).to_le_bytes());
+                } else if v.get("null").is_some() {
+                    // Nullable<T> without a value: all zero
                 } else {
-                    return err("arg must be {i}, {f} or {b}");
+                    return err("arg must be {i}, {f}, {b}, {ni} or {null}");
                 }
                 store.push(b);
             }
