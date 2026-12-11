@@ -838,8 +838,29 @@ unsafe extern "C-unwind" fn h_receive(this: Ptr, bytes: Ptr, n: i32, mi: *const 
             return;
         }
     }
+    // Client: Receive runs inside the async UNetRouter.PollMessages, and one managed exception there
+    // ends that task for good (no more reads, no batch flush, so no sends: the host times us out).
+    // Run it through il2cpp_runtime_invoke so a throw costs the rest of this packet, not the session.
+    let client = coop::CLIENT.load(Ordering::Acquire) && coop::session_active();
+    if let (true, Some(s), false) = (client, crate::shared(), m.is_null()) {
+        let mut nn = n;
+        BYPASS.with(|b| b.set(BY_RECEIVE));
+        let r = s.rt.invoke_ex(m, this, &mut [bytes, &mut nn as *mut i32 as *mut c_void]);
+        BYPASS.with(|b| b.set(0));
+        if let Err((e, exc)) = &r {
+            C_CLIENT_RECV_EXC.fetch_add(1, Ordering::Relaxed);
+            let _ = catch_unwind(|| note_exc(e));
+            if s.rt.log_exception(*exc) {
+                C_EXC_RELOGGED.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        return;
+    }
     tramp!(T_RECEIVE, ReceiveFn)(this, bytes, n, mi)
 }
+
+/// Client: managed exceptions caught around Receive (each would have ended the poll loop).
+pub static C_CLIENT_RECV_EXC: AtomicU64 = AtomicU64::new(0);
 
 unsafe fn movenext_scoped(this: Ptr, mi: *const c_void, by: u8, t: &AtomicUsize, m: &AtomicUsize) -> bool {
     let tr = std::mem::transmute::<usize, MoveNextFn>(t.load(Ordering::Acquire));
@@ -1776,6 +1797,8 @@ unsafe extern "C-unwind" fn h_pickup(this: Ptr, obj: Ptr, mi: *const c_void) -> 
 
 static T_POOLDESPAWN: AtomicUsize = AtomicUsize::new(0);
 pub static C_STALE_DESPAWN: AtomicU64 = AtomicU64::new(0);
+/// Despawns for an id with no object (dropped; the game would throw).
+pub static C_MISSING_DESPAWN: AtomicU64 = AtomicU64::new(0);
 type PoolDespawnFn = unsafe extern "C-unwind" fn(Ptr, i16, *const c_void);
 
 /// Host: `NetworkBigBoss.HandleRecvPoolDespawn(PoolDespawn)` (a 2-byte struct: the net id).
@@ -1784,18 +1807,30 @@ type PoolDespawnFn = unsafe extern "C-unwind" fn(Ptr, i16, *const c_void);
 /// pool ("Trying to despawn ... already in pool"). A client's despawn of a host object
 /// (id < 15000) that is no longer active on the host is dropped.
 unsafe extern "C-unwind" fn h_pool_despawn(this: Ptr, id: i16, mi: *const c_void) {
-    let stale = catch_unwind(|| {
-        if id >= 15000 || ctx_top().is_none() {
-            return false;
+    // 0 = pass through, 1 = no such object, 2 = stale host object.
+    let verdict = catch_unwind(|| {
+        if !coop::session_active() {
+            return 0u8;
         }
-        let Some(rt) = crate::shared().map(|s| &s.rt) else { return false };
-        match object_for_id(rt, id) {
-            None => false,
-            Some(go) => invoke_inst(rt, go, "get_activeSelf", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)) == Some(0),
+        let Some(rt) = crate::shared().map(|s| &s.rt) else { return 0 };
+        // Any side: with no object for the id the game calls Pool.Despawn(null), which throws an
+        // ArgumentNullException inside Receive (live run 1: it ended the client's poll loop).
+        let Some(go) = object_for_id(rt, id) else { return 1 };
+        if id >= 15000 || ctx_top().is_none() {
+            return 0;
+        }
+        if invoke_inst(rt, go, "get_activeSelf", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)) == Some(0) {
+            2
+        } else {
+            0
         }
     })
-    .unwrap_or(false);
-    if stale {
+    .unwrap_or(0);
+    if verdict == 1 {
+        C_MISSING_DESPAWN.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    if verdict == 2 {
         C_STALE_DESPAWN.fetch_add(1, Ordering::Relaxed);
         return;
     }
@@ -2599,6 +2634,8 @@ pub(crate) fn net_json(n: &coop::Net) -> Json {
             .with("pickups_refused", C_PICKUP_REFUSED.load(Ordering::Relaxed))
             .with("foreign_echoes", C_FOREIGN_ECHO.load(Ordering::Relaxed))
             .with("stale_despawns", C_STALE_DESPAWN.load(Ordering::Relaxed))
+            .with("missing_despawns", C_MISSING_DESPAWN.load(Ordering::Relaxed))
+            .with("client_recv_exceptions", C_CLIENT_RECV_EXC.load(Ordering::Relaxed))
             .with("wallet_resends", C_WALLET_RESEND.load(Ordering::Relaxed))
             .with("pk_rides", C_PK_RIDES.load(Ordering::Relaxed))
             .with("steed_remaps", C_STEED_REMAP.load(Ordering::Relaxed))

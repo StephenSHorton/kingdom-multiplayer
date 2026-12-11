@@ -104,6 +104,12 @@ pub(crate) struct Net {
 pub(crate) static NET: Mutex<Option<Net>> = Mutex::new(None);
 /// True while a kmp session exists: the wrapper hooks route synthetic ids.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// True while this side runs a kmp client session (lock-free check for game-thread hooks).
+pub(crate) static CLIENT: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn session_active() -> bool {
+    ACTIVE.load(Ordering::Acquire)
+}
 static LOBBY_ENTERED: AtomicBool = AtomicBool::new(false);
 static NET_THREAD: AtomicBool = AtomicBool::new(false);
 
@@ -1092,6 +1098,7 @@ pub(crate) fn lobby_entered() -> bool {
 
 pub(crate) fn start_session(sess: Sess, port: u16) {
     LOBBY_ENTERED.store(false, Ordering::Release);
+    CLIENT.store(matches!(sess, Sess::Client(_)), Ordering::Release);
     let mut g = lock(&NET);
     *g = Some(Net {
         sess,
