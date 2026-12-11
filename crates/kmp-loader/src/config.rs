@@ -27,8 +27,9 @@ pub struct Config {
     pub log_max_kb: i64,
     /// Control channel port on 127.0.0.1 (0 = off). Env `KMP_CTL_PORT` overrides.
     pub ctl_port: i64,
-    /// Install the co-op transport seam hooks (Steamworks P2P wrappers). Always on with a test
-    /// profile; off by default for normal launches until the mod ships its own lobby (M7).
+    /// Install the co-op hooks (transport seam, N-player, rules, Steam lobby flow). Always on with
+    /// a test profile. On by default: they pass through until the player hosts or joins; the one
+    /// effect before that is the modded game protocol version (vanilla players cannot pair with us).
     pub coop_hooks: bool,
     /// Player cap for a kmp host (the host counts). The game itself still accepts one client.
     pub max_players: i64,
@@ -48,13 +49,13 @@ enabled = true\n\
 # Mute game audio from the first engine tick (used by the test rig).\n\
 mute_audio = false\n\
 # Log a once-per-second counter from engine Update hooks (loader self-test).\n\
-tick_hooks = true\n\
+tick_hooks = false\n\
 tick_methods = [\"SteamManager.Update\", \"Game.Update\", \"Menu.Update\"]\n\
 log_max_kb = 4096\n\
 # Localhost control channel (127.0.0.1 only; 0 = off). Env KMP_CTL_PORT overrides.\n\
 ctl_port = 0\n\
-# Co-op transport seam hooks (always on in rig test profiles).\n\
-coop_hooks = false\n\
+# Co-op hooks (host/join through the game's online co-op menu). false = game runs vanilla.\n\
+coop_hooks = true\n\
 # Player cap for a host, host included (soak: docs/SOAK.md). Hard limit 12.\n\
 max_players = 8\n";
 
@@ -63,11 +64,11 @@ impl Default for Config {
         Config {
             enabled: true,
             mute_audio: false,
-            tick_hooks: true,
+            tick_hooks: false,
             tick_methods: vec!["SteamManager.Update".into(), "Game.Update".into(), "Menu.Update".into()],
             log_max_kb: 4096,
             ctl_port: 0,
-            coop_hooks: false,
+            coop_hooks: true,
             max_players: DEFAULT_MAX_PLAYERS,
             rules: crate::rules::RulesConfig::default(),
             warnings: Vec::new(),
@@ -217,8 +218,17 @@ mod tests {
     fn default_text_round_trips() {
         let c = Config::from_text(DEFAULT_TEXT);
         assert!(c.warnings.is_empty(), "{:?}", c.warnings);
-        assert!(c.enabled && !c.mute_audio && c.tick_hooks);
+        assert!(c.enabled && !c.mute_audio && !c.tick_hooks && c.coop_hooks);
         assert_eq!(c.tick_methods.len(), 3);
+    }
+
+    #[test]
+    fn an_old_file_without_coop_hooks_gets_coop_on_and_no_tick_log() {
+        // A kmp.toml written before the key existed (installed by an early build).
+        let c = Config::from_text("enabled = true\nmute_audio = false\ntick_hooks = false\nlog_max_kb = 4096\n");
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        assert!(c.coop_hooks && !c.tick_hooks);
+        assert_eq!(c.max_players, DEFAULT_MAX_PLAYERS);
     }
 
     #[test]

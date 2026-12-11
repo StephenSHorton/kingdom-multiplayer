@@ -1991,9 +1991,17 @@ unsafe extern "C-unwind" fn h_ride(this: Ptr, steed: Ptr, replace: u8, apply: u8
     .flatten();
     match slot {
         Some(s) => {
-            RIDE_SLOT.with(|c| c.set(s));
+            // Cleared by Drop, so a managed exception unwinding out of Ride cannot leave the
+            // slot set (every later SteedTypeToCode, the real P2's included, would be remapped).
+            struct RideScope(u8);
+            impl Drop for RideScope {
+                fn drop(&mut self) {
+                    RIDE_SLOT.with(|c| c.set(self.0));
+                }
+            }
+            let prev = RIDE_SLOT.with(|c| c.replace(s));
+            let _scope = RideScope(prev);
             tramp!(T_RIDE, RideFn)(this, steed, replace, 0, mi);
-            RIDE_SLOT.with(|c| c.set(0));
         }
         None => tramp!(T_RIDE, RideFn)(this, steed, replace, apply, mi),
     }

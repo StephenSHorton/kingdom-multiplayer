@@ -317,15 +317,23 @@ fn post_init(via: &str, ret: i32) {
         }
     }
     // `mp`, not just `layout_ok`: a build missing a required contract entry gets no seam hooks.
+    let mut seam = false;
     if mp && (test || cfg.coop_hooks) {
         match unsafe { coop::install(&shared.rt) } {
-            Ok(n) => info!("coop seam: {n} hooks installed (pass-through until host/join)"),
+            Ok(n) => {
+                seam = true;
+                info!("coop seam: {n} hooks installed (pass-through until host/join)");
+            }
             Err(e) => error!("coop seam: install failed: {e}; host/join disabled"),
         }
     } else if layout_ok && (test || cfg.coop_hooks) {
         error!("coop seam: not installed, required contract entries missing: {:?}", report.missing_required);
+    } else if !cfg.coop_hooks && !test {
+        info!("coop seam: off (coop_hooks = false in kmp.toml); the game runs vanilla");
     }
-    let pump = layout_ok && (test || ctl_port != 0);
+    // The main-thread pump drives co-op (admission, leaves, rules, Steam lobby flow) as well as
+    // the control channel: without it a normal launch could host but never admit anyone.
+    let pump = pump_wanted(layout_ok, test, ctl_port, seam);
     // Self-test tick hooks only on a build whose contract fully resolved (co-op off = game untouched);
     // the test/ctl pump is separate.
     if layout_ok && ((cfg.tick_hooks && mp) || pump) {
@@ -346,6 +354,9 @@ fn post_init(via: &str, ret: i32) {
             error!("no main-thread pump hook installed; control channel commands will time out");
         }
         PUMP.store(pump, Ordering::Release);
+        if seam && !test {
+            info!("coop pump: {n} main-thread hooks (co-op work runs every frame; pass-through until host/join)");
+        }
     }
     if ctl_port != 0 {
         commands::register_builtin();
@@ -364,6 +375,37 @@ fn post_init(via: &str, ret: i32) {
     let _ = std::thread::Builder::new().name("kmp-hash".into()).spawn(move || {
         let _ = catch_unwind(|| hash_gate(&ga_path, known));
     });
+}
+
+/// Whether the main-thread pump (SteamManager/Game.Update hooks driving `ctl::drain` and
+/// `coop::tick`) runs: test profiles and the control channel need it, and so does every launch
+/// where the co-op seam is installed (normal players: `coop_hooks = true`, no ctl port).
+pub fn pump_wanted(layout_ok: bool, test: bool, ctl_port: u16, seam_installed: bool) -> bool {
+    layout_ok && (test || ctl_port != 0 || seam_installed)
+}
+
+#[cfg(test)]
+mod pump_tests {
+    use super::pump_wanted;
+
+    #[test]
+    fn normal_launch_with_the_seam_runs_the_pump() {
+        // A player: no test profile, no ctl port, coop seam installed -> co-op must tick.
+        assert!(pump_wanted(true, false, 0, true));
+    }
+
+    #[test]
+    fn normal_launch_without_the_seam_stays_untouched() {
+        assert!(!pump_wanted(true, false, 0, false));
+        assert!(!pump_wanted(false, false, 0, true));
+        assert!(!pump_wanted(false, true, 47100, true));
+    }
+
+    #[test]
+    fn rig_and_ctl_keep_the_pump() {
+        assert!(pump_wanted(true, true, 0, false));
+        assert!(pump_wanted(true, false, 47100, false));
+    }
 }
 
 /// Verifies that `MethodInfo` starts with `methodPointer`, using Player.Start / Player.Update.

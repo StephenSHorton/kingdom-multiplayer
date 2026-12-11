@@ -14,6 +14,10 @@ log_max_kb = 4096
 # Localhost control channel for the test rig (127.0.0.1 only; 0 = off).
 ctl_port = 0
 
+# Co-op hooks: host and join through the game's own online co-op menu. They do nothing until you
+# host or join (the mod's game protocol version keeps vanilla players out). false = vanilla game.
+coop_hooks = true
+
 # Multiplayer player cap for a host (the host counts). Hard limit 12 (one id block per
 # player); higher values are clamped. 8 is the soaked default (docs/SOAK.md).
 max_players = 8
