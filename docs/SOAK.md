@@ -279,5 +279,5 @@ Per fake, steady:
   theirs. The frame rate stayed at the 144 Hz vsync cap throughout, and the main-thread `status`
   round trip stayed under 20 ms.
 - **For the cap:** 3 clients are nowhere near a limit on traffic or frame rate. The next steps are
-  `-Fps 0` with uncapped frames (`-Fps 1000`), to see frame-time headroom, and N up to the id-block
+  uncapped frames (`-Fps 1000`), to see frame-time headroom, and N up to the id-block
   limit (`MAX_SLOT` 11, ids up to 898) with `-MaxPlayers`.
