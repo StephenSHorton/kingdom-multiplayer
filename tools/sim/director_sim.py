@@ -67,12 +67,12 @@ DOC_TIERS = [  # g, speed, k_up, ceil, floor, surge_every
 # Calibrated: g is the pressure slope on top of the expected-power spine (speed dropped).
 # ceil is the knee; above it follow keeps rising at k_tail (soft ceiling) up to ceil_hard.
 CAL_TIERS = [  # g, speed (dropped: always 1), k_up, ceil (knee), floor, surge_every
-    (1.0025, 1.0, 0.50, 1.35, 0.85, 6),
-    (1.0045, 1.0, 0.50, 1.35, 0.85, 6),
-    (1.0055, 1.0, 0.60, 1.40, 0.87, 6),
-    (1.0065, 1.0, 0.65, 1.40, 0.88, 5),
-    (1.0075, 1.0, 0.70, 1.45, 0.90, 4),
-    (1.0085, 1.0, 0.75, 1.50, 0.92, 4),
+    (1.0015, 1.0, 0.50, 1.35, 0.85, 6),
+    (1.0030, 1.0, 0.50, 1.35, 0.85, 6),
+    (1.0038, 1.0, 0.60, 1.40, 0.87, 6),
+    (1.0045, 1.0, 0.65, 1.40, 0.88, 5),
+    (1.0050, 1.0, 0.70, 1.45, 0.90, 4),
+    (1.0052, 1.0, 0.75, 1.50, 0.92, 4),
 ]
 
 
@@ -80,7 +80,9 @@ def base_cfg():
     return dict(
         c0=30.0, n_cap=150, rd_floor=0.6, q_floor=0.15, k_dn=0.25, ema=0.5,
         entity_cap=160, bank_cap=1.5, surge_mult=1.6, quiet_mult=0.75, blood_mult=1.25,
-        stress_hi=1.6,  # sim proxy: a night above this pressure counts as high stress -> next night Quiet
+        stress_hi=1.6,
+        surge_spend=0.6,  # a Surge spends at most this x T from the bank
+        spend_std=0.85,   # share of D a Standard night spends (the rest is banked)  # sim proxy: a night above this pressure counts as high stress -> next night Quiet
     )
 
 
@@ -94,8 +96,9 @@ def doc_cfg():
 
 def cal_cfg(e_ref_table, e_N_table):
     c = base_cfg()
-    c.update(name="CAL", tiers=CAL_TIERS, spine="eref", kappa=1.15, par=0.8, rd_floor=0.8, surge_mult=1.0, e_ref_kind="table", e_ref=e_ref_table,
-             head_T="e_N", e_N=lambda N: e_N_table[N], solo=1.0,
+    c.update(name="CAL", tiers=CAL_TIERS, spine="eref", kappa=1.10, par=0.8, rd_floor=0.8, surge_mult=1.0,
+             surge_spend=0.25, spend_std=0.95, e_ref_kind="table", e_ref=e_ref_table,
+             head_T="e_N", e_N=e_N_closed, e_N_fit=e_N_table, solo=1.0,
              cap_mode="dial_inside", cap_total=3.0, k_tail=0.25, ceil_hard=2.0)
     return c
 
@@ -310,11 +313,11 @@ def run(cfg, tier, crew, N, k0=None, growth=None):
         W_v = vanilla_normal_credits(n) * ramp_vanilla(n) * mult * (1.3 if blood else 1.0)
         D = min(max(T - W_v, cfg["q_floor"] * T), 3 * T)
         if night == "surge":
-            spend = min(bank, 0.6 * T0)
+            spend = min(bank, cfg["surge_spend"] * T0)
             bank -= spend
             D += spend
         else:
-            ratio = 0.6 if night == "quiet" else 0.85
+            ratio = 0.6 if night == "quiet" else cfg["spend_std"]
             bank = min(bank + (1 - ratio) * D, cfg["bank_cap"] * T0)
             D *= ratio
         total = W_v + D
@@ -463,7 +466,10 @@ def pressure_table(cfg, crew, N=2):
     for n in CHECK_NIGHTS:
         lines.append(f"| {n} | " + " | ".join(fmt(c[n - 1]) for c in curves) + " |")
     lose = [first_cross(c, LOSE_LINE) for c in curves]
-    lines.append("| lose line (2.0) crossed | " + " | ".join(str(x) if x else "> 80" for x in lose) + " |")
+    lines.append("| first night standard >= 2.0 | " + " | ".join(str(x) if x else "> 80" for x in lose) + " |")
+    peaks = [[rw["peak"] for rw in run_n(cfg, t, crew, N)] for t in range(6)]
+    pl = [first_cross(c, LOSE_LINE) for c in peaks]
+    lines.append("| first night peak (Surge/blood) >= 2.0 | " + " | ".join(str(x) if x else "> 80" for x in pl) + " |")
     return "\n".join(lines), curves
 
 
@@ -528,13 +534,14 @@ def n_table(cfg, tier=0, crew="ref"):
 
 def cap_table(cfg, tier, n_list=(10, 30, 60, 80)):
     lines = ["| N | dial x Nf (uncapped) | count mult used | " + " | ".join(
-        f"bodies n {n} (vs N=2)" for n in n_list) + " | elite overflow cr n 80 |",
+        f"bodies n {n} (vs N=2; vs Normal vanilla)" for n in n_list) + " | elite overflow cr n 80 |",
              "|---|---|---|" + "---|" * len(n_list) + "---|"]
     base = run_n(cfg, tier, "ref", 2)
     for N in NS:
         rows = run_n(cfg, tier, "ref", N)
         rw = rows[9]
-        cells = [f"{rows[n-1]['bodies']:.0f} (x{rows[n-1]['bodies']/base[n-1]['bodies']:.2f})" for n in n_list]
+        cells = [f"{rows[n-1]['bodies']:.0f} (x{rows[n-1]['bodies']/base[n-1]['bodies']:.2f}; "
+                 f"x{rows[n-1]['bodies']/max(rows[n-1]['normal_bodies'], 1e-9):.1f})" for n in n_list]
         lines.append(f"| {N} | {rw['uncapped']:.2f} | {rw['mult']:.2f} | " + " | ".join(cells)
                      + f" | {rows[79]['overflow']:.0f} |")
     return "\n".join(lines)
@@ -553,22 +560,27 @@ def crew_power_table(cfg):
 
 def checks(cfg):
     out = []
-    # (a) Dusk ref band 1.2-1.6 from n 10 to 60; each tier >= the one below; strong crew at Last
-    # Light under the lose line until at least n 45 and crossing it by n 60-80 (it must still end)
+    # (a) Dusk ref: standard nights 20-60 in ~1.2-1.6 (the 5 eased nights after a landing left out),
+    # and no fought night (Surge, blood moon) at the 2.0 lose line before night 60 (any-crown loss);
+    # every tier at least as hard as the one below; Last Light strong crew's first fought night at
+    # 2.0 falls in nights 45-60
     curves = {(t, c): smooth_std(run_n(cfg, t, c, 2)) for t in range(6) for c in CREWS}
+    peaks = {(t, c): [rw["peak"] for rw in run_n(cfg, t, c, 2)] for t in range(6) for c in ("ref", "strong")}
     ref0 = curves[(0, "ref")]
-    # nights 20-60, leaving out the 5 eased nights after each landing (Rd < 1)
     band = [ref0[k] for k in range(19, 60) if island_day(k + 1)[1] > 5]
     eased = [ref0[k] for k in range(19, 60) if island_day(k + 1)[1] <= 5]
     lo, hi = min(band), max(band)
-    a1 = lo >= 1.2 - 0.05 and hi <= 1.6 + 0.05
+    pk0 = max(peaks[(0, "ref")][4:60])
+    a1 = lo >= 1.15 and hi <= 1.6 and pk0 < LOSE_LINE
     a2 = all(curves[(t, "ref")][k] >= curves[(t - 1, "ref")][k] - 1e-9 for t in range(1, 6) for k in range(10, 80))
-    ll = first_cross(curves[(5, "strong")], LOSE_LINE)
-    a3 = ll is None or ll >= 45
+    ll = first_cross(peaks[(5, "strong")], LOSE_LINE)
+    lls = first_cross(curves[(5, "strong")], LOSE_LINE)
+    a3 = ll is not None and 45 <= ll <= 60
     out.append(("a", a1 and a2 and a3,
-                f"Dusk ref pressure n20-60 in [{lo:.2f}, {hi:.2f}] (want 1.2-1.6 +-0.05; eased landing nights "
-                f"{min(eased):.2f}-{max(eased):.2f}); tiers ordered: {a2}; "
-                f"Last Light strong crew crosses {LOSE_LINE} at night {ll or '>80'} (want >= 45)"))
+                f"Dusk ref standard nights 20-60 in [{lo:.2f}, {hi:.2f}] (want 1.15-1.6; eased landing nights "
+                f"{min(eased):.2f}-{max(eased):.2f}), worst fought night to 60 {pk0:.2f} (want < 2.0); "
+                f"tiers ordered: {a2}; Last Light strong crew: first fought night >= 2.0 is night {ll or '>80'} "
+                f"(want 45-60), first standard night {lls or '>80'}"))
     # (b) no pin before n 25 for the reference crew at any tier (and report strong)
     pins = [first_pin(run_n(cfg, t, "ref", 2)) for t in range(6)]
     spins = [first_pin(run_n(cfg, t, "strong", 2)) for t in range(6)]
@@ -584,8 +596,11 @@ def checks(cfg):
     unc = max(rw["uncapped"] for N in NS for rw in run_n(cfg, 0, "ref", N))
     worst_b = max(rw["bodies"] for N in NS for t in range(6) for rw in run_n(cfg, t, "ref", N))
     d = worst <= cfg["cap_total"] + 1e-9 and worst_b <= cfg["entity_cap"] + 1e-6
-    out.append(("d", d, f"max count multiplier used {worst:.2f} (uncapped {unc:.2f}, cap_total {cfg['cap_total']}); "
-                        f"max bodies any tier/N {worst_b:.0f} (entity_cap {cfg['entity_cap']})"))
+    r6 = [run_n(cfg, 0, "ref", 6)[k]["bodies"] / run_n(cfg, 0, "ref", 2)[k]["bodies"] for k in range(9, 60)]
+    out.append(("d", d, f"vanilla count multiplier used <= {worst:.2f} (uncapped {unc:.2f}, cap_total {cfg['cap_total']}); "
+                        f"director appends bounded only by entity_cap {cfg['entity_cap']} (max bodies {worst_b:.0f}); "
+                        f"bodies N=6 / N=2 on nights 10-60: median {sorted(r6)[len(r6) // 2]:.2f}, range {min(r6):.2f}-{max(r6):.2f} "
+                        f"(e_N ratio {cfg['e_N'](6):.2f})"))
     return out
 
 
@@ -613,6 +628,7 @@ def main():
     p("|---|" + "---|" * 17)
     p("| E_ref | " + " | ".join(f"{table[n]:.0f}" for n in range(1, 81, 5)) + f" | {table[80]:.0f} |\n")
     p("e_N fitted from the crew model (mean P_lag(N)/P_lag(2) over nights 10-60) vs the closed form 1 + 0.23(N-2) (0.72 solo), and the old forms:\n")
+    p("The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitted column is the evidence for it.\n")
     p("| N | fitted e_N | closed form | old e_N 1+0.35(N-2) | rules.rs Nf regular | Nf blend std / blood |")
     p("|---|---|---|---|---|---|")
     for N in NS:
@@ -648,6 +664,27 @@ def main():
         p(cap_table(cfg, 0) + "\n")
         p("### Bodies and the count cap, reference crew, Last Light\n")
         p(cap_table(cfg, 5) + "\n")
+    p("## Generated: Surge-peak variants (CAL otherwise)\n")
+    p("Peak = the worst night actually fought (Surge or blood moon). Under any-crown loss these nights decide runs.\n")
+    first_fit = [(1.0025, 1.0, 0.50, 1.35, 0.85, 6), (1.0045, 1.0, 0.50, 1.35, 0.85, 6),
+                 (1.0055, 1.0, 0.60, 1.40, 0.87, 6), (1.0065, 1.0, 0.65, 1.40, 0.88, 5),
+                 (1.0075, 1.0, 0.70, 1.45, 0.90, 4), (1.0085, 1.0, 0.75, 1.50, 0.92, 4)]
+    variants = [("chosen: spend 0.25 (bank 5%), kappa 1.10", {}),
+                ("first fit: spend 0.6 (bank 15%), kappa 1.15, g 1.0025-1.0085",
+                 {"surge_spend": 0.6, "spend_std": 0.85, "kappa": 1.15, "tiers": first_fit}),
+                ("spend 0.4 (bank 10%), kappa 1.10", {"surge_spend": 0.4, "spend_std": 0.90})]
+    p("| variant | crew | row | " + " | ".join(TIER_NAMES) + " |")
+    p("|---|---|---|" + "---|" * 6)
+    for nm, ov in variants:
+        cf = dict(cal)
+        cf.update(ov)
+        for crew in ("ref", "strong"):
+            runs = [run_n(cf, t, crew, 2) for t in range(6)]
+            p(f"| {nm} | {crew} | standard n 45 | " + " | ".join(fmt(rr[44]['pi']) for rr in runs) + " |")
+            p(f"| {nm} | {crew} | peak n 41-60 | " + " | ".join(fmt(max(rw['peak'] for rw in rr[40:60])) for rr in runs) + " |")
+            p(f"| {nm} | {crew} | first standard >= 2.0 | " + " | ".join(str(first_cross([rw['pi'] for rw in rr], LOSE_LINE) or "> 80") for rr in runs) + " |")
+            p(f"| {nm} | {crew} | first peak >= 2.0 | " + " | ".join(str(first_cross([rw['peak'] for rw in rr], LOSE_LINE) or "> 80") for rr in runs) + " |")
+    p("")
     p("## Generated: crew power (CAL, Dusk)\n")
     p(crew_power_table(cal) + "\n")
     p("## Generated: sensitivity (crew income x0.8 and x1.25, E_ref and e_N kept from the x1.0 fit)\n")

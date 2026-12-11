@@ -123,7 +123,7 @@ D = clamp(T − W_v,  q_floor · T,  D_max)          // what the director spends
 | `e_N(N)` | The one headcount curve (§3.3), the same as on E, so N cancels in T/E and pressure is equal across crew sizes. `W_v` carries `rules.rs`' per-category factors on vanilla bodies; the director only tops up to T. Replaces the old `Nf` on T and the separate `solo` 0.85 (now `e_N(1)` = 0.72). | fitted (DIFFICULTY-SIM) |
 | `Rd(d)` | `max(GetWaveRampupMultiplier(multiplierDay), rd_floor)`. Eases the first nights after each landing, without vanilla's 0.2 dip. Writs and most of the army sail along, so standing power drops only about 25% at a landing; 0.6 over-eased (DIFFICULTY-SIM). | `rd_floor` 0.8 |
 | `n` | **Run nights survived** (the clock for the whole run), capped at `n_cap`. It is not days on the current island. | `n_cap` 150 |
-| `S_tier(n)` | `κ · E_ref(n) · g[tier]^(n−1)`: the expected power of the reference crew times the step's pressure slope. `g` is pure slope; there is no `speed` term. | `κ` 1.15 credits per expected power point |
+| `S_tier(n)` | `κ · E_ref(n) · g[tier]^(n−1)`: the expected power of the reference crew times the step's pressure slope. `g` is pure slope; there is no `speed` term. | `κ` 1.10 credits per expected power point |
 | `follow` | The power term (§3.3) | |
 | `m_night` | Night type (§4.1) | |
 | `q_floor` | The director always buys at least this much quality, even on blood moons where `W_v ≥ T`. It spends that as conversions, never removing enemies. | 0.15 |
@@ -162,7 +162,7 @@ The response is asymmetric:
 
 **Count each power once.** A card's `power_weight` covers only the part of its effect that `P_army`, `P_def` and `P_steed` can't see (stat buffs, abilities, rule changes). A card that grants five archers has weight 0 for those archers, because `P_army` already counts them. This is the single channel the printed threat (§3.4) comes from, so no card is taxed twice.
 
-`E_ref` is a table fitted from tier-0 reference-crew telemetry (§9). Until then it is the sim's fitted table in [DIFFICULTY-SIM.md](DIFFICULTY-SIM.md) (about 5 / 64 / 122 / 183 / 240 / 290 / 355 at nights 1 / 11 / 21 / 31 / 46 / 61 / 80, flat after 80). The old `20 · 1.05^n` sat 2-4× below a plain crew's P, which pinned the rubber band by night 11. `e_N(N) = 1 + 0.23·(N−2)` for N ≥ 2 and 0.72 solo, fitted from the sim's crew model (N personal writs per draft, one kingdom writ, income about √N). It expects the extra picks and builders more players bring, and the same curve is on T, so headcount is counted once and cancels.
+`E_ref` is a table fitted from tier-0 reference-crew telemetry (§9). Until then it is the sim's fitted table in [DIFFICULTY-SIM.md](DIFFICULTY-SIM.md) (about 5 / 65 / 122 / 186 / 245 / 297 / 366 at nights 1 / 11 / 21 / 31 / 46 / 61 / 80, flat after 80). The old `20 · 1.05^n` sat 2-4× below a plain crew's P, which pinned the rubber band by night 11. `e_N(N) = 1 + 0.23·(N−2)` for N ≥ 2 and 0.72 solo, fitted from the sim's crew model (N personal writs per draft, one kingdom writ, income about √N). It expects the extra picks and builders more players bring, and the same curve is on T, so headcount is counted once and cancels.
 
 ### 3.4 What each writ gives the director (interface with AUGMENTS)
 
@@ -215,19 +215,23 @@ From [DIFFICULTY-SIM.md](DIFFICULTY-SIM.md) (`python -I tools/sim/director_sim.p
 
 | Run night n | Dusk | Nightfall | Gloam | Blackwater | Hollow Moon | Last Light |
 |---|---|---|---|---|---|---|
-| 10 | 1.22 | 1.24 | 1.25 | 1.34 | 1.36 | 1.45 |
-| 20 | 1.18 | 1.23 | 1.26 | 1.33 | 1.35 | 1.42 |
-| 30 | 1.43 | 1.52 | 1.57 | 1.72 | 1.79 | 1.94 |
-| 45 | 1.48 | 1.64 | 1.72 | 1.90 | 2.00 | 2.19 |
-| 60 | 1.59 | 1.83 | 1.96 | 2.21 | 2.37 | 2.63 |
-| first night at 2.0 | > 80 | 78 | 61 | 48 | 42 | 42 |
+| 10 | 1.16 | 1.17 | 1.18 | 1.26 | 1.27 | 1.34 |
+| 20 | 1.11 | 1.14 | 1.16 | 1.22 | 1.23 | 1.28 |
+| 30 | 1.33 | 1.39 | 1.43 | 1.56 | 1.58 | 1.68 |
+| 45 | 1.36 | 1.46 | 1.52 | 1.66 | 1.70 | 1.80 |
+| 60 | 1.44 | 1.60 | 1.69 | 1.87 | 1.94 | 2.06 |
+| worst fought night, n 41-60 | 1.80 | 2.00 | 2.12 | 2.20 | 2.25 | 2.40 |
+| first standard night at 2.0 | > 80 | > 80 | > 80 | 78 | 67 | 60 |
+| **first fought night at 2.0** (ref / strong) | > 80 / > 80 | 60 / > 80 | 60 / 78 | 43 / 62 | 43 / 61 | 25 / 50 |
+
+**Under any-crown loss the fought night decides**: a Surge or blood moon is where a crown goes. The lose line is therefore read on the worst fought night, not on the standard-night value.
 
 Read with the crew profiles:
-- A **weak** crew (r 0.55-0.75) reaches 2.0 by night 24 at Dusk and loses early.
-- A **strong** crew (r about 1.2) sits about 10% under the reference. At Last Light it reaches 2.0 on night 49.
+- A **weak** crew (r 0.55-0.75) peaks over 2.0 on its first blood moon at Dusk and reaches 2.0 on standard nights by night 24. It loses early.
+- A **strong** crew (r about 1.2) sits about 10% under the reference. At Last Light its first fought night at 2.0 is night 50.
 - A **high-roll** crew (r about 1.5, past the knee at times) sits about 17% under the reference and still climbs from 1.0 to 1.3 at Dusk.
 - Island 2 onward reads higher than island 1: each landing resets the defence, while threat (on `n`) does not reset. The five nights after a landing are eased by `Rd`.
-- **Surge and blood-moon nights peak at about 1.6-1.7× these values** (2.3-2.7 on Dusk). Under any-crown loss those peaks decide runs. Whether a warned peak of that size is fair is the first playtest question (§9.5; DIFFICULTY-SIM §5).
+- Surge and blood-moon nights peak at about 1.3× these values. How spiky Surges should be is the first playtest question (§9.5; DIFFICULTY-SIM §5 shows `surge_spend` 0.4 and 0.6).
 
 ---
 
@@ -239,7 +243,7 @@ Read with the crew profiles:
 |---|---|---|
 | Quiet | 0.75 | After a high-stress night (§4.3), unless a Greedmark forced a Surge |
 | Standard | 1.0 | Default |
-| Surge | 1.0 + bank spend (at most 0.6·T, so a Surge is at most 1.6·T) | Every `surge_every[tier]` nights (seeded ±1 jitter), or the first night after the bank reaches 1.2·T. Telegraphed. From Hollow Moon it may come from both sides. The bank *is* the Surge: an extra ×1.6 on top double-counted it. |
+| Surge | 1.0 + bank spend (at most `surge_spend`·T = 0.25·T, so a Surge is at most 1.25·T; Standard nights bank 5% of D) | Every `surge_every[tier]` nights (seeded ±1 jitter), or the first night after the bank reaches 1.2·T. Telegraphed. From Hollow Moon it may come from both sides. The bank *is* the Surge. The old ×1.6 plus a 0.6·T spend made Surges about 2.2·T, and under any-crown loss every crew in the sim lost on its first Surge of island 2 (DIFFICULTY-SIM). |
 | Forced Surge | as Surge | A Greedmark's price (table below). An extra Surge: it overrides Quiet and does not move the `surge_every` timer. |
 | Blood moon | 1.25 on top of the vanilla boss wave | The vanilla schedule. Red-moon **frequency** is not a lever until DIFF-LEVERS §8.2 passes. |
 
@@ -256,8 +260,8 @@ A forced Surge spends the bank like any Surge, enters stress and the log once, a
 
 ### 4.2 Bank
 
-- A non-Surge night banks `(1 − spend_ratio)·D`: `spend_ratio` is 0.85 on Standard and 0.6 on Quiet.
-- A Surge spends `min(bank, 0.6·T)`.
+- A non-Surge night banks `(1 − spend_ratio)·D`: `spend_ratio` is 0.95 on Standard (`spend_std`; at 0.85 the bank kept reaching 1.2·T and set off Surges every 1-3 nights) and 0.6 on Quiet.
+- A Surge spends `min(bank, surge_spend·T)`, with `surge_spend` 0.25.
 - The bank is capped at `bank_cap·T`: 1.5, or 2.0 at Last Light. Credits over the cap are lost, so a crew can't stockpile one unwinnable night.
 
 ### 4.3 Stress relief (timing only)
@@ -276,7 +280,7 @@ At dawn the director scores the night:
 
 At dawn the host sends `director_forecast` on `MOD_RELIABLE`. It is also part of join catch-up. It carries:
 - the night type;
-- 1 to 5 threat pips from tonight's pressure index `π = T_tonight / (P_lag · par)`, `par` = 0.8 credits per point: 1 pip below 1.0, 2 below 1.3, 3 below 1.6, 4 below 2.0, 5 at 2.0 or more;
+- 1 to 5 threat pips from tonight's planned threat, night type included, against the power measured at dawn: `π_f = T_tonight / (P_dawn · par)`, `par` = 0.8 credits per point (the same index as §3.6, with dawn power standing in for the power that will stand at night): 1 pip below 1.0, 2 below 1.3, 3 below 1.6, 4 below 2.0, 5 at 2.0 or more;
 - the side or sides;
 - a silhouette icon for every kind that is new to this run tonight.
 
@@ -383,14 +387,14 @@ Elites are always recoloured with palette colours and never scaled: one of their
 
 | # | Name | Rule added | `g` | `k_up` / knee `ceil` | `floor` | elite share / max mods | `convert_max` | `surge_every` |
 |---|---|---|---|---|---|---|---|---|
-| 0 | **Dusk** | Base: VeryHard dials (regular ×2.0, boss ×1.1, crusher ×1.1, portal HP +60, masked troll HP +3, 5 berry bushes, map +32 on new islands); the director on; elites from n 6 | 1.0025 | 0.5 / 1.35 | 0.85 | 10% / 1 | 35% | 6 |
-| 1 | **Nightfall** | **Slope**: the schedule grows faster; early nights read the same | 1.0045 | 0.5 / 1.35 | 0.85 | 10% / 1 | 35% | 6 |
-| 2 | **Gloam** | **Quality**: elites can roll 2 modifiers; elites from n 4; Flameproof, Mending and Dusk Runner unlock | 1.0055 | 0.6 / 1.4 | 0.87 | 18% / 2 | 45% | 6 |
-| 3 | **Blackwater** | **Economy squeeze**: farm and hunt payouts ×0.8 (min 1), merchant ×0.75; in the draft, reroll price +1, skip pays 1 coin instead of 3, Greedmarks on 35% of screens instead of 20% | 1.0065 | 0.65 / 1.4 | 0.88 | 18% / 2 | 45% | 5 |
-| 4 | **Hollow Moon** | **Behaviour**: Surges can come from both sides; behaviour kinds 6 nights earlier; Bannerbearer allowed | 1.0075 | 0.7 / 1.45 | 0.9 | 25% / 2 | 55% | 4 |
-| 5 | **Last Light** | **Endgame**: 3-modifier champions; bosses start +1 level; day length ×0.85 (`secondsPerInGameHour`); bank cap 2.0·T; stress relief at most once per 12 nights; in the draft, no Gem pity and skip pays nothing | 1.0085 | 0.75 / 1.5 | 0.92 | 30% / 3 | 60% | 4 |
+| 0 | **Dusk** | Base: VeryHard dials (regular ×2.0, boss ×1.1, crusher ×1.1, portal HP +60, masked troll HP +3, 5 berry bushes, map +32 on new islands); the director on; elites from n 6 | 1.0015 | 0.5 / 1.35 | 0.85 | 10% / 1 | 35% | 6 |
+| 1 | **Nightfall** | **Slope**: the schedule grows faster; early nights read the same | 1.0030 | 0.5 / 1.35 | 0.85 | 10% / 1 | 35% | 6 |
+| 2 | **Gloam** | **Quality**: elites can roll 2 modifiers; elites from n 4; Flameproof, Mending and Dusk Runner unlock | 1.0038 | 0.6 / 1.4 | 0.87 | 18% / 2 | 45% | 6 |
+| 3 | **Blackwater** | **Economy squeeze**: farm and hunt payouts ×0.8 (min 1), merchant ×0.75; in the draft, reroll price +1, skip pays 1 coin instead of 3, Greedmarks on 35% of screens instead of 20% | 1.0045 | 0.65 / 1.4 | 0.88 | 18% / 2 | 45% | 5 |
+| 4 | **Hollow Moon** | **Behaviour**: Surges can come from both sides; behaviour kinds 6 nights earlier; Bannerbearer allowed | 1.0050 | 0.7 / 1.45 | 0.9 | 25% / 2 | 55% | 4 |
+| 5 | **Last Light** | **Endgame**: 3-modifier champions; bosses start +1 level; day length ×0.85 (`secondsPerInGameHour`); bank cap 2.0·T; stress relief at most once per 12 nights; in the draft, no Gem pity and skip pays nothing | 1.0052 | 0.75 / 1.5 | 0.92 | 30% / 3 | 60% | 4 |
 
-The steps cycle through slope, quality, economy, behaviour and endgame, so no single build answers all of them. `g` is the slope on top of `E_ref` (§3.2), so 1.0025-1.0085 is the whole climb; there is no `speed` column any more. The values come from the sim (DIFFICULTY-SIM); §3.6 shows the result.
+The steps cycle through slope, quality, economy, behaviour and endgame, so no single build answers all of them. `g` is the slope on top of `E_ref` (§3.2), so 1.0015-1.0052 is the whole climb; the upper steps lean on their own rules (economy, behaviour, elites) and `k_up` more than on slope; there is no `speed` column any more. The values come from the sim (DIFFICULTY-SIM); §3.6 shows the result.
 
 - **Unlock.** Clearing island 3 on a tier unlocks the next one (the threshold is a config key). Unlocks are stored in the mod's own profile file, never in the game save.
 - **Choosing.** The tier is chosen by the host with the Coinfall toggle when the campaign is created (`[director] tier` until a menu exists, AUGMENTS §2.8) and shown to every peer. It is locked for the campaign, because the map and berry dials apply at island load. AUGMENTS' earlier four Hunger tiers are folded into this ladder; there is no second difficulty setting.
@@ -441,7 +445,7 @@ The steps cycle through slope, quality, economy, behaviour and endgame, so no si
 [director]
 enabled = true
 tier = 0              # 0 Dusk .. 5 Last Light, locked at campaign creation, stored in the sidecar
-kappa = 1.15          # credits per expected power point (replaces c0)
+kappa = 1.10          # credits per expected power point (replaces c0)
 par = 0.8             # pressure index anchor, credits per standing power point
 n_cap = 150
 rd_floor = 0.8
@@ -454,7 +458,9 @@ cap_total = 3.0       # on dial x Nf x tier_volume, per category
 entity_cap = 160      # live Greed, vanilla + director
 stress_hi = 12.0
 bank_cap = 1.5
-surge_mult = 1.0      # a Surge is 1.0 x T plus the bank (bank spend <= 0.6 x T)
+surge_mult = 1.0      # a Surge is 1.0 x T plus the bank
+surge_spend = 0.25    # bank spend per Surge, x T
+spend_std = 0.95      # share of D a Standard night spends; the rest is banked
 quiet_mult = 0.75
 seed = 0              # 0 = derive from the campaign seed
 # [director.tiers.N]   g, k_up, ceil, floor, elite_share, max_mods, convert_max, surge_every
@@ -555,7 +561,7 @@ The work is named by piece. Gates follow ECOSYSTEM §3-4: RC = the M5/M6 re-proo
 |---|---|---|---|---|
 | D1 | Re-read the 27314101 assets (`DifficultyData`, `Wave` curves, rampup, enemy stats) on a copy; trace the `AddEnemies` rounding helper | none | now | no |
 | D2 | `director` crate module: pure planning (T, follow, bank, purchases, remainder RNG), with unit and property tests | none | now | no |
-| D3 | `director-sim` offline binary, the three crews, the §3.6 table | D2 | now | no |
+| D3 | `director-sim` offline binary: the Rust port of `tools/sim/director_sim.py` (weak, reference, strong and high-roll crews), the §3.6 table | D2 | now | no |
 | D4 | Power readers (`Kingdom` sets, wall and tower levels) + probes for pikeman/worker completeness and tower HP | D1 | now (host/solo) | no |
 | D5 | Hook glue: `AddEnemies` product + `cap_total`, `GetEnemies` postfix conversions, `Instantiate` postfix, side table, despawn restore, entity cap | D2, `rules.rs` | after RC; R3 multiplexer (the director's `AddEnemies` and `GetEnemies` hooks share targets with `rules.rs`), unless they are called from inside `rules.rs`' own detours | no |
 | D6 | Route A kinds (Sapper, Pilferer, Shieldbearer, Splitter first; then Hookflyer, Dusk Runner, Broodmother) and modifiers; host-side behaviour only | D5 | after RC | no |
