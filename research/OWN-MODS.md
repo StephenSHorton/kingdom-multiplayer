@@ -1,10 +1,10 @@
 # What Stephen's earlier multiplayer mods teach this project
 
 Sources (read-only):
-- `C:/Users/4step/projects/pitt-multiplayer`: Project P.I.T.T., a Godot 4.7.2 / GDScript game, Steam co-op for up to 10 players.
-- `C:/Users/4step/projects/ww-multiplayer-v030`: Wind Waker on Dolphin, with a Go app, a TCP server and injected PowerPC C.
-- `C:/Users/4step/projects/fc6-coop`: raising Far Cry 6's 2-player co-op cap, using a Rust proxy DLL.
-- `C:/Users/4step/projects/Rimworld-Multiplayer`: Stephen's fork of the lockstep RimWorld MP mod, used here only for the lockstep tradeoff.
+- `~/projects/pitt-multiplayer`: Project P.I.T.T., a Godot 4.7.2 / GDScript game, Steam co-op for up to 10 players.
+- `~/projects/ww-multiplayer-v030`: Wind Waker on Dolphin, with a Go app, a TCP server and injected PowerPC C.
+- `~/projects/fc6-coop`: raising Far Cry 6's 2-player co-op cap, using a Rust proxy DLL.
+- `~/projects/Rimworld-Multiplayer`: Stephen's fork of the lockstep RimWorld MP mod, used here only for the lockstep tradeoff.
 
 Paths below are relative to each repo's root unless written out in full.
 

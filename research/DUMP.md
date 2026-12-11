@@ -47,7 +47,7 @@ Where things ran from:
 - Dumper runs started from the session scratchpad directory, so the tools' `Plugins` lookup did not pick up anything from the project. The exceptions are the first `--help`/`--list-*` calls of the pre-release Cpp2IL, which ran from the project root and loaded no plugins.
 - The Cpp2IL source patch (a Python string replace) and `dotnet build` ran inside the clone in `tools-dl/cpp2il-src/Cpp2IL`. That is the clone we build, so it had to.
 - Dumper runs, the ILSpy runs and the ISIL annotation went through `hearth run --`. The second (incremental) `dotnet build` and the index scripts ran directly, one at a time.
-`G="C:/Program Files (x86)/Steam/steamapps/common/Kingdom Two Crowns"`, `D=C:/Users/4step/projects/kingdom-multiplayer/dump`.
+`G="C:/Program Files (x86)/Steam/steamapps/common/Kingdom Two Crowns"`, `D=~/projects/kingdom-multiplayer/dump`.
 
 1. **Il2CppInspectorRedux 2026.2** (LukeFZ, commit 6df17ad, release asset `Il2CppInspectorRedux.Legacy.CLI-win-x64.zip`, in `tools-dl/il2cppinspectorredux-legacy-2026.2/`). Its README lists support for "29/29.1/31/35/38/39/104/105/106/...". It loaded v39 fine and found CodeRegistration at 0x18A78C570 and MetadataRegistration at 0x18BE01BE0.
    - C# output (`types.cs`) **crashes**: NullReferenceException in `TypeInfo.GetAllTypeReferences` on a property. See the property bug below.
