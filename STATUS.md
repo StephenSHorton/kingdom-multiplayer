@@ -88,3 +88,10 @@ Read research/RESEARCH.md and memory note kingdom-multiplayer-project first.
   - `enum_cb` (extern "system", test mode only) has no catch_unwind: a panic there aborts the process (simple code, low risk).
   - A managed exception unwinding through a hook frame (C-unwind) is still unexercised live.
 - INSTALL STATE after verification: game folder `version.dll` = verifier build sha256 5a766ee25a2741fc066df42edb9478aa90d6f1de52706b671ccc8ea012ffa8e3 (left installed for M3; supersedes 8591293a...). `rigbin/kmp-rig.exe` refreshed from the same tree. Stephen's kmp.toml untouched.
+
+## M8 packaging notes (2026-12-11, partial: soak/player cap still open)
+- `tools/install.ps1` / `uninstall.ps1` / `common.ps1` (+ `Install.bat`/`Uninstall.bat`, default config `tools/kmp.default.toml`, tick hooks off). Finds the game via libraryfolders.vdf (or `-GameDir`), refuses while the game runs, refuses a foreign `version.dll` (`-Force` backs it up, uninstall restores it), replaces an older kmp build (marker bytes `kingdom-multiplayer`), writes kmp.toml only if absent, records files + sha256 + backups in `<game>/kingdom-multiplayer.install.json`; uninstall removes only unchanged recorded files. `-DryRun`, `-HomeDir`, `-ProcessName` exist for tests.
+- `tools/test-install.ps1`: 35 checks against a fake Steam library/game/home in %TEMP% (never the real game).
+- `tools/check_game_code_overlap.py --self-test`: tracked files vs dump/ilspy-cs + cpp2il-diffable-cs (3+ consecutive shared code lines fail; declaration-only runs fail at 25); also requires dump/ref/tools-dl/decomp/target/dist gitignored and untracked. Missing dump/ = fail. Current tree: 0 shared runs.
+- `tools/release.ps1`: build -> overlap -> contract -> cargo test -> installer test -> `dist/kingdom-multiplayer-<ver>.zip` (gitignored, not published). README.md (AI disclosure, host/join + MP config keys TODO) and LICENSE (MIT, as pitt).
+- Real game folder was NOT installed into by these scripts: it still holds the hand-copied verifier build 5a766ee2... without an install record. Running `Install.bat` would adopt it as ours (no backup) and add the record.

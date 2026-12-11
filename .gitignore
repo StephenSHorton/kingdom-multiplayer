@@ -4,3 +4,5 @@ ref/
 *.log
 target/
 tools-dl/
+dist/
+__pycache__/

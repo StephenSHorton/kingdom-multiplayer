@@ -1,0 +1,19 @@
+# kingdom-multiplayer config (kmp.toml)
+# Lives in %LOCALAPPDATA%\kingdom-multiplayer\kmp.toml. Install.bat writes this file
+# only if none exists; uninstall leaves it alone if you edited it.
+
+# enabled = false turns the mod into a plain version.dll proxy (game runs vanilla).
+enabled = true
+# Mute game audio (used by the test rig; leave false to play).
+mute_audio = false
+# Loader self-test: log a once-per-second counter from engine Update hooks.
+tick_hooks = false
+tick_methods = ["SteamManager.Update", "Game.Update", "Menu.Update"]
+# Log rotation threshold in KiB (logs\kmp.log, keeps 3).
+log_max_kb = 4096
+# Localhost control channel for the test rig (127.0.0.1 only; 0 = off).
+ctl_port = 0
+
+# TODO (multiplayer keys, not read yet; final names land with the host/join UI):
+# player_cap = 4             # most players a host accepts
+# difficulty_scale = 1.0     # host-side: how much enemy waves grow per extra player
