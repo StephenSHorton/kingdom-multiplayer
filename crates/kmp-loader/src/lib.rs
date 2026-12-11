@@ -14,6 +14,7 @@ pub mod builds;
 pub mod commands;
 pub mod config;
 pub mod contract;
+pub mod coop;
 pub mod ctl;
 pub mod detour;
 mod exports;
@@ -67,6 +68,16 @@ pub fn build_json() -> json::Json {
         None => json::Json::obj().with("gate", "pending"),
     };
     j.with("loader_version", VERSION).with("loader_sha256", SELF_SHA.get().cloned())
+}
+
+/// GameAssembly.dll sha256 once the build gate hashed it.
+pub fn build_sha() -> Option<String> {
+    BUILD_INFO.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|(_, _, sha)| sha.clone()).filter(|s| !s.is_empty())
+}
+
+/// Configured player cap for a kmp host.
+pub fn config_max_players() -> u16 {
+    SHARED.get().map(|s| s.cfg.max_players.clamp(2, 64) as u16).unwrap_or(4)
 }
 
 pub fn total_ticks() -> u64 {
@@ -301,6 +312,12 @@ fn post_init(via: &str, ret: i32) {
             }
         }
     }
+    if layout_ok && (test || cfg.coop_hooks) {
+        match unsafe { coop::install(&shared.rt) } {
+            Ok(n) => info!("coop seam: {n} hooks installed (pass-through until host/join)"),
+            Err(e) => error!("coop seam: install failed: {e}; host/join disabled"),
+        }
+    }
     let pump = layout_ok && (test || ctl_port != 0);
     if layout_ok && (cfg.tick_hooks || pump) {
         let mut methods = cfg.tick_methods.clone();
@@ -523,6 +540,7 @@ fn on_tick(i: usize) {
                     testmode::tick(&s.rt);
                 }
                 commands::maybe_quit(&s.rt);
+                coop::tick(&s.rt);
             }
         }
         if !s.cfg.tick_hooks && !test {

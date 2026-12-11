@@ -18,7 +18,7 @@ Read research/RESEARCH.md and memory note kingdom-multiplayer-project first.
 ## Milestones
 - [x] M1 loader (independently VERIFIED 2026-12-11, see Verified notes): loads in real game, MethodInfo layout verified, one hook fires, contract check passes (2026-12-11, see M1 notes)
 - [x] M2 rig (independently VERIFIED 2026-12-11, see Verified notes): localhost command channel, multi-instance launcher, save isolation, cloud/achievement stubs in test mode, per-instance RAM measured (2026-12-11, see M2 notes)
-- [ ] M3 vanilla 2P over our transport (loopback) + traffic capture
+- [x] M3 vanilla 2P over our transport (loopback) + traffic capture (proven live 2026-12-11, see M3 notes)
 - [ ] M4 third peer: per-peer catch-up flags + playerTwo swap spike
 - [ ] M5 relay + puppet monarchs, N players
 - [ ] M6 rules: any-crown loss, all-aboard boat, dog/steed host only, difficulty scaling
@@ -70,6 +70,19 @@ Read research/RESEARCH.md and memory note kingdom-multiplayer-project first.
   - A normal (non-test) launch with this build. Same code path as M1 plus inert additions.
 - INSTALL STATE: `version.dll` M2 build (sha256 8591293a3577648193408ee3d9faed976cde99bb833be874e6164008852544fc) installed in the game folder for M3. Stephen's `%LOCALAPPDATA%/kingdom-multiplayer/kmp.toml` unchanged (tick hooks off, no ctl_port) so normal launches stay inert. Test profiles live in `%LOCALAPPDATA%/kingdom-multiplayer/profiles/rig*` (rig0 holds a copy of the backup global-v35; rig1/rig2 empty); rig runs in `.../rig/run-*`; a copy of kmp-rig.exe in `.../rigbin`. Delete `version.dll` to return to vanilla.
 
+## M3 notes (vanilla 2P over our transport, proven live 2026-12-11)
+- Seam: detours on the Steamworks.NET P2P wrappers (SendP2PPacket, IsP2PPacketAvailable, ReadP2PPacket, GetP2PSessionState, Accept/CloseP2PSessionWithUser, GetLobbyOwner, GetNumLobbyMembers, GetLobbyMemberByIndex, LeaveLobby) + SteamNetworkConnection.Send for per-message capture. Packets to synthetic Steam ids ride kmp-net GAME (reliable ordered); pass-through otherwise. Host/join call the game's own OnP2PSessionRequested / OnLobbyEntered with a synthetic lobby, no Steam lobby UI. Decision + details: docs/design/TRANSPORT-SEAM.md. Code: crates/kmp-loader/src/coop.rs (kmp-loader now depends on kmp-net, path dep). Installed at post_init only with a test profile or `coop_hooks = true` (new kmp.toml keys `coop_hooks` default false, `max_players` default 4).
+- ctl: `newgame`, `host`, `join`, `move`, `net`, `latehook`, `timescale`, `invoke`; `status.coop`. `kmp-rig shot <i>` (PrintWindow, no focus change). docs/TESTING.md has the two-instance recipe.
+- LIVE PROOF (runs run-1796983435, run-1796983806, run-1796984616, run-1796985066; the last on the installed build):
+  - both instances `newgame` -> RunningGame in 4 select presses; instance 0 `host` -> `join_available` true; instance 1 `join` -> kmp welcome -> game join path; client Player.log "Successfully received world sync data from host" then "Successfully caught up to host!"; host Player.log "Client connected!", "Catchup Complete!"; host status `client_present` + `client_caught_up` true, router `host_hasClientCaughtUp` true; kmp `net` peer caught_up true, 0 violations, 0 send errors.
+  - `move dx=12` on instance 1: client P2 x -79 -> -66.94; host status P2 x -78.98 -> -66.92. Host `move` mirrors the other way (P1 -80 -> -83.40 on both). Screenshots (PrintWindow) `shot-both-coop.png` in the run folders.
+  - Traffic: ~95 KB host->joiner (world sync 74 KB in one packet), ~1 KB back; codes summarized in docs/design/CAPTURE-NOTES.md; raw `capture.tsv`/`capture.bin` in `<run>\i<k>\home\`.
+  - Mid-game detours: `latehook` installed/removed a counting hook on Mover.Update / Player.Update from the ctl thread while the main thread ran it: Atomic mode in 21-56 us, ~3450 calls in 2 s, 0 calls after removal; forced suspend mode (`suspend:true`) during co-op: install 38 ms, remove 35 ms, 0 calls after removal, no crash. Unit test `install_while_other_threads_run_it` (fixed a test-only race: the test published its trampoline after the patch went live; now via install_into; 20/20 passes). Every coop.rs hook body runs in catch_unwind with the trampoline call outside it.
+  - isolation.txt every run: real save trees 4 files before/after, 0 changes, registry restored, no KingdomTwoCrowns.exe left. Fresh profiles read from the rig profile (GlobalSaveData/IslandSaveData "MissingData").
+- Save isolation (task item 3), run-1796985066: profile rig2 seeded with a COPY of the backup global-v35 (sha ac5ed62c...); `invoke Managers.game TriggerSave` wrote `profiles/rig2/Release/global-v35` (743770 -> 746342 bytes, sha 8612bf2b...) while the real LocalLow global-v35 kept sha ac5ed62c... and isolation.txt reported 0 changes, registry restored. A fresh new campaign wrote no file in any run (menu, intro, day 2 at timeScale 10, quit, TriggerSave) although `Game.get_CanSave` returned true; cause unknown (not the CanSave flag).
+- Open: the joiner's ProgramDirector state stays `JoiningGame` after its skin select (monarchs synced both ways); kmp `ClientEvent::Message` origin 0 is mapped to the host; 2 players only (game cap) until M4/M5.
+- INSTALL STATE: game folder `version.dll` = M3 build sha256 58be4ea311f9ba8601d818728c6ca6eb7623e7cb511a8a30690f6c960f5311f4 (supersedes 5a766ee2...); `rigbin/kmp-rig.exe` = M3 build sha256 ecedb05f8fba093121d64519d469cb66dd4d268fdafd6e6e506e6e4c7fca2969; Stephen's kmp.toml untouched (coop_hooks absent = off, so normal launches install no seam hooks). Profiles: rig0/rig1 empty; rig2 holds the save written in run-1796985066; the seed copy of global-v35 is in `profiles-seed/rig0-Release-global-v35`.
+
 ## Verified notes (independent verifier, 2026-12-11)
 - Tests: `tools/build.ps1 test --workspace` all green: kmp-loader 22 (23 after the fix below), kmp-net 21 unit + 10 multi_peer + 3 udp_localhost, kmp-rig 5.
 - Live re-run `rig/run-1796981085` (`kmp-rig launch --count 2 --ttl 600`), loader sha256 5a766ee2... (M2 build plus the two safety fixes below):
@@ -81,7 +94,7 @@ Read research/RESEARCH.md and memory note kingdom-multiplayer-project first.
   - testmode.rs: every detour body (persistentDataPath, Steam stat stubs, PlayFab MakeApiCall/Simple*Call) now runs inside `catch_unwind`; a Rust panic no longer unwinds into il2cpp frames (path hook fails closed on panic, stubs still return their value).
   - ctl.rs: queued main-thread jobs carry the caller's deadline and are dropped (counted in `ctl::EXPIRED`) once it passes, so a timed-out `quit`/`call` never runs late. Unit test `timed_out_job_is_dropped_not_run_late`.
 - Open (not fixed, for later milestones):
-  - The 5-byte patch write is not atomic; only hook methods before they can run (or suspend threads) — matters for M3+ hooks installed mid-game.
+  - ~~The 5-byte patch write is not atomic~~ FIXED in M3: atomic 8-byte compare-exchange or suspend-all-threads + RIP check (see M3 notes).
   - The detour does not check for branches from later code back into the stolen bytes (rare in prologues; no current hook affected).
   - DllMain does LoadLibraryW(System32 version.dll), config read and log file creation under the loader lock. Works on this build; moving config/log to post_init would be safer.
   - Export stubs jump through a null slot if System32 version.dll failed to load (logged, but a later GetFileVersionInfo* call would crash).

@@ -11,5 +11,7 @@ name = "version"
 crate-type = ["cdylib", "rlib"]
 path = "src/lib.rs"
 
-# No dependencies on purpose: Win32 calls are declared by hand in src/win.rs.
+# No third-party dependencies on purpose: Win32 calls are declared by hand in src/win.rs.
+# kmp-net is our own std-only transport/session crate (M3 co-op seam).
 [dependencies]
+kmp-net = { path = "../kmp-net" }

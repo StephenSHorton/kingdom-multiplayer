@@ -5,6 +5,9 @@ version = 4
 [[package]]
 name = "kmp-loader"
 version = "0.1.0"
+dependencies = [
+ "kmp-net",
+]
 
 [[package]]
 name = "kmp-net"

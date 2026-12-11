@@ -4,6 +4,7 @@
 //!   kmp-rig status
 //!   kmp-rig cmd <i> '<json>'          e.g. kmp-rig cmd 0 '{"cmd":"status"}'
 //!   kmp-rig logs <i> [--player] [--tail N]
+//!   kmp-rig shot <i>                  PrintWindow capture into the run folder (no focus change)
 //!   kmp-rig kill
 //!
 //! `launch` starts a detached supervisor (`kmp-rig supervise ...`) and waits until every
@@ -18,6 +19,7 @@
 //! run (`<rig>/registry-pending.txt`).
 
 mod audio;
+mod shot;
 mod state;
 mod sys;
 mod win;
@@ -46,8 +48,9 @@ fn main() {
         Some("cmd") => cmd_cmd(&args[1..]),
         Some("logs") => cmd_logs(&args[1..]),
         Some("kill") => cmd_kill(),
+        Some("shot") => cmd_shot(&args[1..]),
         _ => {
-            eprintln!("usage: kmp-rig launch --count N [--base-port P] [--ttl S] [--fps N] [--min-free-gb G] [--foreground]\n       kmp-rig status | cmd <i> <json> | logs <i> [--player] [--tail N] | kill");
+            eprintln!("usage: kmp-rig launch --count N [--base-port P] [--ttl S] [--fps N] [--min-free-gb G] [--foreground]\n       kmp-rig status | cmd <i> <json> | logs <i> [--player] [--tail N] | shot <i> | kill");
             2
         }
     };
@@ -695,6 +698,31 @@ fn cmd_cmd(args: &[String]) -> i32 {
     match ctl_request(inst.port, json, Duration::from_secs(130)) {
         Ok(r) => {
             println!("{r}");
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+fn cmd_shot(args: &[String]) -> i32 {
+    let Some(i) = args.first().and_then(|v| v.parse::<usize>().ok()) else {
+        eprintln!("usage: kmp-rig shot <i>");
+        return 2;
+    };
+    let Some(st) = load_current() else {
+        eprintln!("no rig run recorded");
+        return 1;
+    };
+    let Some(inst) = st.insts.iter().find(|x| x.idx == i) else {
+        eprintln!("no instance {i}");
+        return 1;
+    };
+    match shot::capture(inst.pid, &st.run_dir, &format!("i{i}")) {
+        Ok(p) => {
+            println!("{}", p.display());
             0
         }
         Err(e) => {

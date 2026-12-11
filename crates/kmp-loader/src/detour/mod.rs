@@ -177,9 +177,8 @@ pub fn relocate(code: &[u8], target: usize, tramp: usize) -> Result<(usize, Vec<
     Ok((off, out))
 }
 
-/// Installs an inline hook at `target` redirecting to `hook`. The caller guarantees no other
-/// thread is executing the first bytes of `target` (install before the method can run, or
-/// while it is not running).
+/// Installs an inline hook at `target` redirecting to `hook`. Safe while the target may be
+/// running on other threads (see [`write_code`]).
 pub unsafe fn install(target: usize, hook: usize) -> Result<Hook, HookError> {
     install_inner(target, hook, None)
 }
@@ -224,32 +223,145 @@ unsafe fn install_inner(target: usize, hook: usize, slot: Option<&AtomicUsize>) 
     let mut patch = vec![0xE9u8];
     patch.extend_from_slice(&(rel as i32).to_le_bytes());
     patch.resize(stolen, 0x90);
-    let mut old = 0u32;
-    if VirtualProtect(target as *mut c_void, stolen, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
-        return Err(HookError::Protect);
-    }
     if let Some(s) = slot {
         s.store(tramp, Ordering::Release);
     }
-    std::ptr::copy_nonoverlapping(patch.as_ptr(), target as *mut u8, stolen);
-    let mut tmp = 0u32;
-    VirtualProtect(target as *mut c_void, stolen, old, &mut tmp);
-    FlushInstructionCache(GetCurrentProcess(), target as *const c_void, stolen);
+    let first_len = decode(&code).map(|i| i.len).unwrap_or(0);
+    write_code(target, &patch, &code[..stolen], first_len >= PATCH_LEN)?;
     Ok(Hook { target, trampoline: tramp, relay, stolen, original })
+}
+
+/// How the last patch was written (for logs and tests).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteMode {
+    /// One aligned 8-byte compare-exchange: no thread can see a torn instruction.
+    Atomic,
+    /// Every other thread was suspended and none was inside the patched bytes.
+    Suspended,
+}
+
+pub static LAST_WRITE_MODE: Mutex<Option<WriteMode>> = Mutex::new(None);
+/// Patches that had to wait because a suspended thread sat inside the bytes (retry count).
+pub static SUSPEND_RETRIES: AtomicUsize = AtomicUsize::new(0);
+/// Test switch: always take the suspend-all-threads path (live proof of that path; the atomic
+/// path is the one real il2cpp prologues normally get).
+pub static FORCE_SUSPEND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Replaces `expect` (the bytes currently at `target`) with `bytes`, safe while other threads may
+/// be running the code:
+/// - when the bytes fit one aligned 8-byte word and `single_insn` (a thread can only stand at the
+///   start of the range, never inside it), a single `lock cmpxchg` writes them;
+/// - otherwise every other thread of the process is suspended, the write waits until no thread's
+///   RIP lies strictly inside the range, then threads resume. Nothing allocates or logs while
+///   threads are suspended (a suspended thread may hold the heap lock).
+pub unsafe fn write_code(target: usize, bytes: &[u8], expect: &[u8], single_insn: bool) -> Result<WriteMode, HookError> {
+    let n = bytes.len();
+    let mut old = 0u32;
+    if VirtualProtect(target as *mut c_void, n, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+        return Err(HookError::Protect);
+    }
+    let aligned = target & !7;
+    let mode = if single_insn && !FORCE_SUSPEND.load(Ordering::Relaxed) && (target - aligned) + n <= 8 && expect.len() == n {
+        let word = &*(aligned as *const std::sync::atomic::AtomicU64);
+        let cur = word.load(Ordering::SeqCst);
+        let mut cur_b = cur.to_le_bytes();
+        let off = target - aligned;
+        if &cur_b[off..off + n] != expect {
+            let mut tmp = 0u32;
+            VirtualProtect(target as *mut c_void, n, old, &mut tmp);
+            return Err(HookError::AlreadyPatched);
+        }
+        cur_b[off..off + n].copy_from_slice(bytes);
+        let new = u64::from_le_bytes(cur_b);
+        match word.compare_exchange(cur, new, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => WriteMode::Atomic,
+            Err(_) => {
+                let mut tmp = 0u32;
+                VirtualProtect(target as *mut c_void, n, old, &mut tmp);
+                return Err(HookError::AlreadyPatched);
+            }
+        }
+    } else {
+        write_suspended(target, bytes);
+        WriteMode::Suspended
+    };
+    let mut tmp = 0u32;
+    VirtualProtect(target as *mut c_void, n, old, &mut tmp);
+    FlushInstructionCache(GetCurrentProcess(), target as *const c_void, n);
+    *LAST_WRITE_MODE.lock().unwrap_or_else(|p| p.into_inner()) = Some(mode);
+    Ok(mode)
+}
+
+const MAX_THREADS: usize = 4096;
+
+/// Suspends every other thread, waits until none is inside `(target, target+len)`, writes, resumes.
+unsafe fn write_suspended(target: usize, bytes: &[u8]) {
+    // Allocated BEFORE any thread is suspended.
+    let mut handles: Vec<HANDLE> = Vec::with_capacity(MAX_THREADS);
+    let me = GetCurrentThreadId();
+    let pid = GetCurrentProcessId();
+    let lo = target as u64;
+    let hi = (target + bytes.len()) as u64;
+    let mut ctx: Box<Context64> = Box::new(Context64 { bytes: [0; 1232] });
+    for attempt in 0..200u32 {
+        handles.clear();
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if snap != INVALID_HANDLE_VALUE && !snap.is_null() {
+            let mut e = ThreadEntry32 { size: std::mem::size_of::<ThreadEntry32>() as u32, usage: 0, thread_id: 0, owner_pid: 0, base_pri: 0, delta_pri: 0, flags: 0 };
+            let mut ok = Thread32First(snap, &mut e) != 0;
+            while ok {
+                if e.owner_pid == pid && e.thread_id != me && handles.len() < MAX_THREADS {
+                    let h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, 0, e.thread_id);
+                    if !h.is_null() {
+                        if SuspendThread(h) != u32::MAX {
+                            handles.push(h);
+                        } else {
+                            CloseHandle(h);
+                        }
+                    }
+                }
+                e.size = std::mem::size_of::<ThreadEntry32>() as u32;
+                ok = Thread32Next(snap, &mut e) != 0;
+            }
+            CloseHandle(snap);
+        }
+        // A thread standing exactly at `target` is fine (it will run the new jump); one strictly
+        // inside the range would resume in the middle of the new bytes.
+        let mut inside = false;
+        for &h in &handles {
+            ctx.bytes[Context64::FLAGS_OFF..Context64::FLAGS_OFF + 4].copy_from_slice(&CONTEXT_CONTROL_AMD64.to_le_bytes());
+            if GetThreadContext(h, &mut *ctx) != 0 {
+                let rip = ctx.rip();
+                if rip > lo && rip < hi {
+                    inside = true;
+                    break;
+                }
+            }
+        }
+        if !inside || attempt == 199 {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), target as *mut u8, bytes.len());
+        }
+        for &h in &handles {
+            ResumeThread(h);
+            CloseHandle(h);
+        }
+        if !inside || attempt == 199 {
+            return;
+        }
+        SUSPEND_RETRIES.fetch_add(1, Ordering::Relaxed);
+        Sleep(1);
+    }
 }
 
 /// Restores the original bytes (the trampoline memory is leaked on purpose: a thread may still
 /// be inside it).
 pub unsafe fn remove(h: &Hook) -> bool {
-    let mut old = 0u32;
-    if VirtualProtect(h.target as *mut c_void, h.stolen, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+    let mut cur = vec![0u8; h.stolen];
+    if !read_mem(h.target, &mut cur) {
         return false;
     }
-    std::ptr::copy_nonoverlapping(h.original.as_ptr(), h.target as *mut u8, h.stolen);
-    let mut tmp = 0u32;
-    VirtualProtect(h.target as *mut c_void, h.stolen, old, &mut tmp);
-    FlushInstructionCache(GetCurrentProcess(), h.target as *const c_void, h.stolen);
-    true
+    // The patch is one jmp instruction: a thread can only stand at its start.
+    write_code(h.target, &h.original[..h.stolen], &cur, true).is_ok()
 }
 
 #[cfg(test)]
@@ -349,5 +461,80 @@ mod tests {
             assert!(remove(&h));
             assert_eq!(f(1, 2), 10);
         }
+    }
+
+    // Mid-run install: other threads call the function in a tight loop while it is hooked and
+    // unhooked repeatedly. Covers both write paths (aligned single-instruction prologue ->
+    // atomic; two-instruction prologue -> suspend + RIP check).
+    // The trampoline is published through the slot BEFORE the patch goes live (install_into);
+    // storing it after install() returned left a window where a caller thread jumped to 0.
+    static TRAMP2: AtomicUsize = AtomicUsize::new(0);
+    static HITS2: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn hook2(a: u64, b: u64) -> u64 {
+        HITS2.fetch_add(1, Ordering::Relaxed);
+        unsafe {
+            let orig: extern "C" fn(u64, u64) -> u64 = std::mem::transmute(TRAMP2.load(Ordering::Acquire));
+            orig(a, b)
+        }
+    }
+
+    fn hammer_case(code: &[u8], expect_mode: WriteMode) {
+        unsafe {
+            let mem = VirtualAlloc(std::ptr::null_mut(), 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as usize;
+            assert!(mem != 0);
+            std::ptr::copy_nonoverlapping(code.as_ptr(), mem as *mut u8, code.len());
+            let f: extern "C" fn(u64, u64) -> u64 = std::mem::transmute(mem);
+            assert_eq!(f(2, 3), 5);
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let mut ts = Vec::new();
+            for _ in 0..3 {
+                let stop = stop.clone();
+                ts.push(std::thread::spawn(move || {
+                    let f: extern "C" fn(u64, u64) -> u64 = std::mem::transmute(mem);
+                    let mut n = 0u64;
+                    while !stop.load(Ordering::Relaxed) {
+                        assert_eq!(f(n, 1), n + 1);
+                        n = n.wrapping_add(1) & 0xFFFF;
+                    }
+                }));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            for _ in 0..20 {
+                let h = install_into(mem, hook2 as *const () as usize, &TRAMP2).expect("install while running");
+                assert_eq!(*LAST_WRITE_MODE.lock().unwrap(), Some(expect_mode));
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                assert!(remove(&h));
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            stop.store(true, Ordering::Relaxed);
+            for t in ts {
+                t.join().expect("caller thread crashed or saw a wrong result");
+            }
+            assert!(HITS2.load(Ordering::Relaxed) > 0, "hook never hit");
+        }
+    }
+
+    #[test]
+    fn install_while_other_threads_run_it() {
+        // f(a,b)=a+b with a 5-byte first instruction at a 16-aligned address -> atomic write.
+        let atomic = [
+            0x48, 0x89, 0x54, 0x24, 0x10, // mov [rsp+10h], rdx
+            0x48, 0x89, 0x4C, 0x24, 0x08, // mov [rsp+8], rcx
+            0x48, 0x8B, 0xC1, // mov rax, rcx
+            0x48, 0x03, 0xC2, // add rax, rdx
+            0xC3,
+        ];
+        hammer_case(&atomic, WriteMode::Atomic);
+        // First instruction is 1 byte (push rdi), so the jump covers two instructions -> suspend.
+        let suspended = [
+            0x57, // push rdi
+            0x48, 0x83, 0xEC, 0x20, // sub rsp, 20h
+            0x48, 0x8B, 0xC1, // mov rax, rcx
+            0x48, 0x03, 0xC2, // add rax, rdx
+            0x48, 0x83, 0xC4, 0x20, // add rsp, 20h
+            0x5F, // pop rdi
+            0xC3,
+        ];
+        hammer_case(&suspended, WriteMode::Suspended);
     }
 }

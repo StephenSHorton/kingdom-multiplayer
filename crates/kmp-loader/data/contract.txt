@@ -94,3 +94,47 @@ method opt PlayFab.dll PlayFab.Internal PlayFabWebRequest MakeApiCall 1
 method opt Assembly-CSharp.dll - ProgramDirector get_state 0
 class  opt Assembly-CSharp.dll - Managers
 field  opt Assembly-CSharp.dll - Managers kingdom
+# --- M3 transport seam (coop.rs): Steamworks.NET P2P wrappers every game call site uses
+method opt com.rlabrecque.steamworks.net.dll Steamworks SteamNetworking SendP2PPacket 5
+method opt com.rlabrecque.steamworks.net.dll Steamworks SteamNetworking IsP2PPacketAvailable 2
+method opt com.rlabrecque.steamworks.net.dll Steamworks SteamNetworking ReadP2PPacket 5
+method opt com.rlabrecque.steamworks.net.dll Steamworks SteamNetworking GetP2PSessionState 2
+method opt com.rlabrecque.steamworks.net.dll Steamworks SteamNetworking AcceptP2PSessionWithUser 1
+method opt com.rlabrecque.steamworks.net.dll Steamworks SteamNetworking CloseP2PSessionWithUser 1
+method opt com.rlabrecque.steamworks.net.dll Steamworks SteamMatchmaking GetLobbyOwner 1
+method opt com.rlabrecque.steamworks.net.dll Steamworks SteamMatchmaking GetNumLobbyMembers 1
+method opt com.rlabrecque.steamworks.net.dll Steamworks SteamMatchmaking GetLobbyMemberByIndex 2
+method opt com.rlabrecque.steamworks.net.dll Steamworks SteamMatchmaking LeaveLobby 1
+method opt Assembly-CSharp.dll - SteamNetworkConnection Send 3
+field  opt Assembly-CSharp.dll - SteamNetworkConnection _numMessages
+field  opt Assembly-CSharp.dll - SteamNetworkConnection _messageGroupSize
+field  opt Assembly-CSharp.dll - SteamNetworkConnection _targetID
+# --- M3 host / join bootstrap (the game's own handlers, no Steam lobby)
+field  opt Assembly-CSharp.dll - SteamPlatformManager Inst
+field  opt Assembly-CSharp.dll - SteamPlatformManager lobbyHost
+field  opt Assembly-CSharp.dll - SteamPlatformManager inLobby
+field  opt Assembly-CSharp.dll - SteamPlatformManager activeLobbyID
+method opt Assembly-CSharp.dll - SteamPlatformManager OnLobbyEntered 1
+method opt Assembly-CSharp.dll - SteamPlatformManager OnP2PSessionRequested 1
+method opt Assembly-CSharp.dll - NetworkBigBoss get_UNetRouter 0
+method opt Assembly-CSharp.dll - NetworkBigBoss get_Instance 0
+method opt Assembly-CSharp.dll - NetworkBigBoss get_joinAvailable 0
+method opt Assembly-CSharp.dll - NetworkBigBoss Server_OnStart 0
+field  opt Assembly-CSharp.dll - UNetRouter isHost
+field  opt Assembly-CSharp.dll - UNetRouter isClient
+field  opt Assembly-CSharp.dll - UNetRouter _boss
+field  opt Assembly-CSharp.dll - UNetRouter host_hasClientConnected
+field  opt Assembly-CSharp.dll - UNetRouter host_hasClientCaughtUp
+field  opt Assembly-CSharp.dll - UNetRouter client_hasCaughtUp
+method opt Assembly-CSharp.dll - ProgramDirector get_IsClient 0
+# --- M3 test drivers (newgame / move / latehook)
+class  opt Assembly-CSharp.dll - Loader
+field  opt Assembly-CSharp.dll - Loader _biomeSelect
+method opt Assembly-CSharp.dll - BiomeSelect get_IsShown 0
+method opt Assembly-CSharp.dll - BiomeSelect MoveScreenVertical 1
+method opt Assembly-CSharp.dll - BiomeSelect ChangeSelectedBiome 2
+field  opt Assembly-CSharp.dll - Kingdom playerOne
+field  opt Assembly-CSharp.dll - Kingdom playerTwo
+method opt Assembly-CSharp.dll - Player get_mover 0
+method opt Assembly-CSharp.dll - Mover SetGoalNoHaglet 2
+method opt Assembly-CSharp.dll - Mover Update 0

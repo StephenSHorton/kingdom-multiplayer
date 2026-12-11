@@ -97,7 +97,7 @@ impl From<String> for Json {
     }
 }
 macro_rules! num_from { ($($t:ty),*) => { $( impl From<$t> for Json { fn from(n: $t) -> Json { Json::Num(n as f64) } } )* } }
-num_from!(i32, i64, u32, u64, usize, f32, f64);
+num_from!(i32, i64, u16, u32, u64, usize, f32, f64);
 impl<T: Into<Json>> From<Option<T>> for Json {
     fn from(o: Option<T>) -> Json {
         o.map(Into::into).unwrap_or(Json::Null)

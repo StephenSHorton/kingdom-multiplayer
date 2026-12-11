@@ -190,6 +190,11 @@ impl Runtime {
     pub unsafe fn call_static(&self, image: &str, ns: &str, class: &str, method: &str, args: &mut [*mut c_void]) -> Result<Ptr, String> {
         let k = self.class(image, ns, class).ok_or_else(|| format!("class {ns}.{class} not found"))?;
         let m = self.method(k, method, args.len() as i32).ok_or_else(|| format!("{class}.{method}/{} not found", args.len()))?;
+        // An instance method invoked with a null `this` is a native access violation, not a
+        // managed exception: refuse it.
+        if !self.is_static(m) {
+            return Err(format!("{class}.{method} is an instance method"));
+        }
         self.invoke(m, std::ptr::null_mut(), args)
     }
 

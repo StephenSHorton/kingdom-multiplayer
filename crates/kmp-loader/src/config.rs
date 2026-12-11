@@ -26,6 +26,11 @@ pub struct Config {
     pub log_max_kb: i64,
     /// Control channel port on 127.0.0.1 (0 = off). Env `KMP_CTL_PORT` overrides.
     pub ctl_port: i64,
+    /// Install the co-op transport seam hooks (Steamworks P2P wrappers). Always on with a test
+    /// profile; off by default for normal launches until the mod ships its own lobby (M7).
+    pub coop_hooks: bool,
+    /// Player cap for a kmp host (the host counts). The game itself still accepts one client.
+    pub max_players: i64,
     pub warnings: Vec<String>,
 }
 
@@ -39,7 +44,10 @@ tick_hooks = true\n\
 tick_methods = [\"SteamManager.Update\", \"Game.Update\", \"Menu.Update\"]\n\
 log_max_kb = 4096\n\
 # Localhost control channel (127.0.0.1 only; 0 = off). Env KMP_CTL_PORT overrides.\n\
-ctl_port = 0\n";
+ctl_port = 0\n\
+# Co-op transport seam hooks (always on in rig test profiles).\n\
+coop_hooks = false\n\
+max_players = 4\n";
 
 impl Default for Config {
     fn default() -> Self {
@@ -50,6 +58,8 @@ impl Default for Config {
             tick_methods: vec!["SteamManager.Update".into(), "Game.Update".into(), "Menu.Update".into()],
             log_max_kb: 4096,
             ctl_port: 0,
+            coop_hooks: false,
+            max_players: 4,
             warnings: Vec::new(),
         }
     }
@@ -143,6 +153,8 @@ impl Config {
                 ("tick_methods", Value::List(l)) => c.tick_methods = l.clone(),
                 ("log_max_kb", Value::Int(i)) => c.log_max_kb = *i,
                 ("ctl_port", Value::Int(i)) if (0..=65535).contains(i) => c.ctl_port = *i,
+                ("coop_hooks", Value::Bool(b)) => c.coop_hooks = *b,
+                ("max_players", Value::Int(i)) if (2..=64).contains(i) => c.max_players = *i,
                 _ => warnings.push(format!("unknown or mistyped key '{k}'")),
             }
         }

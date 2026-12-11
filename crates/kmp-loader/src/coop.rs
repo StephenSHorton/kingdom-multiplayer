@@ -1,0 +1,1297 @@
+//! M3: the game's own 2-player co-op over our transport (RESEARCH.md option C).
+//!
+//! Seam (docs/design/TRANSPORT-SEAM.md): the Steamworks.NET P2P wrappers. Every game call site
+//! of `SteamNetworking.SendP2PPacket / IsP2PPacketAvailable / ReadP2PPacket / GetP2PSessionState`
+//! and `SteamMatchmaking.GetLobbyOwner` calls the wrapper's own address (checked in the dump), so
+//! one detour per wrapper covers the connection (`SteamNetworkConnection`) and the connect
+//! bootstrap (`UNetRouter.RunP2PConnection`). While a kmp session is active, packets addressed to
+//! synthetic Steam ids ride kmp-net (reliable ordered, GAME channel); anything else goes to the
+//! real wrapper. With no session the hooks are pure pass-through.
+//!
+//! - Host: `host` starts a kmp-net host on 127.0.0.1 and does what `UNetRouter.CommonCoreHost`
+//!   does (router `isHost = true`, `NetworkBigBoss.Server_OnStart`) without a Steam lobby. When a
+//!   kmp peer's first game packet (the one-byte `STEAM_CONNECT`) arrives, the main thread calls
+//!   the game's own `SteamPlatformManager.OnP2PSessionRequested` for that peer's synthetic id.
+//! - Client: `join` connects a kmp-net client; once welcomed, the main thread calls
+//!   `SteamPlatformManager.OnLobbyEntered` with a synthetic lobby, so the game runs its whole
+//!   vanilla join path (JoinRemoteGame, AwaitConnectionProcess, RunP2PConnection, world sync).
+//! - Capture: every packet (both directions) and every outgoing game message (code, length) is
+//!   logged to `<KMP_HOME>/capture.tsv` (+ full bytes in `capture.bin`).
+//!
+//! Hooks are installed only with a test profile or `coop_hooks = true` (normal launches stay
+//! vanilla). Nothing here may unwind into game frames.
+
+use crate::ctl::{self, Command};
+use crate::il2cpp::{Ptr, Runtime};
+use crate::json::Json;
+use crate::win::*;
+use kmp_net::udp::{UdpConfig, UdpTransport};
+use kmp_net::{ClientEvent, ClientSession, ClientState, HostEvent, HostSession, Identity, SessionConfig, Target};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::c_void;
+use std::io::Write;
+use std::net::SocketAddr;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+const ACS: &str = "Assembly-CSharp.dll";
+const STEAMWORKS: &str = "com.rlabrecque.steamworks.net.dll";
+
+/// `NetworkMessageCodes.STEAM_CONNECT`.
+const STEAM_CONNECT: u8 = 20;
+
+// ------------------------------------------------------------------ synthetic Steam ids
+//
+// Both rig instances log in to the same Steam account, so real ids cannot tell peers apart.
+// Synthetic ids keep Steam's layout (universe 1) with account numbers in 0x7E00_0000.. so they
+// never collide with the local account. They never reach Steam: every wrapper that would pass one
+// to Steam is hooked.
+
+const FAKE_USER_BASE: u64 = 0x0110_0001_7E00_0000; // universe 1, individual, instance 1
+const FAKE_LOBBY: u64 = 0x0184_0000_7E00_0001; // universe 1, chat, lobby instance flag
+
+pub fn fake_user(peer: u16) -> u64 {
+    FAKE_USER_BASE | peer as u64
+}
+pub fn peer_of(id: u64) -> Option<u16> {
+    (id & !0xFFFF == FAKE_USER_BASE && id & 0xFFFF != 0).then_some((id & 0xFFFF) as u16)
+}
+fn is_fake(id: u64) -> bool {
+    peer_of(id).is_some() || id == FAKE_LOBBY
+}
+
+// ------------------------------------------------------------------ session state
+
+enum Sess {
+    Host(HostSession<UdpTransport>),
+    Client(ClientSession<UdpTransport>),
+}
+
+#[derive(Default)]
+struct Stats {
+    pkts_out: u64,
+    bytes_out: u64,
+    pkts_in: u64,
+    bytes_in: u64,
+    send_errors: u64,
+    violations: u64,
+    oversize_reads: u64,
+}
+
+struct Net {
+    sess: Sess,
+    /// Packets for the game: (synthetic sender id, Steam channel, bytes).
+    inbox: VecDeque<(u64, i32, Vec<u8>)>,
+    /// Host: peers whose session request was handed to the game.
+    accepted: HashSet<u16>,
+    /// Host: peers waiting for the main thread to run OnP2PSessionRequested.
+    pending_accept: VecDeque<u16>,
+    /// Client: welcomed by the host (main thread then enters the synthetic lobby).
+    welcomed: bool,
+    my_peer: u16,
+    events: VecDeque<String>,
+    stats: Stats,
+    peers_seen: HashMap<u16, String>,
+    port: u16,
+}
+
+static NET: Mutex<Option<Net>> = Mutex::new(None);
+/// True while a kmp session exists: the wrapper hooks route synthetic ids.
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+static LOBBY_ENTERED: AtomicBool = AtomicBool::new(false);
+static NET_THREAD: AtomicBool = AtomicBool::new(false);
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn push_event(n: &mut Net, s: String) {
+    info!("coop: {s}");
+    n.events.push_back(format!("{} {s}", tick_ms()));
+    while n.events.len() > 64 {
+        n.events.pop_front();
+    }
+}
+
+fn identity() -> Identity {
+    let mut h = [0u8; 32];
+    if let Some(sha) = crate::build_sha() {
+        for (i, b) in h.iter_mut().enumerate() {
+            *b = u8::from_str_radix(sha.get(i * 2..i * 2 + 2).unwrap_or("00"), 16).unwrap_or(0);
+        }
+    }
+    let name = crate::testmode::resolved().map(|p| p.name.clone()).unwrap_or_else(|| "kmp".into());
+    Identity::new(h, crate::VERSION, &name)
+}
+
+/// Encodes one game packet for kmp-net: `[steam channel u8][bytes]`.
+fn frame(channel: i32, data: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(data.len() + 1);
+    v.push(channel.clamp(0, 255) as u8);
+    v.extend_from_slice(data);
+    v
+}
+
+fn net_thread() {
+    if NET_THREAD.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("kmp-net".into()).spawn(|| loop {
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let mut g = lock(&NET);
+            if let Some(n) = g.as_mut() {
+                pump(n);
+            }
+        }));
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    });
+}
+
+/// Network thread: ticks the session, files incoming game packets. No il2cpp calls here.
+fn pump(n: &mut Net) {
+    let now = tick_ms();
+    match &mut n.sess {
+        Sess::Host(h) => {
+            let evs = h.tick(now);
+            for e in evs {
+                match e {
+                    HostEvent::PeerJoined { peer, name, mod_version } => {
+                        n.peers_seen.insert(peer, name.clone());
+                        push_event(n, format!("peer {peer} joined ({name}, mod {mod_version})"));
+                    }
+                    HostEvent::PeerLeft { peer, reason } => {
+                        n.accepted.remove(&peer);
+                        push_event(n, format!("peer {peer} left: {reason:?}"));
+                    }
+                    HostEvent::Message { from, kind, payload } if kind == kmp_net::kind::GAME && !payload.is_empty() => {
+                        let ch = payload[0] as i32;
+                        let data = payload[1..].to_vec();
+                        if !n.accepted.contains(&from) {
+                            if data == [STEAM_CONNECT] {
+                                // Steam would raise P2PSessionRequest_t here; the packet itself
+                                // only opens the session.
+                                n.accepted.insert(from);
+                                n.pending_accept.push_back(from);
+                                capture(false, fake_user(from), ch, &data, "session-request");
+                                push_event(n, format!("peer {from}: STEAM_CONNECT -> session request"));
+                                continue;
+                            }
+                            push_event(n, format!("peer {from}: {} bytes before STEAM_CONNECT, dropped", data.len()));
+                            continue;
+                        }
+                        n.stats.pkts_in += 1;
+                        n.stats.bytes_in += data.len() as u64;
+                        capture(false, fake_user(from), ch, &data, "");
+                        n.inbox.push_back((fake_user(from), ch, data));
+                    }
+                    HostEvent::Message { from, kind, .. } => push_event(n, format!("peer {from}: unexpected kind {kind}")),
+                    HostEvent::HandshakeRejected { conn, reason } => push_event(n, format!("handshake rejected conn {conn}: {reason:?}")),
+                    HostEvent::Violation { peer, violation } => {
+                        n.stats.violations += 1;
+                        push_event(n, format!("VIOLATION peer {peer}: {violation:?}"));
+                    }
+                }
+            }
+        }
+        Sess::Client(c) => {
+            let evs = c.tick(now);
+            for e in evs {
+                match e {
+                    ClientEvent::Welcomed { peer, session, max_peers, .. } => {
+                        n.welcomed = true;
+                        n.my_peer = peer;
+                        push_event(n, format!("welcomed as peer {peer} (session {session:016x}, max {max_peers})"));
+                    }
+                    ClientEvent::Rejected(r) => push_event(n, format!("rejected: {r:?}")),
+                    ClientEvent::PeerJoined(p) => push_event(n, format!("peer joined: {p:?}")),
+                    ClientEvent::PeerLeft(p) => push_event(n, format!("peer left: {p}")),
+                    ClientEvent::Message { origin, kind, payload } if kind == kmp_net::kind::GAME && !payload.is_empty() => {
+                        let ch = payload[0] as i32;
+                        let data = payload[1..].to_vec();
+                        // Clients only ever talk to the host (star); origin 1 = the host.
+                        let from = fake_user(if origin == 0 { kmp_net::HOST_PEER } else { origin });
+                        n.stats.pkts_in += 1;
+                        n.stats.bytes_in += data.len() as u64;
+                        capture(false, from, ch, &data, "");
+                        n.inbox.push_back((from, ch, data));
+                    }
+                    ClientEvent::Message { kind, .. } => push_event(n, format!("unexpected kind {kind}")),
+                    ClientEvent::Violation(v) => {
+                        n.stats.violations += 1;
+                        push_event(n, format!("VIOLATION {v:?}"));
+                    }
+                    ClientEvent::Disconnected(r) => push_event(n, format!("disconnected: {r:?}")),
+                }
+            }
+        }
+    }
+}
+
+/// Sends one game packet to the synthetic peer `to`. Called from the SendP2PPacket hook.
+fn net_send(to: u64, channel: i32, data: &[u8]) -> bool {
+    let mut g = lock(&NET);
+    let Some(n) = g.as_mut() else { return false };
+    let payload = frame(channel, data);
+    let r = match (&mut n.sess, peer_of(to)) {
+        (Sess::Host(h), Some(p)) => h.send(Target::One(p), kmp_net::kind::GAME, &payload).map(|_| ()),
+        (Sess::Client(c), Some(_)) => c.send(kmp_net::kind::GAME, &payload),
+        _ => return false,
+    };
+    match r {
+        Ok(()) => {
+            n.stats.pkts_out += 1;
+            n.stats.bytes_out += data.len() as u64;
+            drop(g);
+            capture(true, to, channel, data, "");
+            true
+        }
+        Err(e) => {
+            n.stats.send_errors += 1;
+            push_event(n, format!("send to {to:x} failed: {e:?}"));
+            false
+        }
+    }
+}
+
+// ------------------------------------------------------------------ capture
+
+struct Cap {
+    tsv: std::fs::File,
+    bin: std::fs::File,
+    t0: u64,
+}
+static CAP: Mutex<Option<Cap>> = Mutex::new(None);
+static CAP_LINES: AtomicU64 = AtomicU64::new(0);
+const CAP_HEX_MAX: usize = 1024;
+
+fn cap_open() {
+    let mut g = lock(&CAP);
+    if g.is_some() {
+        return;
+    }
+    let dir = crate::log::home_dir();
+    let tsv = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("capture.tsv"));
+    let bin = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("capture.bin"));
+    if let (Ok(mut tsv), Ok(bin)) = (tsv, bin) {
+        let _ = writeln!(tsv, "# t_ms\tkind\tdir\tpeer\tch\tlen\tmsgs\tfirst_code\tnote\thex(first {CAP_HEX_MAX} bytes)");
+        *g = Some(Cap { tsv, bin, t0: tick_ms() });
+        info!("coop: capture -> {}", dir.join("capture.tsv").display());
+    }
+}
+
+fn hex(b: &[u8]) -> String {
+    let mut s = String::with_capacity(b.len().min(CAP_HEX_MAX) * 2);
+    for x in b.iter().take(CAP_HEX_MAX) {
+        s.push_str(&format!("{x:02x}"));
+    }
+    s
+}
+
+/// Logs one whole packet. Game packets are `[i16 count][u8 code][payload]...`.
+fn capture(out: bool, peer: u64, ch: i32, data: &[u8], note: &str) {
+    let mut g = lock(&CAP);
+    let Some(c) = g.as_mut() else { return };
+    let t = tick_ms() - c.t0;
+    let (count, first) = if data.len() >= 3 { (i16::from_le_bytes([data[0], data[1]]) as i64, data[2] as i64) } else { (-1, data.first().map(|b| *b as i64).unwrap_or(-1)) };
+    let _ = writeln!(
+        c.tsv,
+        "{t}\tpkt\t{}\t{}\t{ch}\t{}\t{count}\t{first}\t{note}\t{}",
+        if out { "out" } else { "in" },
+        peer_of(peer).map(|p| p.to_string()).unwrap_or_else(|| format!("{peer:x}")),
+        data.len(),
+        hex(data)
+    );
+    let mut rec = Vec::with_capacity(data.len() + 24);
+    rec.extend_from_slice(&t.to_le_bytes());
+    rec.push(out as u8);
+    rec.extend_from_slice(&peer.to_le_bytes());
+    rec.push(ch.clamp(0, 255) as u8);
+    rec.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    rec.extend_from_slice(data);
+    let _ = c.bin.write_all(&rec);
+    CAP_LINES.fetch_add(1, Ordering::Relaxed);
+}
+
+fn capture_msg(code: u8, len: i64, flushed: bool, target: u64) {
+    let mut g = lock(&CAP);
+    let Some(c) = g.as_mut() else { return };
+    let t = tick_ms() - c.t0;
+    let _ = writeln!(
+        c.tsv,
+        "{t}\tmsg\tout\t{}\t-\t{len}\t-\t{code}\t{}\t",
+        peer_of(target).map(|p| p.to_string()).unwrap_or_else(|| format!("{target:x}")),
+        if flushed { "batch-flushed" } else { "" }
+    );
+    CAP_LINES.fetch_add(1, Ordering::Relaxed);
+}
+
+// ------------------------------------------------------------------ wrapper hooks
+
+macro_rules! tramp {
+    ($slot:ident, $ty:ty) => {
+        std::mem::transmute::<usize, $ty>($slot.load(Ordering::Acquire))
+    };
+}
+
+static T_SEND: AtomicUsize = AtomicUsize::new(0);
+static T_AVAIL: AtomicUsize = AtomicUsize::new(0);
+static T_READ: AtomicUsize = AtomicUsize::new(0);
+static T_STATE: AtomicUsize = AtomicUsize::new(0);
+static T_ACCEPT: AtomicUsize = AtomicUsize::new(0);
+static T_CLOSE: AtomicUsize = AtomicUsize::new(0);
+static T_OWNER: AtomicUsize = AtomicUsize::new(0);
+static T_NUMMEM: AtomicUsize = AtomicUsize::new(0);
+static T_MEMBYIDX: AtomicUsize = AtomicUsize::new(0);
+static T_LEAVE: AtomicUsize = AtomicUsize::new(0);
+static T_CSEND: AtomicUsize = AtomicUsize::new(0);
+
+type SendFn = unsafe extern "C-unwind" fn(u64, Ptr, u32, i32, i32, *const c_void) -> bool;
+type AvailFn = unsafe extern "C-unwind" fn(*mut u32, i32, *const c_void) -> bool;
+type ReadFn = unsafe extern "C-unwind" fn(Ptr, u32, *mut u32, *mut u64, i32, *const c_void) -> bool;
+type StateFn = unsafe extern "C-unwind" fn(u64, *mut u8, *const c_void) -> bool;
+type IdBoolFn = unsafe extern "C-unwind" fn(u64, *const c_void) -> bool;
+type OwnerFn = unsafe extern "C-unwind" fn(u64, *const c_void) -> u64;
+type NumMemFn = unsafe extern "C-unwind" fn(u64, *const c_void) -> i32;
+type MemByIdxFn = unsafe extern "C-unwind" fn(u64, i32, *const c_void) -> u64;
+type LeaveFn = unsafe extern "C-unwind" fn(u64, *const c_void);
+type ConnSendFn = unsafe extern "C-unwind" fn(Ptr, u8, Ptr, bool, *const c_void);
+
+static THREAD_LOGGED: AtomicBool = AtomicBool::new(false);
+pub static HOOK_HITS: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
+const HIT_NAMES: [&str; 11] =
+    ["SendP2PPacket", "IsP2PPacketAvailable", "ReadP2PPacket", "GetP2PSessionState", "AcceptP2PSessionWithUser", "CloseP2PSessionWithUser", "GetLobbyOwner", "GetNumLobbyMembers", "GetLobbyMemberByIndex", "LeaveLobby", "SteamNetworkConnection.Send"];
+
+fn hit(i: usize) {
+    HOOK_HITS[i].fetch_add(1, Ordering::Relaxed);
+    if ACTIVE.load(Ordering::Relaxed) && !THREAD_LOGGED.swap(true, Ordering::AcqRel) {
+        info!("coop: first routed wrapper call {} on thread {}", HIT_NAMES[i], unsafe { GetCurrentThreadId() });
+    }
+}
+
+/// Il2CppArray<byte>: data at +0x20, max_length at +0x18.
+unsafe fn byte_array(arr: Ptr) -> Option<(*mut u8, usize)> {
+    if arr.is_null() {
+        return None;
+    }
+    let len = read_usize(arr as usize + 0x18)?;
+    Some(((arr as usize + 0x20) as *mut u8, len))
+}
+
+// Every hook body runs inside catch_unwind and returns `Some(value)` when it served the call
+// itself; `None` (or a caught panic) falls through to the real wrapper, outside the catch.
+
+unsafe extern "C-unwind" fn h_send(id: u64, data: Ptr, len: u32, ty: i32, ch: i32, mi: *const c_void) -> bool {
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        hit(0);
+        if !(ACTIVE.load(Ordering::Acquire) && is_fake(id)) {
+            return None;
+        }
+        let Some((p, cap)) = byte_array(data) else { return Some(false) };
+        let n = (len as usize).min(cap);
+        let bytes = std::slice::from_raw_parts(p, n);
+        if ty != 2 {
+            // Every vanilla send is k_EP2PSendReliable (2); note anything else.
+            info!("coop: SendP2PPacket send type {ty} on channel {ch} (carried reliable)");
+        }
+        Some(net_send(id, ch, bytes))
+    }));
+    match r {
+        Ok(Some(v)) => v,
+        Ok(None) => tramp!(T_SEND, SendFn)(id, data, len, ty, ch, mi),
+        // A synthetic id must never reach Steam; report the send as failed.
+        Err(_) if is_fake(id) => false,
+        Err(_) => tramp!(T_SEND, SendFn)(id, data, len, ty, ch, mi),
+    }
+}
+
+unsafe extern "C-unwind" fn h_avail(size: *mut u32, ch: i32, mi: *const c_void) -> bool {
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        hit(1);
+        if !ACTIVE.load(Ordering::Acquire) {
+            return None;
+        }
+        let g = lock(&NET);
+        let Some(n) = g.as_ref() else { return Some(false) };
+        Some(match n.inbox.iter().find(|(_, c, _)| *c == ch) {
+            Some((_, _, d)) => {
+                if !size.is_null() {
+                    *size = d.len() as u32;
+                }
+                true
+            }
+            None => false,
+        })
+    }));
+    match r {
+        Ok(Some(v)) => v,
+        Ok(None) => tramp!(T_AVAIL, AvailFn)(size, ch, mi),
+        Err(_) => false,
+    }
+}
+
+unsafe extern "C-unwind" fn h_read(dest: Ptr, cap: u32, size: *mut u32, remote: *mut u64, ch: i32, mi: *const c_void) -> bool {
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        hit(2);
+        if !ACTIVE.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut g = lock(&NET);
+        let Some(n) = g.as_mut() else { return Some(false) };
+        let Some(i) = n.inbox.iter().position(|(_, c, _)| *c == ch) else { return Some(false) };
+        let (from, _, d) = n.inbox.remove(i).unwrap();
+        let Some((p, arr_len)) = byte_array(dest) else { return Some(false) };
+        let room = (cap as usize).min(arr_len);
+        if d.len() > room {
+            n.stats.oversize_reads += 1;
+            push_event(n, format!("packet of {} bytes does not fit the {room}-byte read buffer; dropped", d.len()));
+            return Some(false);
+        }
+        std::ptr::copy_nonoverlapping(d.as_ptr(), p, d.len());
+        if !size.is_null() {
+            *size = d.len() as u32;
+        }
+        if !remote.is_null() {
+            *remote = from;
+        }
+        Some(true)
+    }));
+    match r {
+        Ok(Some(v)) => v,
+        Ok(None) => tramp!(T_READ, ReadFn)(dest, cap, size, remote, ch, mi),
+        Err(_) => false,
+    }
+}
+
+unsafe extern "C-unwind" fn h_state(id: u64, out: *mut u8, mi: *const c_void) -> bool {
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        hit(3);
+        if !(ACTIVE.load(Ordering::Acquire) && is_fake(id)) {
+            return None;
+        }
+        if !out.is_null() {
+            // P2PSessionState_t: m_bConnectionActive (byte 0) = 1, everything else 0.
+            std::ptr::write_bytes(out, 0, 20);
+            *out = 1;
+        }
+        Some(true)
+    }));
+    match r {
+        Ok(Some(v)) => v,
+        Err(_) if is_fake(id) => false,
+        _ => tramp!(T_STATE, StateFn)(id, out, mi),
+    }
+}
+
+unsafe extern "C-unwind" fn h_accept(id: u64, mi: *const c_void) -> bool {
+    let r = catch_unwind(|| {
+        hit(4);
+        (ACTIVE.load(Ordering::Acquire) && is_fake(id)).then_some(true)
+    });
+    match r {
+        Ok(Some(v)) => v,
+        _ if is_fake(id) => true,
+        _ => tramp!(T_ACCEPT, IdBoolFn)(id, mi),
+    }
+}
+
+unsafe extern "C-unwind" fn h_close(id: u64, mi: *const c_void) -> bool {
+    let _ = catch_unwind(|| {
+        hit(5);
+        if is_fake(id) {
+            info!("coop: CloseP2PSessionWithUser({id:x}) (synthetic, not sent to Steam)");
+        }
+    });
+    if is_fake(id) {
+        return true;
+    }
+    tramp!(T_CLOSE, IdBoolFn)(id, mi)
+}
+
+unsafe extern "C-unwind" fn h_owner(lobby: u64, mi: *const c_void) -> u64 {
+    let _ = catch_unwind(|| hit(6));
+    if lobby == FAKE_LOBBY {
+        return fake_user(kmp_net::HOST_PEER);
+    }
+    tramp!(T_OWNER, OwnerFn)(lobby, mi)
+}
+
+unsafe extern "C-unwind" fn h_num_members(lobby: u64, mi: *const c_void) -> i32 {
+    if lobby == FAKE_LOBBY {
+        return catch_unwind(|| {
+            hit(7);
+            1 + lobby_peers().len() as i32
+        })
+        .unwrap_or(1);
+    }
+    let _ = catch_unwind(|| hit(7));
+    tramp!(T_NUMMEM, NumMemFn)(lobby, mi)
+}
+
+unsafe extern "C-unwind" fn h_member(lobby: u64, i: i32, mi: *const c_void) -> u64 {
+    if lobby == FAKE_LOBBY {
+        return catch_unwind(|| {
+            hit(8);
+            if i <= 0 {
+                fake_user(kmp_net::HOST_PEER)
+            } else {
+                lobby_peers().get(i as usize - 1).map(|p| fake_user(*p)).unwrap_or(0)
+            }
+        })
+        .unwrap_or(0);
+    }
+    let _ = catch_unwind(|| hit(8));
+    tramp!(T_MEMBYIDX, MemByIdxFn)(lobby, i, mi)
+}
+
+unsafe extern "C-unwind" fn h_leave(lobby: u64, mi: *const c_void) {
+    let _ = catch_unwind(|| {
+        hit(9);
+        if lobby == FAKE_LOBBY {
+            info!("coop: LeaveLobby(synthetic lobby) (not sent to Steam)");
+        }
+    });
+    if lobby == FAKE_LOBBY {
+        return;
+    }
+    tramp!(T_LEAVE, LeaveFn)(lobby, mi)
+}
+
+/// Host-side lobby members (joined kmp peers).
+fn lobby_peers() -> Vec<u16> {
+    let g = lock(&NET);
+    match g.as_ref().map(|n| &n.sess) {
+        Some(Sess::Host(h)) => h.peers().iter().map(|p| p.peer).collect(),
+        _ => vec![],
+    }
+}
+
+// SteamNetworkConnection.Send(byte code, MessageBase msg, bool checkQueue): per-message capture.
+static OFF_NUM: AtomicUsize = AtomicUsize::new(0);
+static OFF_SIZE: AtomicUsize = AtomicUsize::new(0);
+static OFF_TARGET: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "C-unwind" fn h_conn_send(this: Ptr, code: u8, msg: Ptr, check: bool, mi: *const c_void) {
+    let (on, os, ot) = (OFF_NUM.load(Ordering::Relaxed), OFF_SIZE.load(Ordering::Relaxed), OFF_TARGET.load(Ordering::Relaxed));
+    let ok = !this.is_null() && on != 0 && os != 0 && ACTIVE.load(Ordering::Relaxed);
+    let before = catch_unwind(|| {
+        hit(10);
+        if ok {
+            (*((this as usize + on) as *const i16), *((this as usize + os) as *const i32))
+        } else {
+            (0, 0)
+        }
+    })
+    .unwrap_or((0, 0));
+    tramp!(T_CSEND, ConnSendFn)(this, code, msg, check, mi);
+    if ok {
+        let _ = catch_unwind(|| {
+            let (n1, s1) = (*((this as usize + on) as *const i16), *((this as usize + os) as *const i32));
+            let target = if ot != 0 { *((this as usize + ot) as *const u64) } else { 0 };
+            if n1 == before.0 + 1 && s1 > before.1 {
+                capture_msg(code, (s1 - before.1) as i64, false, target);
+            } else {
+                // The batch was flushed inside Send (full buffer): the message starts a new group.
+                capture_msg(code, (s1 - 2) as i64, true, target);
+            }
+        });
+    }
+}
+
+struct HookSpec {
+    image: &'static str,
+    ns: &'static str,
+    class: &'static str,
+    method: &'static str,
+    argc: i32,
+    hook: usize,
+    slot: &'static AtomicUsize,
+}
+
+static INSTALLED: AtomicBool = AtomicBool::new(false);
+static INSTALL_REPORT: OnceLock<Vec<String>> = OnceLock::new();
+
+/// Installs the seam hooks (post_init, before game code runs). Pass-through until `host`/`join`.
+pub unsafe fn install(rt: &Runtime) -> Result<usize, String> {
+    let s = |class, method, argc, hook: usize, slot| HookSpec { image: STEAMWORKS, ns: "Steamworks", class, method, argc, hook, slot };
+    let specs = [
+        s("SteamNetworking", "SendP2PPacket", 5, h_send as *const () as usize, &T_SEND),
+        s("SteamNetworking", "IsP2PPacketAvailable", 2, h_avail as *const () as usize, &T_AVAIL),
+        s("SteamNetworking", "ReadP2PPacket", 5, h_read as *const () as usize, &T_READ),
+        s("SteamNetworking", "GetP2PSessionState", 2, h_state as *const () as usize, &T_STATE),
+        s("SteamNetworking", "AcceptP2PSessionWithUser", 1, h_accept as *const () as usize, &T_ACCEPT),
+        s("SteamNetworking", "CloseP2PSessionWithUser", 1, h_close as *const () as usize, &T_CLOSE),
+        s("SteamMatchmaking", "GetLobbyOwner", 1, h_owner as *const () as usize, &T_OWNER),
+        s("SteamMatchmaking", "GetNumLobbyMembers", 1, h_num_members as *const () as usize, &T_NUMMEM),
+        s("SteamMatchmaking", "GetLobbyMemberByIndex", 2, h_member as *const () as usize, &T_MEMBYIDX),
+        s("SteamMatchmaking", "LeaveLobby", 1, h_leave as *const () as usize, &T_LEAVE),
+        HookSpec { image: ACS, ns: "", class: "SteamNetworkConnection", method: "Send", argc: 3, hook: h_conn_send as *const () as usize, slot: &T_CSEND },
+    ];
+    let mut report = Vec::new();
+    let mut n = 0;
+    for sp in specs.iter() {
+        let ptr = rt
+            .class(sp.image, sp.ns, sp.class)
+            .and_then(|k| rt.method(k, sp.method, sp.argc))
+            .and_then(|m| rt.method_pointer(m))
+            .filter(|p| rt.in_module(*p))
+            .ok_or_else(|| format!("{}.{}/{} not found", sp.class, sp.method, sp.argc))?;
+        let h = crate::detour::install_into(ptr, sp.hook, sp.slot).map_err(|e| format!("cannot hook {}.{}: {e}", sp.class, sp.method))?;
+        let line = format!("{}.{} at GameAssembly+0x{:X} (stole {})", sp.class, sp.method, ptr - rt.base, h.stolen);
+        info!("coop: hooked {line}");
+        report.push(line);
+        n += 1;
+    }
+    if let Some(k) = rt.class(ACS, "", "SteamNetworkConnection") {
+        for (name, slot) in [("_numMessages", &OFF_NUM), ("_messageGroupSize", &OFF_SIZE), ("_targetID", &OFF_TARGET)] {
+            if let Some(f) = rt.field(k, name) {
+                slot.store((rt.api.il2cpp_field_get_offset)(f), Ordering::Relaxed);
+            }
+        }
+    }
+    let _ = INSTALL_REPORT.set(report);
+    INSTALLED.store(true, Ordering::Release);
+    register_commands();
+    Ok(n)
+}
+
+// ------------------------------------------------------------------ game access helpers (main thread)
+
+unsafe fn singleton(rt: &Runtime, class: &str) -> Option<Ptr> {
+    let k = rt.class(ACS, "", class)?;
+    if let Some(m) = rt.method(k, "get_Inst", 0) {
+        if let Ok(p) = rt.invoke(m, std::ptr::null_mut(), &mut []) {
+            if !p.is_null() {
+                return Some(p);
+            }
+        }
+    }
+    let parent = (rt.api.il2cpp_class_get_parent)(k);
+    if parent.is_null() {
+        return None;
+    }
+    rt.get_static_field::<Ptr>(parent, "_Inst").filter(|p| !p.is_null())
+}
+
+unsafe fn static_obj(rt: &Runtime, class: &str, getter: &str) -> Option<Ptr> {
+    rt.call_static(ACS, "", class, getter, &mut []).ok().filter(|p| !p.is_null())
+}
+
+unsafe fn field_addr(rt: &Runtime, obj: Ptr, name: &str) -> Option<usize> {
+    if obj.is_null() {
+        return None;
+    }
+    let k = (rt.api.il2cpp_object_get_class)(obj);
+    let mut kk = k;
+    // Walk up for inherited fields.
+    while !kk.is_null() {
+        if let Some(f) = rt.field(kk, name) {
+            return Some(obj as usize + (rt.api.il2cpp_field_get_offset)(f));
+        }
+        kk = (rt.api.il2cpp_class_get_parent)(kk);
+    }
+    None
+}
+
+unsafe fn set_bool(rt: &Runtime, obj: Ptr, name: &str, v: bool) -> bool {
+    match field_addr(rt, obj, name) {
+        Some(a) => {
+            *(a as *mut u8) = v as u8;
+            true
+        }
+        None => false,
+    }
+}
+
+unsafe fn get_bool(rt: &Runtime, obj: Ptr, name: &str) -> Option<bool> {
+    field_addr(rt, obj, name).map(|a| *(a as *const u8) != 0)
+}
+
+unsafe fn invoke_inst(rt: &Runtime, obj: Ptr, method: &str, args: &mut [*mut c_void]) -> Result<Ptr, String> {
+    if obj.is_null() {
+        return Err(format!("{method}: null object"));
+    }
+    let mut k = (rt.api.il2cpp_object_get_class)(obj);
+    while !k.is_null() {
+        if let Some(m) = rt.method(k, method, args.len() as i32) {
+            return rt.invoke(m, obj, args);
+        }
+        k = (rt.api.il2cpp_class_get_parent)(k);
+    }
+    Err(format!("{method}/{} not found on {}", args.len(), rt.class_name_of(obj)))
+}
+
+unsafe fn router(rt: &Runtime) -> Option<Ptr> {
+    static_obj(rt, "NetworkBigBoss", "get_UNetRouter")
+}
+
+unsafe fn platform(rt: &Runtime) -> Option<Ptr> {
+    let k = rt.class(ACS, "", "SteamPlatformManager")?;
+    rt.get_static_field::<Ptr>(k, "Inst").filter(|p| !p.is_null())
+}
+
+unsafe fn kingdom(rt: &Runtime) -> Option<Ptr> {
+    let m = singleton(rt, "Managers")?;
+    rt.get_field::<Ptr>(m, "kingdom").filter(|p| !p.is_null())
+}
+
+unsafe fn player(rt: &Runtime, two: bool) -> Option<Ptr> {
+    let k = kingdom(rt)?;
+    rt.get_field::<Ptr>(k, if two { "playerTwo" } else { "playerOne" }).filter(|p| !p.is_null())
+}
+
+/// World x of a component's transform.
+pub unsafe fn pos_x(rt: &Runtime, comp: Ptr) -> Option<f32> {
+    let tr = invoke_inst(rt, comp, "get_transform", &mut []).ok().filter(|p| !p.is_null())?;
+    let boxed = invoke_inst(rt, tr, "get_position", &mut []).ok()?;
+    rt.unbox::<[f32; 3]>(boxed).map(|v| v[0])
+}
+
+unsafe fn is_client(rt: &Runtime) -> bool {
+    rt.call_static(ACS, "", "ProgramDirector", "get_IsClient", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)).map(|v| v != 0).unwrap_or(false)
+}
+
+// ------------------------------------------------------------------ commands
+
+fn register_commands() {
+    for c in [
+        Command { name: "newgame", main_thread: true, handler: cmd_newgame, help: "{biome?, change?}: at biome select, start a new campaign (presses select through biome/difficulty/skin)" },
+        Command { name: "host", main_thread: true, handler: cmd_host, help: "{port?}: start a kmp host on 127.0.0.1:port and make the game host (no Steam lobby)" },
+        Command { name: "join", main_thread: true, handler: cmd_join, help: "{port}: connect to the kmp host on 127.0.0.1:port and join through the game's own lobby path" },
+        Command { name: "move", main_thread: true, handler: cmd_move, help: "{dx?|x?, speed?}: walk the local monarch (Mover.SetGoalNoHaglet)" },
+        Command { name: "invoke", main_thread: true, handler: cmd_invoke, help: "{class, field?, method, args?:[{i}|{f}|{b}], ret?: bool|i32|f32}: instance call on a singleton or one of its fields (bring-up)" },
+        Command { name: "latehook", main_thread: false, handler: cmd_latehook, help: "{class?, method?, ms?, suspend?}: install a counting hook on a running per-frame method from the ctl thread, wait, remove it (detour safety proof)" },
+        Command { name: "timescale", main_thread: true, handler: cmd_timescale, help: "{v}: UnityEngine.Time.timeScale (tests: reach the game's own save points sooner)" },
+        Command { name: "net", main_thread: false, handler: cmd_net, help: "kmp session, peers, packet counters, events, hook hits" },
+    ] {
+        ctl::register(c);
+    }
+}
+
+fn err(e: impl Into<String>) -> Json {
+    Json::obj().with("ok", false).with("error", e.into())
+}
+
+// --- newgame: press "select" on BiomeSelect until the campaign runs.
+
+struct NewGame {
+    deadline: u64,
+    next: u64,
+    biome_steps: i32,
+    presses: u32,
+    change: i32,
+}
+static NEWGAME: Mutex<Option<NewGame>> = Mutex::new(None);
+
+fn cmd_newgame(req: &Json) -> Json {
+    let Some(s) = crate::shared() else { return err("runtime not up") };
+    let rt = &s.rt;
+    unsafe {
+        let Some(loader) = singleton(rt, "Loader") else { return err("Loader not present (not at biome select?)") };
+        let Some(bs) = rt.get_field::<Ptr>(loader, "_biomeSelect").filter(|p| !p.is_null()) else { return err("Loader._biomeSelect is null") };
+        let shown = invoke_inst(rt, bs, "get_IsShown", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)).map(|v| v != 0);
+        let steps = req.num("biome").unwrap_or(0.0) as i32;
+        *lock(&NEWGAME) = Some(NewGame { deadline: tick_ms() + 120_000, next: tick_ms() + 300, biome_steps: steps, presses: 0, change: req.num("change").unwrap_or(-1.0) as i32 });
+        info!("coop: newgame armed (biome steps {steps}, biome select shown={shown:?})");
+        Json::obj().with("armed", true).with("biome_select_shown", shown)
+    }
+}
+
+unsafe fn tick_newgame(rt: &Runtime) {
+    let mut g = lock(&NEWGAME);
+    let Some(ng) = g.as_mut() else { return };
+    let now = tick_ms();
+    if now > ng.deadline {
+        warn!("coop: newgame gave up after 120 s ({} presses)", ng.presses);
+        *g = None;
+        return;
+    }
+    if now < ng.next {
+        return;
+    }
+    ng.next = now + 1500;
+    let state = rt.call_static(ACS, "", "ProgramDirector", "get_state", &mut []).ok().and_then(|b| rt.unbox::<i32>(b)).unwrap_or(0);
+    if state == 0x100 {
+        info!("coop: newgame done: ProgramDirector RunningGame after {} presses", ng.presses);
+        *g = None;
+        return;
+    }
+    let Some(loader) = singleton(rt, "Loader") else { return };
+    let Some(bs) = rt.get_field::<Ptr>(loader, "_biomeSelect").filter(|p| !p.is_null()) else { return };
+    let shown = invoke_inst(rt, bs, "get_IsShown", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)).map(|v| v != 0).unwrap_or(false);
+    if !shown {
+        return;
+    }
+    while ng.biome_steps > 0 {
+        // Side.Right = 1
+        let mut side: i32 = 1;
+        let mut snd: u8 = 0;
+        if let Err(e) = invoke_inst(rt, bs, "ChangeSelectedBiome", &mut [&mut side as *mut i32 as *mut c_void, &mut snd as *mut u8 as *mut c_void]) {
+            warn!("coop: ChangeSelectedBiome failed: {e}");
+        }
+        ng.biome_steps -= 1;
+    }
+    // The select button: BiomeSelect.MoveScreenVertical(-1) (biome -> difficulty -> skin -> start),
+    // the same call its input routine makes for "select" (a negative change moves forward).
+    let mut change: i32 = ng.change;
+    let r = invoke_inst(rt, bs, "MoveScreenVertical", &mut [&mut change as *mut i32 as *mut c_void]);
+    ng.presses += 1;
+    if ng.presses <= 6 || r.is_err() {
+        info!(
+            "coop: newgame select #{} -> {:?} (state {}, biomeSelected={:?}, skinSelected={:?})",
+            ng.presses,
+            r.map(|_| ()),
+            crate::commands::state_name(state),
+            get_bool(rt, bs, "<BiomeSelected>k__BackingField"),
+            get_bool(rt, bs, "<SkinSelected>k__BackingField")
+        );
+    }
+}
+
+/// `invoke {class, method, args?: [{"i": n} | {"f": x} | {"b": bool}]}`: instance call on a
+/// singleton (`get_Inst`/`_Inst`, `get_Instance`, static `Inst`). For bring-up and tests.
+fn cmd_invoke(req: &Json) -> Json {
+    let Some(s) = crate::shared() else { return err("runtime not up") };
+    let rt = &s.rt;
+    let (Some(class), Some(method)) = (req.str("class"), req.str("method")) else { return err("need class and method") };
+    unsafe {
+        let obj = singleton(rt, class).or_else(|| static_obj(rt, class, "get_Instance")).or_else(|| rt.class(ACS, "", class).and_then(|k| rt.get_static_field::<Ptr>(k, "Inst")).filter(|p| !p.is_null()));
+        let Some(mut obj) = obj else { return err(format!("{class}: no instance")) };
+        // Optional `field`: call on an object field of the singleton instead.
+        if let Some(f) = req.str("field") {
+            match field_addr(rt, obj, f).map(|a| *(a as *const Ptr)).filter(|p| !p.is_null()) {
+                Some(p) => obj = p,
+                None => return err(format!("{class}.{f} is null or missing")),
+            }
+        }
+        let mut store: Vec<[u8; 8]> = Vec::new();
+        if let Some(Json::Arr(a)) = req.get("args") {
+            for v in a {
+                let mut b = [0u8; 8];
+                if let Some(i) = v.num("i") {
+                    b[..4].copy_from_slice(&(i as i32).to_le_bytes());
+                } else if let Some(f) = v.num("f") {
+                    b[..4].copy_from_slice(&(f as f32).to_le_bytes());
+                } else if let Some(x) = v.bool("b") {
+                    b[0] = x as u8;
+                } else {
+                    return err("arg must be {i}, {f} or {b}");
+                }
+                store.push(b);
+            }
+        }
+        let mut args: Vec<*mut c_void> = store.iter_mut().map(|b| b.as_mut_ptr() as *mut c_void).collect();
+        match invoke_inst(rt, obj, method, &mut args) {
+            Ok(r) => {
+                info!("coop: invoke {class}.{method} ok");
+                let mut j = Json::obj().with("returned_null", r.is_null());
+                // `ret: "bool" | "i32" | "f32"`: unbox a value-type return.
+                match req.str("ret") {
+                    Some("bool") => j.set("value", rt.unbox::<u8>(r).map(|v| v != 0)),
+                    Some("i32") => j.set("value", rt.unbox::<i32>(r).map(|v| v as i64)),
+                    Some("f32") => j.set("value", rt.unbox::<f32>(r).map(|v| v as f64)),
+                    _ => {}
+                }
+                j
+            }
+            Err(e) => err(e),
+        }
+    }
+}
+
+// --- host
+
+fn start_session(sess: Sess, port: u16) {
+    let mut g = lock(&NET);
+    *g = Some(Net {
+        sess,
+        inbox: VecDeque::new(),
+        accepted: HashSet::new(),
+        pending_accept: VecDeque::new(),
+        welcomed: false,
+        my_peer: 0,
+        events: VecDeque::new(),
+        stats: Stats::default(),
+        peers_seen: HashMap::new(),
+        port,
+    });
+    drop(g);
+    cap_open();
+    ACTIVE.store(true, Ordering::Release);
+    net_thread();
+}
+
+fn cmd_host(req: &Json) -> Json {
+    let Some(s) = crate::shared() else { return err("runtime not up") };
+    let rt = &s.rt;
+    if !INSTALLED.load(Ordering::Acquire) {
+        return err("coop hooks not installed");
+    }
+    if lock(&NET).is_some() {
+        return err("a kmp session already exists");
+    }
+    let port = req.num("port").unwrap_or(47300.0) as u16;
+    unsafe {
+        let Some(r) = router(rt) else { return err("UNetRouter not available") };
+        let t = match UdpTransport::bind(port, UdpConfig { accept_incoming: true, ..Default::default() }) {
+            Ok(t) => t,
+            Err(e) => return err(format!("bind 127.0.0.1:{port}: {e}")),
+        };
+        let bound = t.local_addr().map(|a| a.port()).unwrap_or(port);
+        let cfg = SessionConfig::new(identity());
+        let max = crate::config_max_players();
+        let host = HostSession::new(t, cfg, max, tick_ms());
+        let sid = host.session_id();
+        start_session(Sess::Host(host), bound);
+        // UNetRouter.CommonCoreHost without the Haglet trigger (that one belongs to the menu's
+        // _StartHosting routine, which we do not run): isHost = true, then Server_OnStart.
+        let ok_host = set_bool(rt, r, "isHost", true);
+        let boss = rt.get_field::<Ptr>(r, "_boss").filter(|p| !p.is_null()).or_else(|| static_obj(rt, "NetworkBigBoss", "get_Instance"));
+        let so = boss.map(|b| invoke_inst(rt, b, "Server_OnStart", &mut []));
+        if let Some(pm) = platform(rt) {
+            set_bool(rt, pm, "lobbyHost", true);
+            set_bool(rt, pm, "inLobby", true);
+            if let Some(a) = field_addr(rt, pm, "activeLobbyID") {
+                std::ptr::write_unaligned(a as *mut u64, FAKE_LOBBY);
+            }
+        }
+        info!("coop: HOST on 127.0.0.1:{bound} session {sid:016x}, max players {max}, isHost set={ok_host}, Server_OnStart={so:?}");
+        Json::obj()
+            .with("port", bound)
+            .with("session", format!("{sid:016x}"))
+            .with("max_players", max)
+            .with("server_on_start", match so {
+                Some(Ok(_)) => Json::from("ok"),
+                Some(Err(e)) => Json::from(e),
+                None => Json::from("no NetworkBigBoss"),
+            })
+    }
+}
+
+// --- join
+
+fn cmd_join(req: &Json) -> Json {
+    if crate::shared().is_none() {
+        return err("runtime not up");
+    }
+    if !INSTALLED.load(Ordering::Acquire) {
+        return err("coop hooks not installed");
+    }
+    if lock(&NET).is_some() {
+        return err("a kmp session already exists");
+    }
+    let port = req.num("port").unwrap_or(47300.0) as u16;
+    let t = match UdpTransport::bind(0, UdpConfig::default()) {
+        Ok(t) => t,
+        Err(e) => return err(format!("bind: {e}")),
+    };
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    match ClientSession::connect(t, addr, SessionConfig::new(identity()), tick_ms()) {
+        Ok(c) => {
+            start_session(Sess::Client(c), port);
+            LOBBY_ENTERED.store(false, Ordering::Release);
+            info!("coop: JOIN 127.0.0.1:{port}: kmp handshake sent; the game enters the lobby once welcomed");
+            Json::obj().with("connecting", format!("127.0.0.1:{port}"))
+        }
+        Err(e) => err(format!("connect: {e:?}")),
+    }
+}
+
+/// Client: once welcomed, run the game's own lobby-entered handler for the synthetic lobby.
+unsafe fn tick_client(rt: &Runtime) {
+    if LOBBY_ENTERED.load(Ordering::Acquire) {
+        return;
+    }
+    let welcomed = lock(&NET).as_ref().map(|n| matches!(n.sess, Sess::Client(_)) && n.welcomed).unwrap_or(false);
+    if !welcomed {
+        return;
+    }
+    LOBBY_ENTERED.store(true, Ordering::Release);
+    let Some(pm) = platform(rt) else {
+        error!("coop: SteamPlatformManager.Inst is null; cannot enter the lobby");
+        return;
+    };
+    // LobbyEnter_t { ulong m_ulSteamIDLobby; uint m_rgfChatPermissions; bool m_bLocked; uint m_EChatRoomEnterResponse = 1 (success) }
+    let mut ev = [0u8; 24];
+    ev[0..8].copy_from_slice(&FAKE_LOBBY.to_le_bytes());
+    ev[16..20].copy_from_slice(&1u32.to_le_bytes());
+    let r = invoke_inst(rt, pm, "OnLobbyEntered", &mut [ev.as_mut_ptr() as *mut c_void]);
+    info!("coop: SteamPlatformManager.OnLobbyEntered(synthetic lobby) -> {r:?}");
+}
+
+/// Host: hand new peers to the game's own session-request handler; mirror the game's
+/// "client caught up" flag into the kmp session (peers() / status).
+unsafe fn tick_host(rt: &Runtime) {
+    if let Some(r) = router(rt) {
+        if get_bool(rt, r, "host_hasClientCaughtUp") == Some(true) {
+            let mut g = lock(&NET);
+            if let Some(n) = g.as_mut() {
+                let acc: Vec<u16> = n.accepted.iter().copied().collect();
+                if let Sess::Host(h) = &mut n.sess {
+                    for p in acc {
+                        if h.peers().iter().any(|x| x.peer == p && !x.caught_up) {
+                            let _ = h.set_caught_up(p, true);
+                            info!("coop: peer {p} caught up (game flag host_hasClientCaughtUp)");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let next = lock(&NET).as_mut().and_then(|n| n.pending_accept.pop_front());
+    let Some(peer) = next else { return };
+    let Some(pm) = platform(rt) else {
+        error!("coop: SteamPlatformManager.Inst is null; cannot accept peer {peer}");
+        return;
+    };
+    // P2PSessionRequest_t { CSteamID m_steamIDRemote }
+    let mut ev = fake_user(peer).to_le_bytes();
+    let r = invoke_inst(rt, pm, "OnP2PSessionRequested", &mut [ev.as_mut_ptr() as *mut c_void]);
+    info!("coop: SteamPlatformManager.OnP2PSessionRequested(peer {peer}) -> {r:?}");
+}
+
+// --- move
+
+struct MoveJob {
+    goal: f32,
+    speed: f32,
+    until: u64,
+    next: u64,
+}
+static MOVE: Mutex<Option<MoveJob>> = Mutex::new(None);
+
+fn cmd_move(req: &Json) -> Json {
+    let Some(s) = crate::shared() else { return err("runtime not up") };
+    let rt = &s.rt;
+    unsafe {
+        let two = is_client(rt);
+        let Some(p) = player(rt, two) else { return err("local monarch not found") };
+        let Some(x0) = pos_x(rt, p) else { return err("cannot read monarch position") };
+        let goal = match (req.num("x"), req.num("dx")) {
+            (Some(x), _) => x as f32,
+            (None, Some(dx)) => x0 + dx as f32,
+            _ => x0 + 8.0,
+        };
+        let speed = req.num("speed").unwrap_or(4.0) as f32;
+        *lock(&MOVE) = Some(MoveJob { goal, speed, until: tick_ms() + req.num("ms").unwrap_or(8000.0) as u64, next: 0 });
+        info!("coop: move local monarch ({}) from x={x0:.2} to {goal:.2} at {speed}", if two { "playerTwo" } else { "playerOne" });
+        Json::obj().with("player", if two { "playerTwo" } else { "playerOne" }).with("from_x", x0 as f64).with("goal_x", goal as f64)
+    }
+}
+
+/// Re-applies the mover goal every 250 ms (player input handling may reset it) until reached.
+unsafe fn tick_move(rt: &Runtime) {
+    let mut g = lock(&MOVE);
+    let Some(j) = g.as_mut() else { return };
+    let now = tick_ms();
+    if now > j.until {
+        *g = None;
+        return;
+    }
+    if now < j.next {
+        return;
+    }
+    j.next = now + 250;
+    let two = is_client(rt);
+    let Some(p) = player(rt, two) else { return };
+    let Some(x) = pos_x(rt, p) else { return };
+    if (x - j.goal).abs() < 0.3 {
+        info!("coop: move reached x={x:.2}");
+        *g = None;
+        return;
+    }
+    let Ok(mover) = invoke_inst(rt, p, "get_mover", &mut []) else { return };
+    let mut gx = j.goal;
+    let mut sp = j.speed;
+    if let Err(e) = invoke_inst(rt, mover, "SetGoalNoHaglet", &mut [&mut gx as *mut f32 as *mut c_void, &mut sp as *mut f32 as *mut c_void]) {
+        warn!("coop: SetGoalNoHaglet failed: {e}");
+        *g = None;
+    }
+}
+
+// --- latehook: the mid-game install proof (STATUS open issue: detours installed while running)
+
+static T_LATE: AtomicUsize = AtomicUsize::new(0);
+static LATE_HITS: AtomicU64 = AtomicU64::new(0);
+type UpdateFn = unsafe extern "C-unwind" fn(Ptr, *const c_void);
+
+unsafe extern "C-unwind" fn h_late(this: Ptr, mi: *const c_void) {
+    // An atomic add cannot panic; nothing else runs before the trampoline.
+    LATE_HITS.fetch_add(1, Ordering::Relaxed);
+    tramp!(T_LATE, UpdateFn)(this, mi)
+}
+
+/// Runs on the ctl thread while the main thread is executing game code, so the patch really is
+/// written under a running target. Hook is a pass-through counter; it is removed again at the end.
+fn cmd_latehook(req: &Json) -> Json {
+    let Some(s) = crate::shared() else { return err("runtime not up") };
+    let rt = &s.rt;
+    let class = req.str("class").unwrap_or("Mover").to_string();
+    let method = req.str("method").unwrap_or("Update").to_string();
+    let ms = req.num("ms").unwrap_or(2000.0) as u64;
+    unsafe {
+        // Metadata lookups only (class/method by name): no managed objects, no attach needed.
+        let r = (|| {
+            let ptr = rt
+                .class(ACS, "", &class)
+                .and_then(|k| rt.method(k, &method, 0))
+                .and_then(|m| rt.method_pointer(m))
+                .filter(|p| rt.in_module(*p))
+                .ok_or_else(|| format!("{class}.{method}/0 not found"))?;
+            LATE_HITS.store(0, Ordering::Relaxed);
+            let force = req.bool("suspend").unwrap_or(false);
+            crate::detour::FORCE_SUSPEND.store(force, Ordering::Relaxed);
+            let retries0 = crate::detour::SUSPEND_RETRIES.load(Ordering::Relaxed);
+            let t0 = std::time::Instant::now();
+            let h = crate::detour::install_into(ptr, h_late as *const () as usize, &T_LATE).map_err(|e| format!("install: {e}"))?;
+            let install_us = t0.elapsed().as_micros() as u64;
+            let mode = format!("{:?}", *crate::detour::LAST_WRITE_MODE.lock().unwrap_or_else(|p| p.into_inner()));
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            let hits = LATE_HITS.load(Ordering::Relaxed);
+            let t1 = std::time::Instant::now();
+            let removed = crate::detour::remove(&h);
+            let remove_us = t1.elapsed().as_micros() as u64;
+            let remove_mode = format!("{:?}", *crate::detour::LAST_WRITE_MODE.lock().unwrap_or_else(|p| p.into_inner()));
+            // Calls made while the removal itself ran (threads suspended for tens of ms in the
+            // suspend path) are not "after removal": count from when remove() returned.
+            let at_removed = LATE_HITS.load(Ordering::Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let after = LATE_HITS.load(Ordering::Relaxed) - at_removed;
+            crate::detour::FORCE_SUSPEND.store(false, Ordering::Relaxed);
+            let retries = crate::detour::SUSPEND_RETRIES.load(Ordering::Relaxed) - retries0;
+            info!("coop: latehook {class}.{method} at GameAssembly+0x{:X}: install {mode} in {install_us} us (retries {retries}), {hits} calls in {ms} ms, removed={removed} ({remove_mode}, {remove_us} us), calls after removal {after}", ptr - rt.base);
+            Ok::<Json, String>(
+                Json::obj()
+                    .with("target", format!("{class}.{method}"))
+                    .with("rva", format!("0x{:X}", ptr - rt.base))
+                    .with("stolen", h.stolen)
+                    .with("install_mode", mode)
+                    .with("install_us", install_us)
+                    .with("suspend_retries", retries)
+                    .with("calls_while_hooked", hits)
+                    .with("removed", removed)
+                    .with("remove_mode", remove_mode)
+                    .with("remove_us", remove_us)
+                    .with("calls_after_removal", after),
+            )
+        })();
+        r.unwrap_or_else(err)
+    }
+}
+
+fn cmd_timescale(req: &Json) -> Json {
+    let Some(s) = crate::shared() else { return err("runtime not up") };
+    let v = req.num("v").unwrap_or(1.0).clamp(0.0, 20.0) as f32;
+    unsafe {
+        let Some(p) = s.rt.icall("UnityEngine.Time::set_timeScale") else { return err("Time::set_timeScale icall not found") };
+        let f: unsafe extern "C" fn(f32) = std::mem::transmute(p);
+        f(v);
+    }
+    info!("coop: Time.timeScale = {v}");
+    Json::obj().with("time_scale", v as f64)
+}
+
+// --- net / status
+
+fn cmd_net(_: &Json) -> Json {
+    let g = lock(&NET);
+    let hits: Vec<Json> = HIT_NAMES.iter().zip(HOOK_HITS.iter()).map(|(n, c)| Json::obj().with("name", *n).with("calls", c.load(Ordering::Relaxed))).collect();
+    let mut j = Json::obj().with("hooks_installed", INSTALLED.load(Ordering::Relaxed)).with("active", ACTIVE.load(Ordering::Relaxed)).with("hook_hits", hits).with("capture_lines", CAP_LINES.load(Ordering::Relaxed));
+    if let Some(n) = g.as_ref() {
+        let (mode, peers) = match &n.sess {
+            Sess::Host(h) => (
+                "host",
+                h.peers().iter().map(|p| Json::obj().with("peer", p.peer).with("name", p.name.clone()).with("caught_up", p.caught_up).with("rtt_ms", p.rtt_ms)).collect::<Vec<_>>(),
+            ),
+            Sess::Client(c) => ("client", vec![Json::obj().with("state", format!("{:?}", c.state())).with("peer_id", c.peer_id()).with("rtt_ms", c.rtt_ms())]),
+        };
+        j.set("mode", mode);
+        j.set("port", n.port);
+        j.set("peers", peers);
+        j.set("accepted", n.accepted.iter().map(|p| Json::from(*p)).collect::<Vec<_>>());
+        j.set("inbox", n.inbox.len());
+        j.set(
+            "stats",
+            Json::obj()
+                .with("pkts_out", n.stats.pkts_out)
+                .with("bytes_out", n.stats.bytes_out)
+                .with("pkts_in", n.stats.pkts_in)
+                .with("bytes_in", n.stats.bytes_in)
+                .with("send_errors", n.stats.send_errors)
+                .with("violations", n.stats.violations)
+                .with("oversize_reads", n.stats.oversize_reads),
+        );
+        j.set("events", n.events.iter().map(|e| Json::from(e.clone())).collect::<Vec<_>>());
+        j.set("lobby_entered", LOBBY_ENTERED.load(Ordering::Relaxed));
+    }
+    j
+}
+
+/// Extra fields for `status` (main thread): router flags, joinAvailable, monarch positions.
+pub unsafe fn status_json(rt: &Runtime) -> Json {
+    let mut j = Json::obj();
+    if let Some(r) = router(rt) {
+        let mut f = Json::obj();
+        for name in ["isHost", "isClient", "host_hasClientConnected", "host_hasClientCaughtUp", "client_hasCaughtUp"] {
+            f.set(name, get_bool(rt, r, name));
+        }
+        j.set("router", f);
+    }
+    let boss = static_obj(rt, "NetworkBigBoss", "get_Instance");
+    j.set("join_available", boss.and_then(|b| invoke_inst(rt, b, "get_joinAvailable", &mut []).ok()).and_then(|b| rt.unbox::<u8>(b)).map(|v| v != 0));
+    let mut pos = Json::obj();
+    for (name, two) in [("p1_x", false), ("p2_x", true)] {
+        pos.set(name, player(rt, two).and_then(|p| pos_x(rt, p)).map(|x| x as f64));
+    }
+    j.set("positions", pos);
+    let g = lock(&NET);
+    if let Some(n) = g.as_ref() {
+        j.set("kmp_mode", match n.sess {
+            Sess::Host(_) => "host",
+            Sess::Client(_) => "client",
+        });
+        if let Sess::Client(c) = &n.sess {
+            j.set("kmp_client_state", format!("{:?}", c.state()));
+            j.set("kmp_joined", c.state() == ClientState::Joined);
+        }
+        if let Sess::Host(h) = &n.sess {
+            j.set("kmp_peers", h.peers().len());
+        }
+        j.set("kmp_violations", n.stats.violations);
+    }
+    j
+}
+
+/// Main-thread work, from the pump.
+pub unsafe fn tick(rt: &Runtime) {
+    if !INSTALLED.load(Ordering::Relaxed) {
+        return;
+    }
+    tick_newgame(rt);
+    if ACTIVE.load(Ordering::Relaxed) {
+        tick_host(rt);
+        tick_client(rt);
+    }
+    tick_move(rt);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synthetic_ids_round_trip_and_never_match_real_ones() {
+        assert_eq!(peer_of(fake_user(1)), Some(1));
+        assert_eq!(peer_of(fake_user(7)), Some(7));
+        assert_eq!(peer_of(FAKE_USER_BASE), None);
+        assert_eq!(peer_of(0x0110_0001_04B3_A990), None); // a real-looking account id
+        assert!(is_fake(FAKE_LOBBY));
+        assert!(!is_fake(0));
+    }
+
+    #[test]
+    fn frame_prefixes_channel() {
+        assert_eq!(frame(0, &[1, 2]), vec![0, 1, 2]);
+        assert_eq!(frame(300, &[]), vec![255]);
+    }
+}

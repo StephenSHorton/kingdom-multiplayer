@@ -20,6 +20,7 @@ copy target\release\version.dll "C:\Program Files (x86)\Steam\steamapps\common\K
 | `kmp-rig status` | Shows the run phase, then for each instance: PID, whether it is alive, the control-channel `status` reply, and RAM, CPU and GPU memory. |
 | `kmp-rig cmd <i> '<json>'` | Sends one request line to instance `i` and prints the reply. |
 | `kmp-rig logs <i> [--player] [--tail N]` | Shows the tail of the instance's `kmp.log`, or its `Player.log` with `--player`. |
+| `kmp-rig shot <i>` | Captures instance `i`'s window with PrintWindow (no focus change, no input) into `<run>\shot-i<i>-<unix>.bmp`. |
 | `kmp-rig kill` | Stops the run. The supervisor kills the instances, restores the registry, re-hashes the save trees and prints `isolation.txt`. If the supervisor is already dead, `kill` cleans up itself. |
 
 Agent note: a launch from a tool shell can hold that tool call open until the detached supervisor exits. Start `launch` as a background task, then use `status`, `cmd` and `kill` from other calls.
@@ -83,7 +84,24 @@ Line-delimited JSON on `127.0.0.1:<KMP_CTL_PORT>` (or `ctl_port` in `kmp.toml`; 
 | `quit` | main | replies, then calls `Application.Quit()` on the next tick |
 | `call` `{class, method, image?, ns?}` | main | invokes a static zero-argument managed method and returns its value (string, bool or number) |
 
-Later milestones add commands with `ctl::register(Command { name, main_thread, handler, help })`. M3 adds menu driving: new game, host and join.
+Later milestones add commands with `ctl::register(Command { name, main_thread, handler, help })`.
+
+M3 co-op commands (registered by `coop.rs` when the seam hooks are installed; details in docs/design/TRANSPORT-SEAM.md):
+
+| cmd | thread | what |
+|---|---|---|
+| `newgame` `{biome?, change?}` | main | at biome select: presses select until the campaign runs (also passes a joiner's skin select) |
+| `host` `{port}` | main | kmp-net host on 127.0.0.1:port; the game becomes host without a Steam lobby |
+| `join` `{port}` | main | kmp-net client to 127.0.0.1:port; the game joins through its own lobby-entered path |
+| `move` `{dx or x, speed?, ms?}` | main | walks the local monarch |
+| `net` | network | kmp session, peers, counters, events, hook hits |
+| `latehook` `{class?, method?, ms?, suspend?}` | network | mid-game detour install/remove proof |
+| `timescale` `{v}` | main | `Time.timeScale` |
+| `invoke` `{class, field?, method, args?}` | main | instance call on a singleton (bring-up) |
+
+`status` also reports `coop` (router flags, `join_available`, P1/P2 x, kmp mode).
+
+Two-instance co-op, in order: `launch --count 2`; `cmd 0 {"cmd":"newgame"}` and `cmd 1 {"cmd":"newgame"}`; wait for `newgame done` in both kmp.logs; `cmd 0 {"cmd":"host","port":47300}`; `cmd 1 {"cmd":"join","port":47300}`; wait for "Successfully caught up to host!" in instance 1's Player.log; `cmd 1 {"cmd":"newgame"}` (skin select); `cmd 1 {"cmd":"move","dx":12}`; compare `status` positions on both. Each session writes `capture.tsv`/`capture.bin` into the instance's home folder (docs/design/CAPTURE-NOTES.md).
 
 ## Second instance
 

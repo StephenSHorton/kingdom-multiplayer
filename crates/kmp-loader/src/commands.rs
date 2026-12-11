@@ -184,6 +184,7 @@ fn status(_: &Json) -> Json {
             .with("audio_volume", crate::audio_volume_now().map(|v| v as f64))
             .with("ctl_requests", ctl::REQUESTS.load(Ordering::Relaxed))
             .with("test_stubs", stubs)
+            .with("coop", crate::coop::status_json(rt))
     }
 }
 

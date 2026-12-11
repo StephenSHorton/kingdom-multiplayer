@@ -88,6 +88,51 @@ extern "system" {
     pub fn TerminateProcess(p: HANDLE, code: u32) -> i32;
 }
 
+// Thread enumeration / suspension (detour engine: safe patching while the game runs).
+pub const TH32CS_SNAPTHREAD: u32 = 0x4;
+pub const THREAD_SUSPEND_RESUME: u32 = 0x2;
+pub const THREAD_GET_CONTEXT: u32 = 0x8;
+pub const THREAD_QUERY_INFORMATION: u32 = 0x40;
+pub const CONTEXT_CONTROL_AMD64: u32 = 0x0010_0001;
+pub const INVALID_HANDLE_VALUE: HANDLE = -1isize as HANDLE;
+
+#[repr(C)]
+pub struct ThreadEntry32 {
+    pub size: u32,
+    pub usage: u32,
+    pub thread_id: u32,
+    pub owner_pid: u32,
+    pub base_pri: i32,
+    pub delta_pri: i32,
+    pub flags: u32,
+}
+
+/// x64 CONTEXT (1232 bytes, 16-byte aligned). Only `ContextFlags` (0x30) and `Rip` (0xF8) are used.
+#[repr(C, align(16))]
+pub struct Context64 {
+    pub bytes: [u8; 1232],
+}
+impl Context64 {
+    pub const FLAGS_OFF: usize = 0x30;
+    pub const RIP_OFF: usize = 0xF8;
+    pub fn rip(&self) -> u64 {
+        u64::from_le_bytes(self.bytes[Self::RIP_OFF..Self::RIP_OFF + 8].try_into().unwrap())
+    }
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    pub fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> HANDLE;
+    pub fn Thread32First(snap: HANDLE, e: *mut ThreadEntry32) -> i32;
+    pub fn Thread32Next(snap: HANDLE, e: *mut ThreadEntry32) -> i32;
+    pub fn OpenThread(access: u32, inherit: i32, tid: u32) -> HANDLE;
+    pub fn SuspendThread(h: HANDLE) -> u32;
+    pub fn ResumeThread(h: HANDLE) -> u32;
+    pub fn GetThreadContext(h: HANDLE, ctx: *mut Context64) -> i32;
+    pub fn CloseHandle(h: HANDLE) -> i32;
+    pub fn Sleep(ms: u32);
+}
+
 pub type WndEnumProc = unsafe extern "system" fn(HANDLE, isize) -> i32;
 
 #[link(name = "user32")]
