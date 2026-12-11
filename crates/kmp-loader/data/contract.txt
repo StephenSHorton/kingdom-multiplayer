@@ -229,3 +229,21 @@ field  opt Assembly-CSharp.dll - Droppable dropper
 method opt Assembly-CSharp.dll - Game SendLoseToClient 0
 method opt Assembly-CSharp.dll - Game Recv_ClientsideLose 0
 method opt UnityEngine.CoreModule.dll UnityEngine Resources FindObjectsOfTypeAll 1
+# --- M7 Steam lobby flow (steam_session.rs; all-or-nothing: any missing -> flow off, game vanilla)
+method opt com.rlabrecque.steamworks.net.dll Steamworks SteamMatchmaking CreateLobby 2
+method opt com.rlabrecque.steamworks.net.dll Steamworks SteamMatchmaking JoinLobby 1
+method opt com.rlabrecque.steamworks.net.dll Steamworks SteamMatchmaking InviteUserToLobby 2
+method opt com.rlabrecque.steamworks.net.dll Steamworks SteamFriends ActivateGameOverlayInviteDialog 1
+method opt Assembly-CSharp.dll - SteamPlatformManager OnLobbyCreated 1
+method opt Assembly-CSharp.dll - SteamPlatformManager OnLobbyEntered 1
+method opt Assembly-CSharp.dll - SteamPlatformManager OnLobbyDataUpdated 1
+method opt Assembly-CSharp.dll - SteamPlatformManager OnP2PSessionFailed 1
+method opt Assembly-CSharp.dll - SteamPlatformManager JoinLobbyFromBoot 1
+method opt Assembly-CSharp.dll - SteamPlatformManager LeaveActiveLobby 0
+method opt Assembly-CSharp.dll - SteamPlatformManager InviteUser 1
+method opt Assembly-CSharp.dll - SteamPlatformManager LocalUsername 0
+field  opt Assembly-CSharp.dll - SteamPlatformManager activeLobbyID
+field  opt Assembly-CSharp.dll - SteamPlatformManager LobbyProcessing
+field  opt Assembly-CSharp.dll - SteamPlatformManager inLobby
+method opt Assembly-CSharp.dll - Menu SetRemoteUserPanel 2
+method opt Assembly-CSharp.dll - Menu get_ShowGenericDialog 0

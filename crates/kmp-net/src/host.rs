@@ -115,6 +115,11 @@ impl<T: Transport> HostSession<T> {
             .collect()
     }
 
+    /// The transport connection of a joined peer (the Steam backend maps it to a Steam id).
+    pub fn conn_of(&self, peer: PeerId) -> Option<ConnId> {
+        self.by_id.get(&peer).copied()
+    }
+
     pub fn set_caught_up(&mut self, peer: PeerId, v: bool) -> Result<(), SessionError> {
         let c = *self.by_id.get(&peer).ok_or(SessionError::UnknownPeer(peer))?;
         self.peers.get_mut(&c).unwrap().caught_up = v;

@@ -25,6 +25,7 @@ use crate::ctl::{self, Command};
 use crate::il2cpp::{Ptr, Runtime};
 use crate::json::Json;
 use crate::win::*;
+use kmp_net::any::{AnyAddr, AnyTransport};
 use kmp_net::udp::{UdpConfig, UdpTransport};
 use kmp_net::{ClientEvent, ClientSession, ClientState, HostEvent, HostSession, Identity, SessionConfig, Target};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -49,7 +50,7 @@ const STEAM_CONNECT: u8 = 20;
 // to Steam is hooked.
 
 const FAKE_USER_BASE: u64 = 0x0110_0001_7E00_0000; // universe 1, individual, instance 1
-const FAKE_LOBBY: u64 = 0x0184_0000_7E00_0001; // universe 1, chat, lobby instance flag
+pub(crate) const FAKE_LOBBY: u64 = 0x0184_0000_7E00_0001; // universe 1, chat, lobby instance flag
 
 pub fn fake_user(peer: u16) -> u64 {
     FAKE_USER_BASE | peer as u64
@@ -63,9 +64,11 @@ fn is_fake(id: u64) -> bool {
 
 // ------------------------------------------------------------------ session state
 
+/// M7: one transport type (kmp-net `AnyTransport`): UDP for `host`/`join` and the rig's
+/// Steam-flow swap, Steam (ISteamNetworkingMessages) for real players (steam_session.rs).
 pub(crate) enum Sess {
-    Host(HostSession<UdpTransport>),
-    Client(ClientSession<UdpTransport>),
+    Host(HostSession<AnyTransport>),
+    Client(ClientSession<AnyTransport>),
 }
 
 #[derive(Default)]
@@ -119,7 +122,7 @@ pub(crate) fn push_event(n: &mut Net, s: String) {
 /// Our kmp identity. `None` until the build gate has hashed GameAssembly.dll: the hash is what keeps
 /// two different game builds out of one session (the host refuses a different hash), so a session
 /// never starts with a placeholder hash (zeros would match another unhashed peer on any build).
-fn identity() -> Option<Identity> {
+pub(crate) fn identity() -> Option<Identity> {
     let sha = crate::build_sha()?;
     let h = sha_bytes(&sha)?;
     let name = crate::testmode::resolved().map(|p| p.name.clone()).unwrap_or_else(|| "kmp".into());
@@ -137,7 +140,7 @@ fn sha_bytes(sha: &str) -> Option<[u8; 32]> {
     Some(h)
 }
 
-const NO_BUILD_HASH: &str = "game build not hashed yet (build gate pending or failed); retry in a moment";
+pub(crate) const NO_BUILD_HASH: &str = "game build not hashed yet (build gate pending or failed); retry in a moment";
 
 /// Encodes one game packet for kmp-net: `[steam channel u8][bytes]`.
 pub(crate) fn frame(channel: i32, data: &[u8]) -> Vec<u8> {
@@ -609,6 +612,8 @@ unsafe extern "C-unwind" fn h_leave(lobby: u64, mi: *const c_void) {
         hit(9);
         if lobby == FAKE_LOBBY {
             info!("coop: LeaveLobby(synthetic lobby) (not sent to Steam)");
+            // M7: leave the real Steam lobby behind it, end our session.
+            crate::steam_session::on_fake_lobby_left();
         }
     });
     if lobby == FAKE_LOBBY {
@@ -736,6 +741,8 @@ pub unsafe fn install(rt: &Runtime) -> Result<usize, String> {
     if let Some(sh) = crate::shared() {
         report.extend(crate::rules::install(rt, &sh.cfg.rules));
     }
+    // M7: the player-facing Steam lobby flow + vanilla isolation.
+    report.extend(crate::steam_session::install(rt));
     let _ = INSTALL_REPORT.set(report);
     INSTALLED.store(true, Ordering::Release);
     register_commands();
@@ -1029,7 +1036,13 @@ pub(crate) fn session_closed() {
     LOBBY_ENTERED.store(false, Ordering::Release);
 }
 
-fn start_session(sess: Sess, port: u16) {
+/// True once the client entered the synthetic lobby (the game's join path is running).
+pub(crate) fn lobby_entered() -> bool {
+    LOBBY_ENTERED.load(Ordering::Acquire)
+}
+
+pub(crate) fn start_session(sess: Sess, port: u16) {
+    LOBBY_ENTERED.store(false, Ordering::Release);
     let mut g = lock(&NET);
     *g = Some(Net {
         sess,
@@ -1070,7 +1083,7 @@ fn cmd_host(req: &Json) -> Json {
         let bound = t.local_addr().map(|a| a.port()).unwrap_or(port);
         let cfg = SessionConfig::new(id);
         let max = crate::config_max_players();
-        let host = HostSession::new(t, cfg, max, tick_ms());
+        let host = HostSession::new(AnyTransport::from(t), cfg, max, tick_ms());
         let sid = host.session_id();
         start_session(Sess::Host(host), bound);
         // UNetRouter.CommonCoreHost without the Haglet trigger (that one belongs to the menu's
@@ -1117,7 +1130,7 @@ fn cmd_join(req: &Json) -> Json {
         Err(e) => return err(format!("bind: {e}")),
     };
     let addr: SocketAddr = ([127, 0, 0, 1], port).into();
-    match ClientSession::connect(t, addr, SessionConfig::new(id), tick_ms()) {
+    match ClientSession::connect(AnyTransport::from(t), AnyAddr::Udp(addr), SessionConfig::new(id), tick_ms()) {
         Ok(c) => {
             start_session(Sess::Client(c), port);
             LOBBY_ENTERED.store(false, Ordering::Release);
@@ -1472,6 +1485,7 @@ pub unsafe fn tick(rt: &Runtime) {
         }
     }
     tick_move(rt);
+    crate::steam_session::tick(rt);
 }
 
 #[cfg(test)]
