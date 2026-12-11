@@ -122,6 +122,9 @@ pub fn msg_len(m: &[u8]) -> Option<usize> {
         60 => 5,
         43 => 67,
         62 => 6,
+        // Pool spawn / despawn of a client-made object (coins a client drops).
+        111 => 12,
+        112 => 3,
         70 => 5 + var(3)?,
         90 | 100 => 6 + var(4)?,
         _ => return None,
@@ -230,6 +233,8 @@ pub struct NpStats {
     /// Inbound client-range ids (>= 15000) outside the sender's id window.
     pub id_window_violations: u64,
     pub leaves: u64,
+    /// Client pool spawn/despawn messages relayed to the other clients.
+    pub relayed_pool: u64,
 }
 
 #[derive(Default)]
@@ -276,6 +281,15 @@ impl NpNet {
     fn free_slot(&self, cap: u16) -> Option<u8> {
         let top = (cap.saturating_sub(1)).min(MAX_SLOT as u16) as u8;
         (1..=top).find(|s| !self.slots.values().any(|x| x == s))
+    }
+
+    /// The player cap the id windows are cut for (host: config; client: from HELLO).
+    fn cap_or_default(&self) -> u16 {
+        if self.cap >= 2 {
+            self.cap
+        } else {
+            crate::config_max_players()
+        }
     }
 
     /// Network thread: forget a peer (kmp leave or timeout). Returns its slot if it had one.
@@ -346,6 +360,26 @@ impl NpNet {
         let mut per: HashMap<u16, Vec<Vec<u8>>> = HashMap::new();
         for (o, l) in spans {
             let m = &data[o..o + l];
+            if m[0] == 111 || m[0] == 112 {
+                // A pooled object the client made (a dropped coin): the host learns it from this
+                // message and broadcasts its later CRPCs under the client's id, but vanilla never
+                // tells another client it exists. Client ids are disjoint per client (id windows),
+                // so the spawn/despawn goes to the other clients unchanged.
+                let off = if m[0] == 111 { 3 } else { 1 };
+                let id = i16::from_le_bytes([m[off], m[off + 1]]);
+                let (a, b) = id_window(fslot, self.cap_or_default());
+                if id < a || id > b {
+                    self.st.id_window_violations += 1;
+                    continue;
+                }
+                for &p in self.caught.iter() {
+                    if p != from {
+                        per.entry(p).or_default().push(m.to_vec());
+                        self.st.relayed_pool += 1;
+                    }
+                }
+                continue;
+            }
             if m[0] != 100 {
                 continue;
             }
@@ -1291,9 +1325,22 @@ unsafe fn admit_next(rt: &Runtime) {
     // sets it). Without this the host sent world CRPCs to a joiner that had no world yet.
     set_bool(rt, r, "host_hasClientConnected", false);
     set_bool(rt, r, "host_hasClientCaughtUp", false);
+    // Server_OnClientConnected sets NetworkBigBoss.allowClientApperanceReroll from the campaign's
+    // `player2SelectedAppearance`, and the catch-up sends it as ALLOW_REROLL: the joiner shows its
+    // skin select only when it is set. For a slot >= 2 player the question is whether *that*
+    // slot has picked, not whether the real P2 has.
+    let sel = if slot >= 2 { p2_selected_addr(rt) } else { None };
+    let saved_sel = sel.map(|a| {
+        let old = *(a as *const u8);
+        *(a as *mut u8) = skins_get(slot).is_some() as u8;
+        old
+    });
     let guard = enter_guard(rt, Ctx { peer: k, slot, join: true, reply: false }, pk);
     let res = invoke_inst(rt, r, "Server_HandleOnConnect", &mut []);
     drop(guard);
+    if let (Some(a), Some(old)) = (sel, saved_sel) {
+        *(a as *mut u8) = old;
+    }
     set_bool(rt, r, "host_hasClientConnected", true);
     info!("np: peer {k} slot {slot}: Server_HandleOnConnect under join scope -> {res:?}");
 }
@@ -1413,6 +1460,12 @@ unsafe fn p2_appearance_addr(rt: &Runtime) -> Option<usize> {
 
 const APPEARANCE_LEN: usize = 0x58;
 
+/// `CampaignSaveData.current.player2SelectedAppearance` (bool).
+unsafe fn p2_selected_addr(rt: &Runtime) -> Option<usize> {
+    let c = coop::static_obj(rt, "CampaignSaveData", "get_current")?;
+    field_addr(rt, c, "player2SelectedAppearance")
+}
+
 /// Host: the MonarchType of a slot's player as everyone should see it.
 unsafe fn skin_of(rt: &Runtime, slot: u8) -> Option<i32> {
     match slot {
@@ -1475,6 +1528,7 @@ unsafe extern "C-unwind" fn h_skin(this: Ptr, reader: Ptr, mi: *const c_void) {
         })
         .ok()
         .flatten();
+        let saved_sel: Option<(usize, u8)> = catch_unwind(|| p2_selected_addr(rt).map(|a| (a, *(a as *const u8)))).ok().flatten();
         let guard = enter_guard(rt, Ctx { reply: true, join: false, ..c }, None);
         tr(this, reader, mi);
         drop(guard);
@@ -1486,6 +1540,9 @@ unsafe extern "C-unwind" fn h_skin(this: Ptr, reader: Ptr, mi: *const c_void) {
             };
             let mt = *(a as *const i32);
             std::ptr::copy_nonoverlapping(b.as_ptr(), a as *mut u8, APPEARANCE_LEN);
+            if let Some((sa, sv)) = saved_sel {
+                *(sa as *mut u8) = sv;
+            }
             skins_set(c.slot, mt);
             if let Some(pk) = pk_of(c.slot) {
                 if let Err(e) = apply_model(rt, pk, mt) {
@@ -1533,7 +1590,9 @@ unsafe fn reseed_window(rt: &Runtime, why: &str) {
     for f in ["NextDynamicID", "NextSemiStaticID"] {
         if let Some(a) = field_addr(rt, pb, f) {
             let cur = *(a as *const i16);
-            if cur < start || cur > end {
+            // Only client-range counters (RefreshStorage gives a client 16000, a host 1000): the
+            // game's own single-player world after a leave keeps its host ids.
+            if cur >= 15000 && (cur < start || cur > end) {
                 *(a as *mut i16) = start;
                 C_WINDOW_RESEED.fetch_add(1, Ordering::Relaxed);
                 info!("np: {f} {cur} -> {start} (slot {slot} window {start}..={end}, {why})");
@@ -1605,6 +1664,9 @@ struct PayHold {
     player: usize,
     until: u64,
     down_sent: bool,
+    /// The payable selected when the hold began: once it is no longer selected (paid, built,
+    /// replaced) the key is released, as a person lets go.
+    target: usize,
 }
 static PAY_HOLD: Mutex<Option<PayHold>> = Mutex::new(None);
 pub static C_PAY_FRAMES: AtomicU64 = AtomicU64::new(0);
@@ -1621,6 +1683,14 @@ unsafe extern "C-unwind" fn h_paystate(this: Ptr, key: bool, down: bool, touch: 
         if tick_ms() > h.until {
             *g = None;
             return None;
+        }
+        if h.down_sent && h.target != 0 {
+            let cur = crate::shared().and_then(|s| invoke_inst(&s.rt, this, "get_selectedPayable", &mut []).ok()).unwrap_or(std::ptr::null_mut());
+            if cur as usize != h.target {
+                info!("np: pay: selected payable changed after {} frames; key released", C_PAY_FRAMES.load(Ordering::Relaxed));
+                *g = None;
+                return None;
+            }
         }
         let first = !h.down_sent;
         h.down_sent = true;
@@ -1713,6 +1783,16 @@ unsafe fn process_leaves(rt: &Runtime) {
             n.accepted.remove(&peer);
             if was_joining {
                 n.np.joining = None;
+            }
+            // The others' puppets of this player are gone: hold traffic about its block for them
+            // again until a rejoin's puppet is ready (else the new Pk's first CRPCs reach clients
+            // with no object for that id).
+            if let Some(sl) = slot {
+                let slots = n.np.slots.clone();
+                for (p, set) in n.np.ready.iter_mut() {
+                    let ps = slots.get(p).copied().unwrap_or(1);
+                    set.retain(|w| block_owner(sigma(ps, *w)) != Some(sl));
+                }
             }
             // Others must forget this player's puppet (ids as each of them sees them).
             let others: Vec<(u16, u8)> = n.np.caught.iter().map(|p| (*p, n.np.slots.get(p).copied().unwrap_or(1))).collect();
@@ -1905,7 +1985,7 @@ fn cmd_pay(req: &Json) -> Json {
         let ms = req.num("ms").unwrap_or(4000.0) as u64;
         let sel = invoke_inst(rt, p, "get_selectedPayable", &mut []).ok().filter(|x| !x.is_null());
         let sel_name = sel.map(|x| format!("{} at x {:?}", rt.class_name_of(x), pos_x(rt, x)));
-        *lock(&PAY_HOLD) = Some(PayHold { player: p as usize, until: tick_ms() + ms, down_sent: false });
+        *lock(&PAY_HOLD) = Some(PayHold { player: p as usize, until: tick_ms() + ms, down_sent: false, target: sel.map(|x| x as usize).unwrap_or(0) });
         info!("np: pay: holding the pay key for {ms} ms (selected payable {sel_name:?}, coins {:?})", wallet_coins(rt, p));
         Json::obj().with("selected", sel_name).with("coins", wallet_coins(rt, p)).with("x", pos_x(rt, p).map(|x| x as f64))
     }
@@ -2088,6 +2168,7 @@ pub(crate) fn net_json(n: &coop::Net) -> Json {
             .with("p2model_filtered", np.st.p2model_filtered)
             .with("id_window_violations", np.st.id_window_violations)
             .with("leaves", np.st.leaves)
+            .with("relayed_pool", np.st.relayed_pool)
             .with("exceptions_relogged", C_EXC_RELOGGED.load(Ordering::Relaxed))
             .with("stale_send_records", C_STALE_CUR.load(Ordering::Relaxed))
             .with("skin_picks_slot2plus", C_SKIN_SLOT2.load(Ordering::Relaxed))
@@ -2303,5 +2384,29 @@ mod tests {
         np.slots.remove(&5);
         assert_eq!(np.on_connect(8, 4), Some(false));
         assert_eq!(np.slots.get(&8), Some(&1));
+    }
+
+    #[test]
+    fn client_pool_spawns_reach_the_other_clients() {
+        let mut np = NpNet::default();
+        np.cap = 6;
+        np.on_connect(2, 6);
+        np.caught.insert(2);
+        np.joining = None;
+        np.on_connect(3, 6);
+        np.admitted.insert(3);
+        np.caught.insert(3);
+        np.joining = None;
+        // As captured: peer 3 (slot 2) drops a coin, pool spawn of id 19353 (window 19353..).
+        let spawn = [0x01, 0x00, 0x6f, 0x0a, 0x00, 0x99, 0x4b, 0x1e, 0xff, 0x44, 0x00, 0x27, 0x00, 0x01];
+        let out = np.relay(3, &spawn);
+        assert_eq!(out, vec![(2, spawn.to_vec())]);
+        let despawn = [0x01, 0x00, 0x70, 0x99, 0x4b];
+        assert_eq!(np.relay(3, &despawn), vec![(2, despawn.to_vec())]);
+        assert_eq!(np.st.partial_walks, 0);
+        // An id outside the sender's window is not relayed.
+        let foreign = [0x01, 0x00, 0x70, 0x80, 0x3e];
+        assert!(np.relay(3, &foreign).is_empty());
+        assert_eq!(np.st.id_window_violations, 1);
     }
 }
