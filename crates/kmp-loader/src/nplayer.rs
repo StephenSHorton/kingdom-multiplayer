@@ -953,8 +953,14 @@ fn check_window(slot: u8, id: i16) -> bool {
 
 /// Outside a join scope, with someone caught up, the game's "client present / caught up"
 /// questions mean "anyone": the joiner's own flags only matter inside its join scope.
+/// The kmp session ended (any path): the game's own state is authoritative again.
+pub(crate) fn session_ended() {
+    ROUTING.store(false, Ordering::Release);
+    ANY_CAUGHT.store(false, Ordering::Release);
+}
+
 fn getter_override() -> bool {
-    let on = ROUTING.load(Ordering::Relaxed) && ANY_CAUGHT.load(Ordering::Relaxed) && !in_join_scope();
+    let on = coop::session_active() && ROUTING.load(Ordering::Relaxed) && ANY_CAUGHT.load(Ordering::Relaxed) && !in_join_scope();
     if on {
         C_GETTER_OVERRIDE.fetch_add(1, Ordering::Relaxed);
     }

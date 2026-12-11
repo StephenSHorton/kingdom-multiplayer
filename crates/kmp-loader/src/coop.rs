@@ -1088,6 +1088,12 @@ fn cmd_invoke(req: &Json) -> Json {
 /// The kmp session was closed (client `leave`): the wrapper hooks go back to pass-through.
 pub(crate) fn session_closed() {
     ACTIVE.store(false, Ordering::Release);
+    CLIENT.store(false, Ordering::Release);
+    // The host's routing flags are cleared by the leave path only after our own "peer left"
+    // event; a session ended any other way (the game's heartbeat timeout -> LeaveLobby) left them
+    // on, and the getter override kept telling the game a client was present (live run 1:
+    // hundreds of thousands of NullReferenceExceptions from CRPCs on a disposed connection).
+    crate::nplayer::session_ended();
     LOBBY_ENTERED.store(false, Ordering::Release);
 }
 
