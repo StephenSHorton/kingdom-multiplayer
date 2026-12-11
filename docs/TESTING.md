@@ -199,8 +199,10 @@ and the mod's `kmp.log`.
    caught up to host!"). Both pause menus show "Name  2/4".
 4. Walk, pay, drop coins: both see each other move.
 5. A third account (if there is one) joins the same way: "Name +1  3/4".
-6. Friend leaves through the menu. The host's slot frees (`peer ... left`), and the friend can
-   join again.
+6. Friend leaves through the menu. The host's slot frees (`peer ... left`). The host's game must
+   keep its session and lobby: no "connection failed" modal on the host, and no `host left lobby`
+   in its kmp.log (an `old-API P2P failure ... not passed to the game` line is fine). Then the
+   friend joins again through a new invite.
 7. Vanilla isolation: the friend sets `coop_hooks = false` (game vanilla) and joins through the
    invite. Their game sits in the lobby until it shows its own connection-failed message. Host
    kmp.log: `old-API P2P session request ... refused` and, after 20 s, `never completed the kmp

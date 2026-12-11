@@ -59,6 +59,7 @@ struct Counters {
     enter_refused: u64,
     enter_connected: u64,
     vanilla_p2p_refused: u64,
+    vanilla_p2p_failures_ignored: u64,
     members_refused: u64,
     invites_translated: u64,
     invites_dropped: u64,
@@ -157,6 +158,7 @@ static T_ENTERED: AtomicUsize = AtomicUsize::new(0);
 static T_DATA: AtomicUsize = AtomicUsize::new(0);
 static T_P2PREQ: AtomicUsize = AtomicUsize::new(0);
 static T_PANEL: AtomicUsize = AtomicUsize::new(0);
+static T_P2PFAIL: AtomicUsize = AtomicUsize::new(0);
 
 type CreateFn = unsafe extern "C-unwind" fn(i32, i32, *const c_void) -> u64;
 type JoinFn = unsafe extern "C-unwind" fn(u64, *const c_void) -> u64;
@@ -166,8 +168,8 @@ type CbPtrFn = unsafe extern "C-unwind" fn(Ptr, *const u8, *const c_void);
 type CbIdFn = unsafe extern "C-unwind" fn(Ptr, u64, *const c_void);
 type PanelFn = unsafe extern "C-unwind" fn(Ptr, Ptr, Ptr, *const c_void);
 
-pub static HITS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
-const HIT_NAMES: [&str; 9] = ["CreateLobby", "JoinLobby", "InviteUserToLobby", "ActivateGameOverlayInviteDialog", "OnLobbyCreated", "OnLobbyEntered", "OnLobbyDataUpdated", "OnP2PSessionRequested", "SetRemoteUserPanel"];
+pub static HITS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+const HIT_NAMES: [&str; 10] = ["CreateLobby", "JoinLobby", "InviteUserToLobby", "ActivateGameOverlayInviteDialog", "OnLobbyCreated", "OnLobbyEntered", "OnLobbyDataUpdated", "OnP2PSessionRequested", "SetRemoteUserPanel", "OnP2PSessionFailed"];
 fn hit(i: usize) {
     HITS[i].fetch_add(1, Ordering::Relaxed);
 }
@@ -211,6 +213,8 @@ unsafe extern "C-unwind" fn h_join(lobby: u64, mi: *const c_void) -> u64 {
 /// Returns true when the real JoinLobby may run now.
 fn prejoin_gate(lobby: u64, mi: usize) -> bool {
     with(|s| {
+        // A join means we are not creating a lobby (a create whose callback never came).
+        s.creating = false;
         if s.allow_join == lobby {
             s.allow_join = 0;
             return true;
@@ -412,6 +416,37 @@ unsafe extern "C-unwind" fn h_p2preq(this: Ptr, id: u64, mi: *const c_void) {
     .unwrap_or(true);
     if !refuse {
         tramp!(T_P2PREQ, CbIdFn)(this, id, mi);
+    }
+}
+
+/// True when an old-API `P2PSessionConnectFail_t` must not reach the game: a real Steam id
+/// (our players are synthetic ids on our own transport, so a real-id old-API failure is a vanilla
+/// game we refused, or Steam's own) while the Steam flow is on. 0 is ours (`show_message`'s
+/// fallback modal). Seen live: a real failure callback ran the game's connection-failure routine,
+/// whose disconnect later ended the host's whole session.
+fn swallow_p2p_failure(enabled: bool, id: u64) -> bool {
+    enabled && id != 0 && coop::peer_of(id).is_none()
+}
+
+/// `SteamPlatformManager.OnP2PSessionFailed(P2PSessionConnectFail_t)` (16 bytes: by pointer).
+unsafe extern "C-unwind" fn h_p2pfail(this: Ptr, cb: *const u8, mi: *const c_void) {
+    let skip = catch_unwind(|| {
+        hit(9);
+        if cb.is_null() {
+            return false;
+        }
+        let id = std::ptr::read_unaligned(cb as *const u64);
+        let err = *cb.add(8);
+        let skip = swallow_p2p_failure(enabled(), id);
+        if skip {
+            with(|s| s.c.vanilla_p2p_failures_ignored += 1);
+            info!("steam: old-API P2P failure from real id {id:x} (error {err}) not passed to the game (not a kmp peer)");
+        }
+        skip
+    })
+    .unwrap_or(false);
+    if !skip {
+        tramp!(T_P2PFAIL, CbPtrFn)(this, cb, mi);
     }
 }
 
@@ -1000,6 +1035,7 @@ pub unsafe fn install(rt: &Runtime) -> Vec<String> {
         gm("SteamPlatformManager", "OnLobbyDataUpdated", 1, h_data as *const () as usize, &T_DATA),
         gm("SteamPlatformManager", "OnP2PSessionRequested", 1, h_p2preq as *const () as usize, &T_P2PREQ),
         gm("Menu", "SetRemoteUserPanel", 2, h_panel as *const () as usize, &T_PANEL),
+        gm("SteamPlatformManager", "OnP2PSessionFailed", 1, h_p2pfail as *const () as usize, &T_P2PFAIL),
     ];
     // Resolve everything first; hook only if all resolve.
     let mut ptrs = Vec::new();
@@ -1033,7 +1069,10 @@ pub unsafe fn install(rt: &Runtime) -> Vec<String> {
             info!("steam: NetworkBigBoss.NetworkProtocolVersion {b} -> {a} (0x{a:08X}); vanilla games fail the game's own handshake with us");
             report.push(format!("NetworkProtocolVersion {b} -> {a}"));
         }
-        Err(e) => error!("steam: NetworkProtocolVersion not set: {e}"),
+        Err(e) => {
+            error!("steam: NetworkProtocolVersion not set: {e}; Steam lobby flow OFF");
+            return report;
+        }
     }
     *lock(&ST) = Some(State::default());
     INSTALLED.store(true, Ordering::Release);
@@ -1169,6 +1208,7 @@ fn cmd_lobby(req: &Json) -> Json {
                 .with("enter_refused", c.enter_refused)
                 .with("enter_connected", c.enter_connected)
                 .with("vanilla_p2p_refused", c.vanilla_p2p_refused)
+                .with("vanilla_p2p_failures_ignored", c.vanilla_p2p_failures_ignored)
                 .with("members_refused", c.members_refused)
                 .with("invites_translated", c.invites_translated)
                 .with("invites_dropped", c.invites_dropped)
@@ -1274,6 +1314,15 @@ mod tests {
         let j = Json::obj().with("lobby", "109775241010521720");
         assert_eq!(parse_id(&j, "lobby"), Some(109775241010521720));
         assert_eq!(parse_id(&Json::obj().with("lobby", "zz"), "lobby"), None);
+    }
+
+    #[test]
+    fn only_real_id_p2p_failures_are_swallowed() {
+        let real = 0x0110_0001_04b3_ad90;
+        assert!(swallow_p2p_failure(true, real));
+        assert!(!swallow_p2p_failure(false, real), "flow off: vanilla behaviour");
+        assert!(!swallow_p2p_failure(true, 0), "0 is our own fallback modal");
+        assert!(!swallow_p2p_failure(true, 0x0110_0001_7E00_0002), "a kmp peer's failure reaches the game");
     }
 
     #[test]
