@@ -203,7 +203,7 @@ The pack picks a **first-party ability kind**, `mounted_gun`, written in Rust in
 ### Mod 6: a new Greed enemy kind
 - `EnemyType`, `Wave` curves and `EnemyManager.GetPrefab` are closed sets. Recommended: a **host-side mod spawner** that runs after `EnemyManager.SpawnWave` and spawns modded enemies from a modded synced pool, leaving vanilla wave maths untouched. A variant (new art + stats on a base kind) is a pack; new attack behaviour is a new ability-like kind in `kmp-mod-content`.
 - Ties in: AUGMENTS-REQUIREMENTS.md wants new enemy types as tools for difficulty pressure, combined with `rules.rs` player-count scaling. The spawner has no budget of its own: the threat director in `docs/design/DIFFICULTY.md` buys these kinds (Route B, §5.1) from its night plan, which already counts the `rules.rs` factor once. Own-look kinds ride the base kind's frame counts and the game's palette (CLAUDE.md).
-- Needs: mod 5's pooled pipeline; `coop-rules` as an optional dependency for scaling. **[after RC]** single player; **[M7]** co-op. Proves: host-side spawning, combat, scaling hooks.
+- Needs: mod 5's pooled pipeline; the threat director (DIFFICULTY.md) to buy the kinds, which reads the `coop-rules` player factor. **[after RC]** single player; **[M7]** co-op. Proves: host-side spawning, combat, scaling hooks.
 
 ### Mod 7: DLC-scale pack format
 - One pack holding many entries (steeds, critters, enemies, later buildings), with dependencies on other packs, a content hash over all files, per-entry ability kinds, localisation strings, and a catalog page generated from the pack (sentou-koubou).

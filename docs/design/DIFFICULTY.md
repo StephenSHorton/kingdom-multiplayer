@@ -68,8 +68,10 @@ Dropped from Model 1:
 ## 2. Loop
 
 ```
-dawn   draft picks resolve → measure P (host) → EMA → plan tonight (credits, purchases,
+dawn   measure P from the writs held now (host) → EMA → plan tonight (credits, purchases,
        night type) → FREEZE plan → broadcast forecast (MOD_RELIABLE + join catch-up)
+day    writs picked today work at once and enter P at the next dawn; the one exception
+       to the freeze is a Greedmark forced Surge (§4.1): re-plan tonight once, re-send forecast
 dusk   vanilla GetEnemies builds the wave (AddEnemies prefix: vanilla × Nf × tier volume, capped)
        GetEnemies postfix (host): count-neutral conversions per the frozen plan   [Route A]
        mod spawner after SpawnWave (ECOSYSTEM mod 6): appended Route B kinds       [Route B]
@@ -133,7 +135,7 @@ D = clamp(T − W_v,  q_floor · T,  D_max)          // what the director spends
 ### 3.3 Power and follow
 
 ```
-P      = P_card + P_army + P_def + P_steed        (host, at dawn, after picks resolve)
+P      = P_card + P_army + P_def + P_steed        (host, at dawn, from the writs held then)
 P_lag  = EMA(P, α = 0.5), updated only at dawn
 E      = E_ref(n, tier 0 reference crew) · e_N(N)
 r      = P_lag / E
@@ -165,14 +167,14 @@ Coinfall's writs ([AUGMENTS.md](AUGMENTS.md) §2.7, §3) are the cards. A writ's
 
 | Field | Use |
 |---|---|
-| `power_weight: f32` | Defaults by writ tier (AUGMENTS' Copper / Gem / Crown): **3 / 6 / 10**. Writs printed "Tithe +5" (Ashen Vigil, Tithe Barn, Slow Mend) take their tier default + 5. Greedmarks weigh 0. Overridden per writ in its TOML. Follows the count-once rule. |
+| `power_weight: f32` | Defaults by the writ's rarity (AUGMENTS calls it the writ's tier: Copper / Gem / Crown): **3 / 6 / 10**. Writs printed "Tithe +5" (Ashen Vigil, Tithe Barn, Slow Mend) take their tier default + 5. Greedmarks weigh 0. Overridden per writ in its TOML. Follows the count-once rule. |
 | Banner thresholds | Each Raised Banner adds 4 and each Full Banner adds 8 to `P_card`, on the kingdom (AUGMENTS §2.5 counts). |
 | `scope: personal \| kingdom` | Feeds the carry guard. AUGMENTS' P and A scopes count as personal (for the holder); K and All count as kingdom. |
 | `threat_tags: [...]` | The build axis the writ pushes (archer, wall, tower, economy, army, monarch, steed). Defaults come from its Banner: Yew → archer, tower; Sheaf → economy; Bastion → wall; Saddle → monarch, steed; Camp and Bounty → army. Crew, Meta and Night writs set tags in their TOML or have none. It drives counter-weighting (§3.5). |
-| **Tithe pips** (printed threat) | Shown on the card face before the pick: `round(k_up[tier] · power_weight / pip_size)`, with `pip_size` = 1.5. At Dusk: Copper 1, Gem 2, Crown 3; at Last Light: 2, 3, 5. Next to them, the silhouette of the kind its first tag makes likelier. This is Model 2's visible Due: the same number the director will apply, shown, not a second charge. |
+| **Tithe pips** (printed threat) | Shown on the card face before the pick: `round(k_up[tier] · power_weight / pip_size)`, with `pip_size` = 1.5, where `tier` here is the difficulty tier (§6), not the writ's rarity. At Dusk: Copper 1, Gem 2, Crown 3; at Last Light: 2, 3, 5. Next to them, the silhouette of the kind its first tag makes likelier (§3.5); none if that kind is not yet eligible on this tier and night. This is Model 2's visible Due: the same number the director will apply, shown, not a second charge. |
 | `director_event` (Greedmarks) | A Greedmark's price is a change to the night plan, never a raw extra wave: a forced Surge (§4.1) or a night multiplier with a duration. These replace AUGMENTS' earlier `ScheduleWaveToday` calls (the game's own wave scheduler) and are what the Blackwater "drawback-marked offers" are. |
 
-Timing: a writ works the moment it is picked (drafts stay open all day). It enters `P` at the next dawn and reaches `P_lag` through the EMA, so the reward comes before the bill. A Greedmark picked by day re-plans that night once and re-sends the forecast; the plan is still frozen from dusk.
+Timing: a writ works the moment it is picked (drafts stay open all day). It enters `P` at the next dawn and reaches `P_lag` through the EMA, so the reward comes before the bill. The plan is frozen at dawn; the single exception is a Greedmark picked by day, which re-plans that night once (a forced Surge, or the Toll's multiplier) and re-sends the forecast (drafts close at dusk, so this is always before the night).
 
 Skipping a draft adds nothing to `P_card`. The rising schedule makes skipping a losing line anyway, so Coinfall pays a small consolation for a skip (3 coins, less at Blackwater and Last Light).
 
@@ -185,7 +187,18 @@ Skipping a draft adds nothing to `P_card`. The rising schedule makes skipping a 
 5. **Overflow to quality.** If the remaining credits are at least 6× the cost of the priciest eligible purchase, skip all purchases under 5 credits. A rich night becomes elites, not a flood.
 6. **Bank** whatever is left (§4.2).
 
-**Counter-weighting.** Each kind's base weight is multiplied by `1 + 0.5 × (share of P from the axis it counters)`, capped at ×1.75. The axis comes from card `threat_tags` plus the P breakdown. This changes composition, not budget, so it does not tax power a second time. A build meets its own weakness more often, but never only that.
+**Counter-weighting.** Each kind's base weight is multiplied by `1 + 0.5 × (share of P from the axis it counters)`, capped at ×1.75. The axis comes from writ `threat_tags` (Banner defaults in §3.4) plus the P breakdown. The axis → kind map, from §5.2's Counters column:
+
+| Axis (`threat_tags`) | Kinds weighted up | Writ Banners that push it |
+|---|---|---|
+| archer | Shieldbearer (archer-stacking), Splitter (single-target damage) | Yew |
+| tower | Hookflyer | Yew |
+| wall | Sapper (wall-stacking), Slinger (turtling) | Bastion |
+| economy | Pilferer | Sheaf |
+| army | Broodmother (slow-damage armies) | Camp, Bounty |
+| monarch, steed | Dusk Runner (one-sided defence; it goes for monarchs' dropped coins) | Saddle |
+
+A kind is only weighted once it is eligible (its intro night and tier, §5.2). Before that the weight stays on the base pool, and the writ's card shows no silhouette. This changes composition, not budget, so it does not tax power a second time. A build meets its own weakness more often, but never only that.
 
 **Boss remainder.** `AddEnemies` turns its float into an int (the helper is open, DIFF-LEVERS §8.3). For boss-category kinds the director:
 1. sets the vanilla multiplier to give the integer part;
@@ -253,7 +266,7 @@ At dawn the director scores the night:
 - Two high-stress nights in a row push the next Surge back by one night.
 - Relief never lowers T or the ceiling; it only moves when credits are spent.
 - Stress takes the **worst** signal (any crown dropped, any wall lost), not an average.
-- The plan is frozen at dawn. Nothing changes mid-night.
+- The plan is frozen at dawn. Nothing changes mid-night. The only change by day is a Greedmark forced Surge (§4.1).
 
 ### 4.4 Forecast (the omen)
 
@@ -268,7 +281,7 @@ Clients draw it in-world, in the game's pixel style (CLAUDE.md art rules):
 - a first-contact silhouette: the kind's own idle sprite frame filled with one dark palette colour;
 - a deeper dusk on Surge nights, through the game's own `Blender` lighting states, never a screen-space tint, gradient or vignette.
 
-The forecast is built from the frozen plan. The only allowed difference is the entity cap trimming appends, and that is logged.
+The forecast is built from the frozen plan. A Greedmark forced Surge re-sends it by day. Otherwise the only allowed difference is the entity cap trimming appends, and that is logged.
 
 **Before M7.** Single player and the host see the forecast locally, and clients see none. Co-op visuals wait for the mod net channel (§11).
 
@@ -391,7 +404,7 @@ The steps cycle through slope, quality, economy, behaviour and endgame, so no si
 4. **Stealers** keep a per-player factor of 0 at every tier. No director purchase targets crowns, and no writ or Greedmark scales them.
 5. **Join or leave.**
    - `Nf` is read at each wave build (today's behaviour).
-   - The director plan and `e_N` stay frozen until the next dawn.
+   - The director plan and `e_N` stay frozen until the next dawn (a Greedmark forced Surge is the one exception).
    - A late joiner gets the forecast, the active variants and the tier in catch-up.
 6. **Knight and Archer category.** The game uses the boss multiplier for these (DIFF-LEVERS §0.1), while `rules.rs` files them under regular. The director prices them as their own kinds either way. The `rules.rs` choice is an open question (AUGMENTS §7 Q12).
 
@@ -403,7 +416,7 @@ The steps cycle through slope, quality, economy, behaviour and endgame, so no si
 - **No hunting the weak.** Kinds target the nearest structure, the nearest unit, or (Dusk Runner) the nearest monarch's dropped coins, never "the weakest player". The Surge side is seeded, not chosen by where players stand.
 - **The same night for everyone.** The forecast, first-contact icons and elite visuals go to every peer, late joiners included.
 - **Stress takes the max**, and relief only moves timing.
-- **Picks resolve at dawn, before the plan.** The forecast then shows the effect of what the crew just took (DIFF-THEORY §2.7).
+- **Writs count at the dawn after they are picked.** `P` is measured at dawn from the writs held then, before the plan, so the forecast shows the effect of everything the crew took by the day before (DIFF-THEORY §2.7).
 
 ---
 
@@ -507,7 +520,7 @@ The sim fits numbers; only people judge whether it is fun.
 | Multipliers compounding | `cap_total` on the whole product; `D_max`; `entity_cap` |
 | Bosses stuck at 1 by rounding | seeded remainder roll |
 | Vanilla curves falling late | `n_cap`; `targetDay` never accelerated past the vanilla falloff |
-| Mid-night changes | plan frozen at dawn |
+| Mid-night changes | plan frozen at dawn; only a Greedmark forced Surge re-plans, by day |
 | "Why did we lose?" | forecast, first contact, recoloured elites, Tithe pips on every writ, `director.jsonl` |
 | Route B failing | Route A fallback, then the base kind with a refund (`degraded`) |
 | Client missing content | `mods_hash` join gate; Route A needs no new pools |

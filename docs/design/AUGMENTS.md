@@ -147,19 +147,9 @@ This is how the mode meets Stephen's requirement: it must stay hard, with tiered
 - **Timing.** A writ works the moment it is picked. It enters the power measure at the next dawn, smoothed (`P_lag`, EMA α 0.5), so the reward is felt before the bill arrives. A retired writ leaves the measure.
 - Per-card weights are overridden in the writ's TOML (§5.3). The numbers are provisional and are refit with the director (DIFFICULTY §9).
 
-**What the card face shows.** Tithe pips = `round(k_up[step] × power_weight / 1.5)`: exactly the share the director passes through to threat at the current step, shown before the pick. At Dusk that is Copper 1, Gem 2, Crown 3 (a Tithe +5 Crown shows 5). At Last Light it is 2, 3 and 5. Next to the pips sits the silhouette of the enemy kind the writ's Banner makes likelier (below). Greedmarks show their event glyph (a Surge mark) instead of pips.
+**What the card face shows.** Tithe pips = `round(k_up[step] × power_weight / 1.5)`: the part of its weight the director passes through to threat at the current step (`k_up`), shown before the pick. At Dusk that is Copper 1, Gem 2, Crown 3 (a Tithe +5 Crown shows 5). At Last Light it is 2, 3 and 5. Next to the pips sits the silhouette of the enemy kind the writ's Banner makes likelier (below). Greedmarks show their event glyph (a Surge mark) instead of pips.
 
-**Banners steer what Greed sends.** A writ's Banner sets its default `threat_tags`, and the director counter-weights its purchases toward the kinds that beat the crew's strongest axis (DIFFICULTY §3.5, §5.2). This replaces the old "counter-enemies against Full Banners" rule and runs at every step, at no more than ×1.75 weight per kind:
-
-| Banner | `threat_tags` | Kinds made likelier |
-|---|---|---|
-| Yew | archer, tower | Shieldbearer, Hookflyer |
-| Sheaf | economy | Pilferer |
-| Bastion | wall | Sapper, Slinger |
-| Saddle | monarch, steed | Dusk Runner |
-| Camp | army | Splitter |
-| Bounty | army | Splitter, Broodmother |
-| Crew, Meta, Night | none of their own; a writ may set tags in its TOML | none |
+**Banners steer what Greed sends.** A writ's Banner sets its default `threat_tags`, and the director counter-weights its purchases toward the kinds that beat the crew's strongest axis, at no more than ×1.75 weight per kind. The Banner → tag → kind map lives in DIFFICULTY §3.4 and §3.5 (for example Yew → archer, tower → Shieldbearer, Splitter, Hookflyer; Bastion → wall → Sapper, Slinger). It replaces the old "counter-enemies against Full Banners" rule and runs at every step; a kind is weighted only once it is eligible on that step and night.
 
 Until the content pipeline delivers own-look kinds, these are Route A kinds: vanilla Greed with changed numbers and behaviour and a palette recolour (DIFFICULTY §5.1).
 
@@ -221,7 +211,7 @@ Higher steps also print more Tithe pips per writ, because `k_up` rises.
   - K = kingdom (applied on the host);
   - All = must apply the same on every peer.
 - **Set**:
-  - **L** = launch set: only CONFIRMED hooks, stat writes and behaviour hooks; no AUG-HOOKS §14 unknowns; no ScriptableObject writes; no new movement targets; no `Buffable` clones; no new art.
+  - **L** = launch set: only CONFIRMED hooks (Greedmarks #61 and #62 also need the threat director's plan, DIFFICULTY D5), stat writes and behaviour hooks; no AUG-HOOKS §14 unknowns; no ScriptableObject writes; no new movement targets; no `Buffable` clones; no new art.
   - **Later** = needs a live check of an INFERRED hook, co-op plumbing (M7), or content from the ecosystem pipeline.
 - **Reapply**: per-instance field writes are reapplied on the unit's `OnEnable` / `Character.Promote` / `PayableUpgrade.OnPayableUpgraded`, and prefab writes are restored on campaign exit (section 5.4). This is not repeated in every row.
 
@@ -451,11 +441,14 @@ value = true
 reapply = "Arrow.OnEnable"
 ```
 
+This writ leaves out `power_weight` and `threat_tags`, so it takes the Gem default (6) and the Yew tags (archer, tower). A writ that needs another weight sets `power_weight = <n>` under `[card]`.
+
 The validator (shared with the ecosystem pack validator) checks:
 - every class and field name against the contract list;
 - cap groups exist;
 - scope matches the verbs' sides;
-- tier and gate syntax are valid.
+- tier and gate syntax are valid;
+- `power_weight` (optional; defaults from the tier, §2.7) is a number ≥ 0, and `threat_tags` (optional; defaults from the Banner) uses only the director's axes (DIFFICULTY §3.4).
 
 ### 5.4 Co-op sync
 The mod uses `MOD_RELIABLE` (ECOSYSTEM §2.5.6), which arrives with M7. Messages:
