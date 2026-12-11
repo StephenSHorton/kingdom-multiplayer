@@ -451,7 +451,7 @@ fn supervise(o: &LaunchOpts, run: &Path) -> i32 {
         let pid = child.id();
         let ctime = sys::creation_time(pid).unwrap_or(0);
         st.insts.push(Inst { idx: k, pid, ctime, port, profile: profile.clone(), ready: false, exited: false, dir: dir.clone() });
-        st.message = format!("instance {k} started (pid {pid}, port {port}, profile {profile}); waiting for the main menu");
+        st.message = format!("instance {k} started (pid {pid}, port {port}, profile {profile}); waiting for the menu");
         let _ = st.save();
         log.say(&st.message);
 
@@ -501,7 +501,7 @@ fn supervise(o: &LaunchOpts, run: &Path) -> i32 {
             audio_watch(&st.insts, &log, &mut emergency_muted, &mut peak_max, &mut audio_samples);
         }
         let s = measure(&st.insts, Duration::from_secs(5));
-        measures.push(format!("--- with {} instance(s) at the main menu", k + 1));
+        measures.push(format!("--- with {} instance(s) at the menu", k + 1));
         for l in s.lines {
             log.say(&l);
             measures.push(l);
@@ -515,7 +515,7 @@ fn supervise(o: &LaunchOpts, run: &Path) -> i32 {
         st.message = "no instance reached the menu".into();
     } else {
         st.phase = "ready".into();
-        st.message = format!("{n_ready}/{} instances at the main menu; TTL {}s; `kmp-rig kill` to stop", o.count, o.ttl);
+        st.message = format!("{n_ready}/{} instances at the menu (title menu or fresh-profile biome select); TTL {}s; `kmp-rig kill` to stop", o.count, o.ttl);
     }
     let _ = st.save();
     log.say(&st.message);

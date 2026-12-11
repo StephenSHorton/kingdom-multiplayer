@@ -16,7 +16,7 @@ copy target\release\version.dll "C:\Program Files (x86)\Steam\steamapps\common\K
 
 | Command | What it does |
 |---|---|
-| `kmp-rig launch --count N [--ttl 900] [--base-port 47100] [--fps N] [--min-free-gb 12] [--boot-timeout 180] [--settle 15] [--foreground]` | Starts a detached supervisor, then waits until every instance reaches the menu. Prints each instance's status and the resource figures. |
+| `kmp-rig launch --count N [--ttl 900] [--base-port 47100] [--fps N] [--min-free-gb 12] [--boot-timeout 180] [--settle 15] [--foreground]` | Starts a detached supervisor, then waits until every instance reaches the menu: the title menu (`RunningGame`) with a saved campaign, or the biome select screen (`ShowingSplash`) with a fresh profile. Prints each instance's status and the resource figures. |
 | `kmp-rig status` | Shows the run phase, then for each instance: PID, whether it is alive, the control-channel `status` reply, and RAM, CPU and GPU memory. |
 | `kmp-rig cmd <i> '<json>'` | Sends one request line to instance `i` and prints the reply. |
 | `kmp-rig logs <i> [--player] [--tail N]` | Shows the tail of the instance's `kmp.log`, or its `Player.log` with `--player`. |

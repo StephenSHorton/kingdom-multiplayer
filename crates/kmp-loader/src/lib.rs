@@ -62,10 +62,11 @@ static BUILD_INFO: std::sync::Mutex<Option<(String, String, String)>> = std::syn
 
 pub fn build_json() -> json::Json {
     let g = BUILD_INFO.lock().unwrap_or_else(|p| p.into_inner());
-    match g.as_ref() {
+    let j = match g.as_ref() {
         Some((label, gate, sha)) => json::Json::obj().with("label", label.as_str()).with("gate", gate.as_str()).with("game_assembly_sha256", sha.as_str()),
         None => json::Json::obj().with("gate", "pending"),
-    }
+    };
+    j.with("loader_version", VERSION).with("loader_sha256", SELF_SHA.get().cloned())
 }
 
 pub fn total_ticks() -> u64 {
@@ -105,6 +106,7 @@ fn attach(h: HMODULE, missing_exports: usize) {
         }
         return;
     }
+    let _ = SELF_PATH.set(module_path(h));
     let cfg = config::Config::load();
     log::set_max_bytes((cfg.log_max_kb.max(64) as u64) * 1024);
     log::init();
@@ -172,6 +174,9 @@ fn attach(h: HMODULE, missing_exports: usize) {
 }
 
 static PENDING_CFG: OnceLock<config::Config> = OnceLock::new();
+/// Path of this loader DLL (for its own build hash).
+static SELF_PATH: OnceLock<String> = OnceLock::new();
+static SELF_SHA: OnceLock<String> = OnceLock::new();
 
 unsafe extern "system" fn dll_notification(reason: u32, data: *const LdrDllNotificationData, _ctx: *mut c_void) {
     if reason != 1 || data.is_null() || IL2CPP_HOOKED.load(Ordering::Acquire) {
@@ -405,6 +410,15 @@ fn hash_gate(ga_path: &str, known_pe: Option<builds::Build>) {
     let ga = std::path::PathBuf::from(ga_path);
     let dir = ga.parent().map(|p| p.to_path_buf()).unwrap_or_default();
     let md = dir.join("KingdomTwoCrowns_Data").join("il2cpp_data").join("Metadata").join("global-metadata.dat");
+    if let Some(me) = SELF_PATH.get() {
+        match builds::sha256_file(std::path::Path::new(me)) {
+            Ok(h) => {
+                info!("loader build: kmp-loader {VERSION} sha256 {h}");
+                let _ = SELF_SHA.set(h);
+            }
+            Err(e) => warn!("loader build hash failed: {e:?}"),
+        }
+    }
     let t0 = tick_ms();
     let (ha, hm) = (builds::sha256_file(&ga), builds::sha256_file(&md));
     let ms = tick_ms() - t0;

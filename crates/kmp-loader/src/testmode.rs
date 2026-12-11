@@ -39,7 +39,9 @@ static PROFILE: OnceLock<Option<Profile>> = OnceLock::new();
 /// Validates `KMP_TEST_PROFILE`. `Err` means it is set but unusable (caller must fail closed).
 pub fn profile() -> Result<Option<&'static Profile>, String> {
     let p = PROFILE.get_or_init(|| {
-        let name = std::env::var("KMP_TEST_PROFILE").ok()?;
+        let raw = std::env::var_os("KMP_TEST_PROFILE")?;
+        // Not valid UTF-8 -> keep an invalid name so validation below fails closed.
+        let name = raw.to_str().map(str::to_string).unwrap_or_else(|| "\u{FFFD}".to_string());
         Some(Profile { dir: PathBuf::new(), dir_str: String::new(), name })
     });
     let Some(p) = p.as_ref() else { return Ok(None) };
