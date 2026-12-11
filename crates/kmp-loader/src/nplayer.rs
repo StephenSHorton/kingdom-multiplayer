@@ -45,6 +45,8 @@ pub const OP_READY: u8 = 3;
 pub const OP_SKIN: u8 = 4;
 /// host -> client: `[op][u8 global slot][i16 wire id]` (that player left; remove its puppet)
 pub const OP_GONE: u8 = 5;
+/// host -> client: `[op]` game over (the host lost; see rules.rs `relay_lose`)
+pub const OP_LOSE: u8 = 6;
 
 /// P2's fixed CRPC ids (monarch, default horse, ruler abilities, items); NetworkPostbox constants.
 pub const P2_BLOCK: [i16; 9] = [901, 924, 955, 956, 957, 958, 967, 977, 979];
@@ -263,6 +265,11 @@ pub struct NpNet {
     pub skin_queue: VecDeque<(u8, i32)>,
     /// Client: slots whose puppet must go.
     pub gone_queue: VecDeque<u8>,
+    /// Client: the host said game over (OP_LOSE), for the main thread.
+    pub lose_pending: bool,
+    /// Host: slots whose wallet counts go out again (a peer's puppet of them became ready, so it
+    /// missed every earlier count).
+    pub wallet_resend: VecDeque<u8>,
 }
 
 impl NpNet {
@@ -378,7 +385,7 @@ impl NpNet {
                     continue;
                 }
                 if m[0] == 111 {
-                    note_client_drop(fslot);
+                    note_client_drop(fslot, id);
                 }
                 for &p in self.caught.iter() {
                     if p != from {
@@ -869,8 +876,10 @@ unsafe extern "C-unwind" fn h_wsync_next(this: Ptr, mi: *const c_void) -> bool {
 unsafe extern "C-unwind" fn h_crpc(this: Ptr, id: i16, f: u8, mi: *const c_void) {
     let r = catch_unwind(|| {
         let c = ctx_top()?;
-        if id >= 16000 {
-            check_window(c.slot, id);
+        // A CRPC on another client's object (its relayed coin, simulated as a copy here) is an
+        // echo: that client owns the object and drives it. Dropped, not dispatched.
+        if id >= 16000 && !check_window(c.slot, id) {
+            return Some(None);
         }
         let host = sigma(c.slot, id);
         match block_owner(host) {
@@ -895,9 +904,18 @@ unsafe extern "C-unwind" fn h_crpc(this: Ptr, id: i16, f: u8, mi: *const c_void)
 
 /// Host: a client-range id from slot `slot` must lie in that slot's window (all clients run the
 /// mod and reseed their counters); anything else is counted and logged.
-fn check_window(slot: u8, id: i16) {
+pub static C_FOREIGN_ECHO: AtomicU64 = AtomicU64::new(0);
+
+fn check_window(slot: u8, id: i16) -> bool {
     let (a, b) = id_window(slot, crate::config_max_players());
-    if id < a || id > b {
+    let ok = id >= a && id <= b;
+    if !ok && id >= 16000 {
+        // Inside another client's window: an echo of that client's object (counted, dropped).
+        let n = C_FOREIGN_ECHO.fetch_add(1, Ordering::Relaxed);
+        if n < 5 {
+            info!("np: slot {slot} sent a CRPC on another client's object {id}; dropped (echo)");
+        }
+    } else if !ok {
         let mut g = lock(&NET);
         if let Some(n) = g.as_mut() {
             n.np.st.id_window_violations += 1;
@@ -906,6 +924,7 @@ fn check_window(slot: u8, id: i16) {
             }
         }
     }
+    ok
 }
 
 /// Outside a join scope, with someone caught up, the game's "client present / caught up"
@@ -1156,6 +1175,10 @@ pub(crate) fn on_ctrl(n: &mut coop::Net, from: u16, b: &[u8]) {
             let id = i16::from_le_bytes([b[1], b[2]]);
             n.np.ready.entry(from).or_default().insert(id);
             n.np.st.ready_msgs += 1;
+            let rslot = n.np.slots.get(&from).copied().unwrap_or(1);
+            if let Some(s) = block_owner(sigma(rslot, id)) {
+                n.np.wallet_resend.push_back(s);
+            }
             coop::push_event(n, format!("peer {from}: puppet {id} ready"));
         }
         (Sess::Client(_), Some(&OP_HELLO)) if b.len() >= 2 => {
@@ -1172,6 +1195,10 @@ pub(crate) fn on_ctrl(n: &mut coop::Net, from: u16, b: &[u8]) {
             let mt = i32::from_le_bytes([b[2], b[3], b[4], b[5]]);
             n.np.skin_queue.push_back((b[1], mt));
             coop::push_event(n, format!("host: slot {} skin is MonarchType {mt}", b[1]));
+        }
+        (Sess::Client(_), Some(&OP_LOSE)) => {
+            n.np.lose_pending = true;
+            coop::push_event(n, "host: game over".to_string());
         }
         (Sess::Client(_), Some(&OP_GONE)) if b.len() >= 2 => {
             n.np.gone_queue.push_back(b[1]);
@@ -1191,6 +1218,21 @@ pub(crate) fn on_ctrl(n: &mut coop::Net, from: u16, b: &[u8]) {
         }
         _ => coop::push_event(n, format!("peer {from}: unknown control message {:?}", b.first())),
     }
+}
+
+/// Host: one control message to every caught-up peer. Returns how many it went to.
+pub fn ctrl_to_caught(msg: Vec<u8>) -> usize {
+    let peers: Vec<u16> = match lock(&NET).as_ref() {
+        Some(n) if matches!(n.sess, Sess::Host(_)) => {
+            let mut v: Vec<u16> = n.np.caught.iter().copied().collect();
+            v.sort_unstable();
+            v
+        }
+        _ => return 0,
+    };
+    let k = peers.len();
+    ctrl_send(peers.into_iter().map(|p| (p, msg.clone())).collect());
+    k
 }
 
 fn skin_msg(slot: u8, mt: i32) -> Vec<u8> {
@@ -1394,6 +1436,8 @@ fn route_raw(p: u16, bytes: &[u8]) {
 /// Host main-thread tick.
 pub unsafe fn tick_host(rt: &Runtime) {
     process_leaves(rt);
+    crate::rules::tick_host();
+    resend_wallets(rt);
     if !ROUTING.load(Ordering::Acquire) {
         return;
     }
@@ -1413,6 +1457,34 @@ pub unsafe fn tick_host(rt: &Runtime) {
         }
     }
 }
+
+/// Host: the game sends a monarch's wallet counts only when they change, so a puppet built later
+/// showed a stale purse. When a peer's puppet of slot `s` becomes ready, the host sends `s`'s
+/// coin and gem counts again (`Player.SendWalletCurrencyCount`, broadcast; caught-up peers that
+/// already had them get the same value).
+unsafe fn resend_wallets(rt: &Runtime) {
+    let slots: Vec<u8> = match lock(&NET).as_mut() {
+        Some(n) => n.np.wallet_resend.drain(..).collect(),
+        None => return,
+    };
+    let mut done: Vec<u8> = Vec::new();
+    for s in slots {
+        if done.contains(&s) {
+            continue;
+        }
+        done.push(s);
+        let p = if s == 1 { player(rt, true) } else { pk_of(s) };
+        let Some(p) = p else { continue };
+        for mut ct in [0i32, 1i32] {
+            if let Err(e) = invoke_inst(rt, p, "SendWalletCurrencyCount", &mut [&mut ct as *mut i32 as *mut c_void]) {
+                warn!("np: wallet resend slot {s} currency {ct}: {e}");
+            }
+        }
+        C_WALLET_RESEND.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+pub static C_WALLET_RESEND: AtomicU64 = AtomicU64::new(0);
 
 /// Host: runs the game's session-request handler for the first peer under its join scope.
 pub unsafe fn first_accept_scope<R>(rt: &Runtime, peer: u16, f: impl FnOnce() -> R) -> R {
@@ -1640,48 +1712,91 @@ unsafe fn reseed_window(rt: &Runtime, why: &str) {
     }
 }
 
-/// Host: when each slot last spawned a pooled object of its own (a coin it dropped or paid).
-static LAST_DROP: Mutex<[u64; 64]> = Mutex::new([0; 64]);
+/// Host: pooled objects (coins) each slot's client spawned itself lately: (slot, id, tick ms).
+static CLIENT_DROPS: Mutex<Vec<(u8, i16, u64)>> = Mutex::new(Vec::new());
 /// The game's own `Droppable._exceptDropperCooldown` default.
 const DROPPER_COOLDOWN_MS: u64 = 1500;
 
-fn note_client_drop(slot: u8) {
-    if let Some(t) = lock(&LAST_DROP).get_mut(slot as usize) {
-        *t = tick_ms();
-    }
+fn note_client_drop(slot: u8, id: i16) {
+    let now = tick_ms();
+    let mut v = lock(&CLIENT_DROPS);
+    v.retain(|x| now.saturating_sub(x.2) < DROPPER_COOLDOWN_MS);
+    v.push((slot, id, now));
+}
+
+/// Ids `slot`'s client spawned within the dropper cooldown.
+pub fn recent_client_drops(slot: u8, now: u64) -> Vec<i16> {
+    lock(&CLIENT_DROPS).iter().filter(|x| x.0 == slot && now.saturating_sub(x.2) < DROPPER_COOLDOWN_MS).map(|x| x.1).collect()
 }
 
 static T_PICKUP: AtomicUsize = AtomicUsize::new(0);
 pub static C_PICKUP_REFUSED: AtomicU64 = AtomicU64::new(0);
 type PickupFn = unsafe extern "C-unwind" fn(Ptr, Ptr, *const c_void) -> u8;
 
-/// `Player.TryPickupCoin(coin)`.
-/// - Client: a puppet is a clone of the local monarch, so it ran the local pickup path and
-///   collected (and despawned) coins near another player's monarch. Puppets never pick up; the
-///   host decides and the result arrives as for any remote monarch.
+/// `Wallet.TryToGrabCurrency(pickupObject)`: every automatic coin pickup (the wallet trigger's
+/// OnTriggerEnter2D/Stay2D) and the touch pickup (`Player.TryPickupCoin`) go through it. (The
+/// first version of this hook sat on `TryPickupCoin`, which only the touch input calls, so it
+/// never ran.)
+/// - Client: a puppet is a clone of the local monarch, so its wallet ran the local pickup and
+///   collected (and despawned) coins near another player's monarch. Puppet wallets never pick up;
+///   the host decides and the result arrives as for any remote monarch.
 /// - Host: a coin a slot >= 2 client drops arrives as that client's own pool spawn, without the
-///   dropper the game's cooldown keys on, so Pk collected its own coin at once (the drop came
-///   back to the wallet, no recruit). Pk does not pick up within the game's dropper cooldown of
-///   its client's last drop.
-unsafe extern "C-unwind" fn h_pickup(this: Ptr, coin: Ptr, mi: *const c_void) -> u8 {
+///   dropper the game's cooldown keys on, so Pk's wallet collected it at once (the drop came back
+///   to the wallet, no recruit). Pk does not pick up a coin its own client spawned within the
+///   game's dropper cooldown (keyed on the spawned id; every other coin is picked up as usual).
+unsafe extern "C-unwind" fn h_pickup(this: Ptr, obj: Ptr, mi: *const c_void) -> u8 {
     let refuse = catch_unwind(|| {
-        let me = this as usize;
-        if lock(&PUPPETS).iter().any(|x| x.2 == me) {
+        if this.is_null() || obj.is_null() {
+            return false;
+        }
+        let puppets: Vec<usize> = lock(&PUPPETS).iter().map(|x| x.2).collect();
+        let pks: Vec<(u8, usize)> = lock(&PK).iter().map(|x| (x.0, x.1)).collect();
+        if puppets.is_empty() && pks.is_empty() {
+            return false;
+        }
+        let Some(rt) = crate::shared().map(|s| &s.rt) else { return false };
+        let wallet_of = |p: usize| invoke_inst(rt, p as Ptr, "get_wallet", &mut []).ok();
+        if puppets.iter().any(|&p| wallet_of(p) == Some(this)) {
             return true;
         }
-        let slot = lock(&PK).iter().find(|x| x.1 == me).map(|x| x.0);
-        if let Some(sl) = slot {
-            let t = lock(&LAST_DROP).get(sl as usize).copied().unwrap_or(0);
-            return t != 0 && tick_ms().saturating_sub(t) < DROPPER_COOLDOWN_MS;
-        }
-        false
+        let Some(sl) = pks.iter().find(|x| wallet_of(x.1) == Some(this)).map(|x| x.0) else { return false };
+        let ids = recent_client_drops(sl, tick_ms());
+        ids.iter().any(|&id| object_for_id(rt, id) == Some(obj))
     })
     .unwrap_or(false);
     if refuse {
         C_PICKUP_REFUSED.fetch_add(1, Ordering::Relaxed);
         return 0;
     }
-    tramp!(T_PICKUP, PickupFn)(this, coin, mi)
+    tramp!(T_PICKUP, PickupFn)(this, obj, mi)
+}
+
+static T_POOLDESPAWN: AtomicUsize = AtomicUsize::new(0);
+pub static C_STALE_DESPAWN: AtomicU64 = AtomicU64::new(0);
+type PoolDespawnFn = unsafe extern "C-unwind" fn(Ptr, i16, *const c_void);
+
+/// Host: `NetworkBigBoss.HandleRecvPoolDespawn(PoolDespawn)` (a 2-byte struct: the net id).
+/// Every client despawns its own copy of a host object (a coin that was picked up) and tells
+/// the host; with N clients the host got N-1 extra despawns of an object already back in its
+/// pool ("Trying to despawn ... already in pool"). A client's despawn of a host object
+/// (id < 15000) that is no longer active on the host is dropped.
+unsafe extern "C-unwind" fn h_pool_despawn(this: Ptr, id: i16, mi: *const c_void) {
+    let stale = catch_unwind(|| {
+        if id >= 15000 || ctx_top().is_none() {
+            return false;
+        }
+        let Some(rt) = crate::shared().map(|s| &s.rt) else { return false };
+        match object_for_id(rt, id) {
+            None => false,
+            Some(go) => invoke_inst(rt, go, "get_activeSelf", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)) == Some(0),
+        }
+    })
+    .unwrap_or(false);
+    if stale {
+        C_STALE_DESPAWN.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    tramp!(T_POOLDESPAWN, PoolDespawnFn)(this, id, mi)
 }
 
 static T_POOLREG: AtomicUsize = AtomicUsize::new(0);
@@ -1854,7 +1969,8 @@ pub unsafe fn install_m5(rt: &Runtime) -> Vec<String> {
     hook("UNetRouter", "RecvP2SelectSkin", 1, h_skin as *const () as usize, &T_SKIN);
     hook("NetworkPostbox", "RefreshStorage", 0, h_refresh as *const () as usize, &T_REFRESH);
     hook("Pool", "RegisterPoolInstance", 2, h_poolreg as *const () as usize, &T_POOLREG);
-    hook("Player", "TryPickupCoin", 1, h_pickup as *const () as usize, &T_PICKUP);
+    hook("NetworkBigBoss", "HandleRecvPoolDespawn", 1, h_pool_despawn as *const () as usize, &T_POOLDESPAWN);
+    hook("Wallet", "TryToGrabCurrency", 1, h_pickup as *const () as usize, &T_PICKUP);
     hook("UNetRouter", "RecvLeaveNow", 1, h_leavenow as *const () as usize, &T_LEAVENOW);
     hook("UNetRouter", "Disconnect", 2, h_disconnect as *const () as usize, &T_DISCONNECT);
     hook("Player", "UpdatePayState", 3, h_paystate as *const () as usize, &T_PAYSTATE);
@@ -2006,11 +2122,14 @@ unsafe fn process_leaves(rt: &Runtime) {
 // --- client: puppets leave, skins, id windows
 
 unsafe fn tick_client_m5(rt: &Runtime) {
-    let (gone, skins) = {
+    let (gone, skins, lose) = {
         let mut g = lock(&NET);
         let Some(n) = g.as_mut() else { return };
-        (n.np.gone_queue.drain(..).collect::<Vec<u8>>(), std::mem::take(&mut n.np.skin_queue))
+        (n.np.gone_queue.drain(..).collect::<Vec<u8>>(), std::mem::take(&mut n.np.skin_queue), std::mem::take(&mut n.np.lose_pending))
     };
+    if lose {
+        crate::rules::client_lose(rt);
+    }
     for slot in gone {
         let entry = {
             let mut pp = lock(&PUPPETS);
@@ -2124,6 +2243,39 @@ fn cmd_pay(req: &Json) -> Json {
 }
 
 /// `payables {class?}`: the nearest Payable objects to the local monarch (class, x, distance).
+/// `coins`: every DroppableCurrency with its pickup state (x, fake, policy, droppedBy, dropper,
+/// active), for recruit debugging.
+fn cmd_coins(_: &Json) -> Json {
+    let Some(s) = crate::shared() else { return err("runtime not up") };
+    let rt = &s.rt;
+    unsafe {
+        let Some(k) = rt.class(ACS, "", "DroppableCurrency") else { return err("DroppableCurrency not found") };
+        let Some(t) = rt.type_object(k) else { return err("type object") };
+        let Some(ok) = unity_class(rt, "Object") else { return err("UnityEngine.Object") };
+        let Some(m) = rt.methods_named(ok, "FindObjectsOfType", 1).into_iter().find(|m| !(rt.api.il2cpp_method_is_generic)(*m)) else { return err("FindObjectsOfType") };
+        let arr = match rt.invoke(m, std::ptr::null_mut(), &mut [t]) {
+            Ok(a) if !a.is_null() => a,
+            _ => return err("FindObjectsOfType failed"),
+        };
+        let n = (rt.api.il2cpp_array_length)(arr) as usize;
+        let mut out = Vec::new();
+        for i in 0..n.min(200) {
+            let o = *((arr as usize + 0x20 + i * 8) as *const Ptr);
+            let dropper = rt.get_field::<Ptr>(o, "dropper").filter(|p| !p.is_null()).map(|g| go_name(rt, g)).unwrap_or_default();
+            out.push(
+                Json::obj()
+                    .with("x", pos_x(rt, o).map(|x| (x as f64 * 100.0).round() / 100.0).unwrap_or(f64::NAN))
+                    .with("fake", rt.get_field::<u8>(o, "_fake").map(|v| v != 0))
+                    .with("policy", rt.get_field::<i32>(o, "_currentPolicy").map(|v| v as i64))
+                    .with("dropped_by", rt.get_field::<i32>(o, "droppedBy").map(|v| v as i64))
+                    .with("not_dropper", rt.get_field::<u8>(o, "notDropperTarget").map(|v| v != 0))
+                    .with("dropper", dropper),
+            );
+        }
+        Json::obj().with("count", n).with("coins", Json::Arr(out))
+    }
+}
+
 fn cmd_payables(req: &Json) -> Json {
     let Some(s) = crate::shared() else { return err("runtime not up") };
     let rt = &s.rt;
@@ -2209,6 +2361,7 @@ pub fn register_commands() {
     for c in [
         crate::ctl::Command { name: "leave", main_thread: true, handler: cmd_leave, help: "client: leave the co-op session (game disconnect, then kmp close after 3 s)" },
         crate::ctl::Command { name: "pay", main_thread: true, handler: cmd_pay, help: "{ms?}: hold the local monarch's pay key (Player.UpdatePayState input) for ms" },
+        crate::ctl::Command { name: "coins", main_thread: true, handler: cmd_coins, help: "every DroppableCurrency: x, fake, policy, droppedBy, dropper (recruit debugging)" },
         crate::ctl::Command { name: "payables", main_thread: true, handler: cmd_payables, help: "{class?, n?}: nearest Payable objects to the local monarch" },
         crate::ctl::Command { name: "ids", main_thread: true, handler: cmd_ids, help: "{from?, to?}: registered NetworkPostbox ids in a range + id counters" },
         crate::ctl::Command { name: "throwtest", main_thread: true, handler: cmd_throwtest, help: "throw a managed exception through the scoped dispatch (re-log check)" },
@@ -2309,6 +2462,9 @@ pub(crate) fn net_json(n: &coop::Net) -> Json {
             .with("window_reseeds", C_WINDOW_RESEED.load(Ordering::Relaxed))
             .with("pool_reids", C_POOL_REID.load(Ordering::Relaxed))
             .with("pickups_refused", C_PICKUP_REFUSED.load(Ordering::Relaxed))
+            .with("foreign_echoes", C_FOREIGN_ECHO.load(Ordering::Relaxed))
+            .with("stale_despawns", C_STALE_DESPAWN.load(Ordering::Relaxed))
+            .with("wallet_resends", C_WALLET_RESEND.load(Ordering::Relaxed))
             .with("pay_frames", C_PAY_FRAMES.load(Ordering::Relaxed))
             .with("scoped_dispatch", C_SCOPED_DISPATCH.load(Ordering::Relaxed))
             .with("swapped_dispatch", C_SWAPPED_DISPATCH.load(Ordering::Relaxed))

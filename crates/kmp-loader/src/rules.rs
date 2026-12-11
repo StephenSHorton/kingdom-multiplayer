@@ -26,6 +26,7 @@ use crate::coop::{field_addr, invoke_inst, lock, player, pos_x, Sess, ACS, NET};
 use crate::ctl::{self, Command};
 use crate::il2cpp::{Ptr, Runtime};
 use crate::json::Json;
+use crate::win::tick_ms;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
@@ -425,15 +426,97 @@ type GetEnFn = unsafe extern "C-unwind" fn(Ptr, Ptr, i32, i32, i32, u8, *const c
 type ObjArgFn = unsafe extern "C-unwind" fn(Ptr, Ptr, *const c_void);
 type VoidFn = unsafe extern "C-unwind" fn(Ptr, *const c_void);
 
+/// Host: when `Game.Lose` ran in a session (tick ms), and whether the clients were told.
+static LOSE_AT: AtomicU64 = AtomicU64::new(0);
+static LOSE_RELAYED: AtomicBool = AtomicBool::new(false);
+static LOSE_RELAYED_AT: AtomicU64 = AtomicU64::new(0);
+static T_LOSE: AtomicUsize = AtomicUsize::new(0);
+static C_LOSE_OP_SENT: AtomicUsize = AtomicUsize::new(0);
+static C_LOSE_OP_RECV: AtomicUsize = AtomicUsize::new(0);
+static C_LOSE_DEDUPED: AtomicUsize = AtomicUsize::new(0);
+/// Seconds after the host's `Game.Lose` without the game's own `SendLoseToClient` before the
+/// host tells the clients itself (vanilla sends it from `Game.Run` after the crown-loss sequence).
+const LOSE_BACKSTOP_MS: u64 = 45_000;
+
+type LoseFn = unsafe extern "C-unwind" fn(Ptr, u8, *const c_void);
+
+/// Host: `Game.Lose(inCave)`. Observation + the backstop timer for telling every client.
+unsafe extern "C-unwind" fn h_lose(this: Ptr, in_cave: u8, mi: *const c_void) {
+    tramp!(T_LOSE, LoseFn)(this, in_cave, mi);
+    let _ = catch_unwind(|| {
+        // The game's Run sends SendLoseToClient from inside Lose's signal (it logs first), so a
+        // relay in the last seconds already covered this loss.
+        let recent = tick_ms().saturating_sub(LOSE_RELAYED_AT.load(Ordering::Acquire)) < 10_000;
+        if session().is_some() && !recent {
+            LOSE_AT.store(tick_ms().max(1), Ordering::Release);
+            LOSE_RELAYED.store(false, Ordering::Release);
+            info!("rules: host Game.Lose(inCave={in_cave}) in a session; clients get game over from SendLoseToClient (backstop {} s)", LOSE_BACKSTOP_MS / 1000);
+        }
+    });
+}
+
+/// Host: the game's own lose broadcast (`Game.Run`, after the crown-loss sequence). Vanilla
+/// sends the static RPC to "the client"; the router broadcasts it to every caught-up peer. The
+/// kmp `OP_LOSE` goes to the same peers so a client that missed the RPC still loses (clients
+/// dedupe on `HasLost`).
 unsafe extern "C-unwind" fn h_lose_send(this: Ptr, mi: *const c_void) {
     let n = C_LOSE_SENT.fetch_add(1, Ordering::Relaxed) + 1;
     let _ = catch_unwind(|| info!("rules: host Game.SendLoseToClient #{n} (game over goes to clients)"));
     tramp!(T_LOSE_SEND, VoidFn)(this, mi);
+    let _ = catch_unwind(|| relay_lose("SendLoseToClient"));
 }
 
+fn relay_lose(why: &str) {
+    if session().is_none() {
+        return;
+    }
+    LOSE_RELAYED.store(true, Ordering::Release);
+    LOSE_RELAYED_AT.store(tick_ms(), Ordering::Release);
+    let peers = crate::nplayer::ctrl_to_caught(vec![crate::nplayer::OP_LOSE]);
+    C_LOSE_OP_SENT.fetch_add(peers, Ordering::Relaxed);
+    info!("rules: OP_LOSE ({why}) sent to {peers} caught-up peer(s)");
+}
+
+/// Host main-thread tick: the backstop when the game never sent its lose RPC.
+pub fn tick_host() {
+    let at = LOSE_AT.load(Ordering::Acquire);
+    if at == 0 || LOSE_RELAYED.load(Ordering::Acquire) || tick_ms().saturating_sub(at) < LOSE_BACKSTOP_MS {
+        return;
+    }
+    LOSE_AT.store(0, Ordering::Release);
+    warn!("rules: {} s after Game.Lose the game has not sent SendLoseToClient; telling the clients", LOSE_BACKSTOP_MS / 1000);
+    relay_lose("backstop");
+}
+
+/// Client main thread: the host said game over (kmp `OP_LOSE`). Runs the game's own client lose
+/// (`Game.Recv_ClientsideLose`: HideMenu + the Run lose signal) unless it already lost.
+pub unsafe fn client_lose(rt: &Runtime) {
+    C_LOSE_OP_RECV.fetch_add(1, Ordering::Relaxed);
+    let Some(g) = managers_field(rt, "game") else {
+        warn!("rules: OP_LOSE: no Game");
+        return;
+    };
+    if has_lost(rt) == Some(true) {
+        info!("rules: OP_LOSE: already lost (the game's own RPC came first)");
+        return;
+    }
+    let r = invoke_inst(rt, g, "Recv_ClientsideLose", &mut []);
+    info!("rules: OP_LOSE: Recv_ClientsideLose {:?}; has_lost now {:?}", r.map(|_| ()), has_lost(rt));
+}
+
+/// Client: the game's lose RPC; a second one (after OP_LOSE) is dropped so the Run signal fires once.
 unsafe extern "C-unwind" fn h_lose_recv(this: Ptr, mi: *const c_void) {
     let n = C_LOSE_RECV.fetch_add(1, Ordering::Relaxed) + 1;
-    let _ = catch_unwind(|| info!("rules: client Game.Recv_ClientsideLose #{n} (host said game over)"));
+    let dup = catch_unwind(|| {
+        let lost = crate::shared().and_then(|s| has_lost(&s.rt)) == Some(true);
+        info!("rules: client Game.Recv_ClientsideLose #{n} (host said game over; already lost {lost})");
+        lost
+    })
+    .unwrap_or(false);
+    if dup {
+        C_LOSE_DEDUPED.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
     tramp!(T_LOSE_RECV, VoidFn)(this, mi);
 }
 
@@ -684,6 +767,7 @@ pub unsafe fn install(rt: &Runtime, initial: &RulesConfig) -> Vec<String> {
     hook("EnemyManager", "AddEnemies", 6, h_add as *const () as usize, &T_ADD);
     hook("EnemyManager", "GetEnemies", 5, h_geten as *const () as usize, &T_GETEN);
     hook("DogSpawn", "OnTriggerEnter2D", 1, h_dog as *const () as usize, &T_DOG);
+    hook("Game", "Lose", 1, h_lose as *const () as usize, &T_LOSE);
     hook("Game", "SendLoseToClient", 0, h_lose_send as *const () as usize, &T_LOSE_SEND);
     hook("Game", "Recv_ClientsideLose", 0, h_lose_recv as *const () as usize, &T_LOSE_RECV);
     INSTALLED.store(true, Ordering::Release);
@@ -786,7 +870,10 @@ fn cmd_rules(req: &Json) -> Json {
             .with("add_enemies_scaled", C_ADD_SCALED.load(Ordering::Relaxed))
             .with("waves_built", C_WAVES.load(Ordering::Relaxed))
             .with("lose_sent", C_LOSE_SENT.load(Ordering::Relaxed))
-            .with("lose_received", C_LOSE_RECV.load(Ordering::Relaxed)),
+            .with("lose_received", C_LOSE_RECV.load(Ordering::Relaxed))
+            .with("lose_op_sent", C_LOSE_OP_SENT.load(Ordering::Relaxed))
+            .with("lose_op_received", C_LOSE_OP_RECV.load(Ordering::Relaxed))
+            .with("lose_deduped", C_LOSE_DEDUPED.load(Ordering::Relaxed)),
     );
     j.set("last_crowns", lock(&LAST_CROWNS).clone());
     j.set("last_wave", lock(&LAST_WAVE).clone());

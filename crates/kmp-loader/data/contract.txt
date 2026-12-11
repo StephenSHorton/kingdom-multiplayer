@@ -196,7 +196,8 @@ method opt Assembly-CSharp.dll - Pool RegisterPoolInstance 2
 class  opt Assembly-CSharp.dll - SkinSelectMessage
 method opt Assembly-CSharp.dll - SkinSelectMessage Deserialize 1
 method opt Assembly-CSharp.dll - UNetRouter SendPlayerData 0
-method opt Assembly-CSharp.dll - Player TryPickupCoin 1
+method opt Assembly-CSharp.dll - Wallet TryToGrabCurrency 1
+method opt Assembly-CSharp.dll - NetworkBigBoss HandleRecvPoolDespawn 1
 # --- M6 rules + difficulty (rules.rs). EnemyType values are read by name.
 method opt Assembly-CSharp.dll - Kingdom GetCrownsLeft 0
 method opt Assembly-CSharp.dll - Enemy HandleCrownLoss 3
