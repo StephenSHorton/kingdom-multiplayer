@@ -23,7 +23,7 @@ python -I tools/sim/director_sim.py --check    # pass/fail for targets (a)-(d), 
   - On Last Light, a normal crew loses around night 25; a strong crew lasts to about night 50.
 - **The rubber band works for the whole run.** A normal crew sits in the middle of it. A strong crew is about 10% better off, and a lucky, rolling build about 17%, and both still feel the climb. Past the band's knee, every card still adds some threat, so a card never becomes free.
 - **More players are counted once, with one curve on both sides.** Pressure stays within ±7% from 1 to 8 players. The Very Hard dial times the player factor is capped at ×3.0 on vanilla's enemy counts. The director's own extra enemies are limited only by the live-Greed cap (160), so late waves are big: 4-7× a Normal vanilla wave by nights 30-60 for two players (up to 16× for eight).
-- **For you to decide:** how spiky Surges should be (the variants table shows the trade-off), and whether waves that big are fine or more of the threat should become elites.
+- **For you to decide** (AUGMENTS §7 Q15-Q17): how spiky Surges should be (the variants table shows the trade-off), whether waves that big are fine or more of the threat should become elites, and whether Last Light should let a normal crew past island 2.
 
 ---
 
@@ -101,7 +101,7 @@ The high-roll crew never drops below 0.89 after island 1 (its lowest points are 
 5. **Finding 6 (counter-weight)** is a doc fix with no sim numbers: the weight becomes `1 + 0.75 × share`, which reaches the ×1.75 cap at share 1.0.
 
 These values are written into DIFFICULTY.md (§3.2-3.6, §4.1, §4.4, §6, §7, §9.1). The doc-only fixes below need no sim:
-- **5** (crowns): Pilferer and Dusk Runner carry `no_crown`. They target only dropped coins and wall-side coin purses, never a monarch or a crown, flee from a coinless monarch, and their hits on a monarch are dropped (DIFFICULTY §5.2).
+- **5** (crowns): Pilferer and Dusk Runner carry `no_crown`. They target only dropped coins and wall-side coin purses, never a monarch or a crown, flee from a coinless monarch, and their hits on a monarch are dropped (DIFFICULTY §5.2). Stealers and BossWithStealers are never converted, made elite or given director boss levels (DIFFICULTY §3.5).
 - **7** (Crown screens): the launch set gains two stat-tweak Crown writs (#66 Bowyer's Charter, #67 Royal Muster), so it has 4 Crowns and a bonus Crown screen is 3 Crowns. A gated Crown screen needs one eligible Crown writ and fills any empty slot with a Gem (AUGMENTS §2.3, §3).
 - **8**:
   - the forecast pips have a formula (§4.4);

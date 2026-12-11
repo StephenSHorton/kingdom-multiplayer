@@ -190,7 +190,7 @@ Skipping a draft adds nothing to `P_card`. The rising schedule makes skipping a 
 5. **Overflow to quality.** If the remaining credits are at least 6× the cost of the priciest eligible purchase, skip all purchases under 5 credits. A rich night becomes elites, not a flood.
 6. **Bank** whatever is left (§4.2).
 
-**Crown carriers stay vanilla.** Under any-crown loss, a Stealer or BossWithStealer is never converted, never made elite and never given director-bought boss levels; steps 2-4 skip them. They keep vanilla stats at every tier (Last Light's "bosses start +1 level" skips BossWithStealer too), so no director spend makes a crown grab more likely (§7.4).
+**Crown carriers stay vanilla.** Under any-crown loss, a Stealer or BossWithStealer is never converted, never made elite and never given director-bought boss levels; steps 2-4 skip them. They keep vanilla stats at every tier (Last Light's "bosses start +1 level" skips BossWithStealer too), so the director never makes the crown carriers themselves stronger or more numerous (§7.4). The Very Hard dial on Stealers is open (AUGMENTS §7 Q18).
 
 **Counter-weighting.** Each kind's base weight is multiplied by `1 + 0.75 × (share of P from the axis it counters)`, so it reaches the ×1.75 cap only when one axis holds all of P. The axis comes from writ `threat_tags` (Banner defaults in §3.4) plus the P breakdown. The axis → kind map, from §5.2's Counters column:
 
@@ -331,7 +331,7 @@ Route B replaces Route A per kind once these pass: late pool registration, unkno
 
 `n` is run nights survived. The intro point is the earliest night the kind may appear at Dusk. Hollow Moon moves **behaviour kinds** 6 nights earlier: the kinds whose threat is a targeting or movement rule rather than stats (Sapper, Pilferer, Hookflyer, Slinger, Dusk Runner). Shieldbearer, Splitter and Broodmother keep their intro nights.
 
-**No kind takes crowns.** Under the any-crown loss rule (RULES §1), every crown grab can end the run, so only vanilla Greed may carry one. Pilferer and Dusk Runner carry a `no_crown` flag in the side table, and their whole target list is:
+**No new kind goes for crowns.** Under the any-crown loss rule (RULES §1), every crown grab can end the run, so the two coin-seeking kinds must never become crown-seekers. Other new kinds and elites keep their base kind's vanilla behaviour toward a crown already knocked loose; none of them seeks one. Pilferer and Dusk Runner carry a `no_crown` flag in the side table, and their whole target list is:
 - **dropped coins**: `DroppableCurrency` coins lying on the ground, whoever dropped them;
 - **wall-side coin purses**: the wallets of non-monarch units (archers, pikemen, builders, farmers; not knights, whose coins are their armour) standing within 4 u of the outermost wall on that side, or outside it.
 
@@ -588,7 +588,7 @@ Can run in parallel: D1-D4 now. After RC: D5 → D6, D7 and D8 side by side. D9 
 
 ## 12. Open questions for Stephen
 
-Merged with AUGMENTS' into one list: [AUGMENTS.md §7](AUGMENTS.md#7-open-questions-for-stephen-merged-with-difficultymd). Q7-Q12 and Q15-Q17 there are this doc's (base difficulty, rubber band, fixed ladder, unlocks and rewards, both-sides Surges, Knight and Archer scaling; then the sim's three: Surge spikiness, late wave size, and how far Last Light lets a normal crew go). Whether a card shows its threat is settled: every writ shows its Tithe pips. The card word is settled too: writ.
+Merged with AUGMENTS' into one list: [AUGMENTS.md §7](AUGMENTS.md#7-open-questions-for-stephen-merged-with-difficultymd). Q7-Q12 and Q15-Q18 there are this doc's (base difficulty, rubber band, fixed ladder, unlocks and rewards, both-sides Surges, Knight and Archer scaling; then the sim's three: Surge spikiness, late wave size, how far Last Light lets a normal crew go, and the Very Hard dial on Stealers). Whether a card shows its threat is settled: every writ shows its Tithe pips. The card word is settled too: writ.
 
 ---
 
