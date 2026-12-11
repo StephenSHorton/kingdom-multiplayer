@@ -1,0 +1,10 @@
+[package]
+name = "kmp-net"
+version = "0.1.0"
+edition = "2021"
+description = "kingdom-multiplayer transport + session layer (loopback, localhost UDP, Steam ISteamNetworkingMessages)"
+license = "MIT"
+publish = false
+
+[dependencies]
+# Intentionally none: std only. The Steam backend declares its own kernel32 imports.
