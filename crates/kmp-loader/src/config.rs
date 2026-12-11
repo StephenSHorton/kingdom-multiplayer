@@ -1,6 +1,6 @@
 //! `kmp.toml` next to the logs folder (`<home>/kmp.toml`). A tiny TOML subset parser:
 //! `key = value` lines, `[section]` headers (keys become `section.key`), `#` comments,
-//! values: bool, integer, "string", and one-line arrays of strings.
+//! values: bool, integer, float, "string", and one-line arrays of strings.
 
 use std::collections::BTreeMap;
 
@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 pub enum Value {
     Bool(bool),
     Int(i64),
+    Float(f64),
     Str(String),
     List(Vec<String>),
 }
@@ -31,6 +32,8 @@ pub struct Config {
     pub coop_hooks: bool,
     /// Player cap for a kmp host (the host counts). The game itself still accepts one client.
     pub max_players: i64,
+    /// M6 `[rules]` / `[difficulty]` (rules.rs).
+    pub rules: crate::rules::RulesConfig,
     pub warnings: Vec<String>,
 }
 
@@ -60,6 +63,7 @@ impl Default for Config {
             ctl_port: 0,
             coop_hooks: false,
             max_players: 4,
+            rules: crate::rules::RulesConfig::default(),
             warnings: Vec::new(),
         }
     }
@@ -130,7 +134,11 @@ fn parse_value(v: &str) -> Option<Value> {
         }
         return Some(Value::List(out));
     }
-    v.replace('_', "").parse::<i64>().ok().map(Value::Int)
+    let t = v.replace('_', "");
+    if let Ok(i) = t.parse::<i64>() {
+        return Some(Value::Int(i));
+    }
+    t.parse::<f64>().ok().filter(|f| f.is_finite() && t.contains('.')).map(Value::Float)
 }
 
 fn parse_str(v: &str) -> Option<String> {
@@ -155,6 +163,11 @@ impl Config {
                 ("ctl_port", Value::Int(i)) if (0..=65535).contains(i) => c.ctl_port = *i,
                 ("coop_hooks", Value::Bool(b)) => c.coop_hooks = *b,
                 ("max_players", Value::Int(i)) if (2..=64).contains(i) => c.max_players = *i,
+                (k, v) if crate::rules::RulesConfig::is_key(k) => {
+                    if !c.rules.apply(k, v) {
+                        warnings.push(format!("unknown or mistyped key '{k}'"));
+                    }
+                }
                 _ => warnings.push(format!("unknown or mistyped key '{k}'")),
             }
         }
@@ -177,7 +190,7 @@ impl Config {
             Ok(t) => Config::from_text(&t),
             Err(_) => {
                 let _ = std::fs::create_dir_all(crate::log::home_dir());
-                let _ = std::fs::write(&path, DEFAULT_TEXT);
+                let _ = std::fs::write(&path, format!("{DEFAULT_TEXT}{}", crate::rules::DEFAULT_TEXT));
                 Config::from_text(DEFAULT_TEXT)
             }
         }

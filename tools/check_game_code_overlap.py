@@ -23,7 +23,8 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DUMP = os.path.join(ROOT, "dump")
+# KMP_DUMP: a dump/ folder elsewhere (a git worktree has none of its own).
+DUMP = os.environ.get("KMP_DUMP") or os.path.join(ROOT, "dump")
 CORPORA = [("ilspy-cs", (".cs",)), ("cpp2il-diffable-cs", (".cs",))]
 ISIL = [("cpp2il-isil", (".txt",)), ("cpp2il-isil-annotated", (".txt",))]
 MUST_IGNORE = ["dump", "ref", "tools-dl", "decomp", "target", "dist"]

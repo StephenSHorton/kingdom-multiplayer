@@ -14,6 +14,24 @@ log_max_kb = 4096
 # Localhost control channel for the test rig (127.0.0.1 only; 0 = off).
 ctl_port = 0
 
-# TODO (multiplayer keys, not read yet; final names land with the host/join UI):
-# player_cap = 4             # most players a host accepts
-# difficulty_scale = 1.0     # host-side: how much enemy waves grow per extra player
+# Multiplayer player cap for a host (the host counts).
+max_players = 4
+
+[rules]
+# Host-side co-op rules (online sessions only; solo play is untouched).
+# Lose when any player's crown is lost (vanilla co-op: only when both are).
+any_crown_loss = true
+# The boat sails only when every player is at the sail point.
+all_aboard = true
+# Dog for the host only (false: player 2 keeps vanilla's dog; players 3+ never get one). Steeds stay vanilla.
+extras_host_only = true
+
+[difficulty]
+# Greed waves grow with players above baseline_players:
+# factor = min(1 + per_extra_player * (players - baseline_players), max_multiplier).
+enabled = true
+baseline_players = 2
+wave_per_extra_player = 0.25
+boss_per_extra_player = 0.15
+stealer_per_extra_player = 0.0
+max_multiplier = 2.0
