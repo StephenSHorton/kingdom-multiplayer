@@ -1,25 +1,256 @@
-# Mint: a sprite workbench for Kingdom mods
+# Mint: AI-authored sprites, human-validated, for Kingdom mods
 
-Status: design, 2026-12-11. Nothing here is built. Built on `research/SPRITES.md` (the merged map), `research/SPRITES-CODE.md`, `research/SPRITES-ASSETS.md`, `research/ECO-CONTENT.md`, `docs/design/ECOSYSTEM.md` and `docs/design/ideas/STEEDS.md`. Step ids such as **1b**, **3a**, **3b**, **3c**, **R3/R4** and the gates **now / after RC / M7** are ECOSYSTEM.md's.
+Status: design, 2026-12-11 (rewritten after Stephen's decisions, which are kept verbatim at the end). Nothing here is built. Built on `research/MINT-AI-AUTHORING.md` (how the AI authors), `research/SPRITES.md` (the merged map), `research/SPRITES-CODE.md`, `research/SPRITES-ASSETS.md`, `research/ECO-CONTENT.md`, `docs/design/ECOSYSTEM.md` and `docs/design/ideas/STEEDS.md`. Step ids such as **1b**, **3a**, **3b**, **3c**, **R3/R4** and the gates **now / after RC / M7** are ECOSYSTEM.md's. Feature ids **S1-S13** keep the meaning they had in the first version of this doc (the research doc cites them); new work is **S14** and up. A map from old section numbers to new ones is in §11.
 
-**Name.** Proposed: **Mint**, the place where a kingdom strikes its coins. Here it is where sprites get struck. Crate and binary `kmp-mint`. "Sprite Studio" is the plain fallback.
+**Name.** **Mint** (`kmp-mint`), decided. A kingdom strikes its coins in a mint; here the AI strikes sprites and Stephen checks the coin.
 
 ---
 
 ## Plain English (for Stephen)
 
-Mint is a desktop app plus a small in-game helper.
-- **The app** reads the game's own files from your install and shows every entity: each behaviour state, the animation it plays, and every frame at true pixel size and true timing. It also covers biome, gender and skin variants, and rider layers.
-- **New art.** You draw new frames in Mint or in Aseprite. Mint checks them against the game's rules (32 px per unit, same canvas and feet point, game colours, no smoothing). It then writes a content pack.
-- **The helper** is a few commands on the debug server. It spawns the entity in a running game and steps it through its states in real biome light, and it reloads your pack on the spot so you can see the change.
-- **Hygiene.** Game art is only ever read from your install into a gitignored cache. It is never committed or shipped.
+- **Claude draws, you judge.** Nobody draws pixels by hand in Mint. Claude writes each sprite as a short text description (parts, shapes, colours from a locked list, where each part sits in each frame), and Mint's renderer turns it into exact pixels. Claude fixes small things with pixel tools that save back into the description.
+- **Claude checks itself first.** Before you see anything, checkers measure every frame against the game's rules and against the game's own sprite (size, feet line, colours, stray pixels, wasted frames, how much a part moves). Claude also looks at the frames and, later, at the running game.
+- **Then it lands in your queue.** Mint shows each new thing as a board: every state animating at true size and at game zoom, at game timing, beside the vanilla sprite, and later in each biome's light and in the running game. You approve a state, or click on a frame and write what is wrong. That note goes back to Claude as its next task.
+- **Nothing is final until it looks right in the game.** An approval on the board means "looks right here". A second approval comes from the in-game view once the game can load our art.
+- **First steeds keep the vanilla horse** (recommended, question 1): Claude draws only the chain gun, cannon and missile rack, which ride on the horse in every state.
 
 ---
 
-## 1. What has to be true (constraints from the research)
+## 1. Purpose: the AI authors, humans validate
+
+Mint has two sides that share one store.
+
+| | Authoring side | Validation side |
+|---|---|---|
+| Who | Claude (any agent with the `mint` MCP server) | Stephen (and anyone he trusts to judge art) |
+| What | Writes the sprite spec, renders it, runs the critics, looks at previews and in-game shots, iterates, submits states for review | Watches every state at true scale and game timing beside the game's own sprite, in biome light and in game; approves or requests changes per state or per frame |
+| Through | `mint` MCP tools (§2), backed by `kmp-mint` (Rust) | The Mint app (Tauri + React + Astryx, §3) |
+| Never | Copies or traces game pixels; sends game art to an image generator; calls a state done because the critics pass | Draws pixels |
+
+Rules this rests on:
+- **Our pixels only.** Game sprites are a source of measurements (canvas, pivot, feet row, anchors, outline, colour sets, motion) and of comparison views, never of pixels. The near-copy hash check (§9) is the hard stop. "Recolour the game's own sprite" stays a runtime operation (`reuse = <sprite>` plus a recolour in the pack).
+- **Critics passing is not done.** The trial in the research doc proves it: a barrel spin passed every check and was unreadable at 1x. Done means Stephen approved the state offline **and** in game (§3.4), and a `kmp-rig shot` 1:1 check exists, as CLAUDE.md requires.
+- **What Mint shows is what the game plays.** The renderer that makes previews also makes the pack, and the runtime weapon layer (S12) plays the same sequence file.
+- **The weapon layer is decided** (decision 1): extra steed states (spin-up, reload, overheat, rack raise) are our own child renderer whose frames our code sets, not new clips.
+- **Mint's own UI is not pixel art** (decision 3). Only what goes into the game follows the art rule; the app shows game content with integer zoom and nearest sampling only.
+
+---
+
+## 2. Authoring side: Claude's tools
+
+### 2.1 The stack (from the research, decided here)
+- **`mint-spec`**: one TOML document per asset (a steed's weapon layer, a projectile, an impact, a body). It holds `palette` (named colours, each tagged with its source colour set), `parts` (whole-pixel primitives plus literal pixel runs, outline ink, mirror flag, variants), `rig` (parent anchor or part, draw order, pivot), `sequences` (per state: key times from the donor clip or our own, variant and whole-pixel offset per part per key), `targets` (measured from the donor) and `patches` (grid edits). It also carries `review` (the Hearth card ref and the approved frame hashes per state, §3.5).
+- **`mint-render`** (Rust, in `kmp-mint`): spec to frame PNGs at 1x with integer maths only, no anti-aliasing, no resampling. Same spec, same pixels, every time. The same code renders previews, critic input and packs.
+- **The `mint` MCP server**: exposed by the `kmp-mint` backend (stdio for agents, and the same state the app reads). This doc is the authority for its tool list; it extends the names in `research/MINT-AI-AUTHORING.md` §4.
+- **No hand editor, no Aseprite.** The human pixel editor and the Aseprite round trip of the first version are dropped. Third-party Aseprite or PixelLab MCP servers are not used: nothing shipped depends on them, and game art is never sent to a cloud generator.
+- **Rotation is drawn, never resampled.** A rack raising 30 degrees is 3-4 drawn variants. Projectiles are the one exception, because the game rotates arrows and bolts smoothly.
+
+### 2.2 Tool set
+
+Conventions: MCP tool names use underscores. The dotted names (`mint.wiring`, `content.reload`) are the in-game debug-server commands those tools call. `entity` is a catalog ref `(file, pathID)` or a unique name; `asset` is a spec id; `target` is `{part, variant}` or `{state, key}`; colours are names from the locked palette, never raw RGBA. Every tool that writes returns the new spec hash. "Avail." is when the tool can work: **now** needs only the game files on disk; other gates are ECOSYSTEM's.
+
+**Reference: read the game (local, numbers by default)**
+
+| Tool | Params | Returns | Avail. |
+|---|---|---|---|
+| `catalog_status` | none | game buildid, cache path, census counts, stale or fresh | S1, now |
+| `entity_find` | `query: string`, `family?: steed\|monarch\|villager\|greed\|critter\|effect\|projectile` | `[{entity, name, controller, canvas}]` | S1+S2, now |
+| `entity_get` | `entity` | prefab tree: renderers (body, rider, item back/front, crown, puff, VFX) with sort order, Animator controller or override, variants (biome, gender, skin, steed) | S2, now |
+| `state_list` | `entity`, `variant?` | controller params, states, transitions (Any State included) | S2, now |
+| `state_get` | `entity`, `state`, `variant?` | clip ref, sample rate, length, loop, keys `[{t, sprite, hold}]`, distinct sprite count, events `[{t, name}]`, Transform curves per anchor in whole game px, canvas, pivot | S1, now |
+| `donor` | `entity`, `state`, `variant?` | measured targets: per-key opaque box, feet row, outline ink and edge conventions (is the bottom row outlined?), ramps, colour set id, alpha profile, motion energy per region | S1+S6, now |
+| `palette_list` | `entity?` | colour set ids (per atlas, per entity, per biome) | S1, now |
+| `palette_get` | `set` | named, ordered colours (ramps) | S1, now |
+| `frames_get` | `entity`, `state`, `variant?`, `scale: int = 1`, `images: bool = false` | per-key sprite numbers; with `images = true`, local PNG paths of the game's frames in the cache (question 5) | S1, now |
+
+**Author: the spec**
+
+| Tool | Params | Returns | Avail. |
+|---|---|---|---|
+| `asset_new` | `asset`, `kind: body\|weapon_layer\|projectile\|effect\|ui`, `donor?: {entity, states[]}`, `card?: ref` | spec skeleton (S5): one sequence per state with the donor's key times, canvas, pivot, anchor curves and targets | S5 |
+| `spec_get` | `asset`, `path?` | spec subtree | S7 |
+| `spec_patch` | `asset`, `ops: [{op: add\|replace\|remove, path, value}]` | new hash, which states and keys changed | S7 |
+| `palette_lock` | `asset`, `sets: [string]`, `extra?: [{name, rgba, reason}]` | locked palette; later writes with an unknown colour are refused | S7 |
+| `part_add` | `asset`, `part`, `parent: {anchor: name} \| {part: name}`, `layer: behind_rider\|front_rider\|own`, `pivot: [x, y]`, `offset: [dx, dy]` | part | S7 |
+| `variant_add` | `asset`, `part`, `variant`, `draw: [{shape: rect\|line\|poly\|ellipse\|run, ..., colour}]`, `outline?: {ink, skip_edges?: [bottom\|top\|left\|right]}`, `mirror?: x` | variant, its 1x size | S7 |
+| `sequence_set` | `asset`, `state`, `timing: donor \| {keys: [t]}`, `loop: bool`, `keys: [{t, parts: {part: {variant, dx, dy, visible}}}]` | resolved sequence | S7 |
+| `rig_get` | `asset`, `state` | per key, each part's final position (anchor curve + offset) in whole px; parts that leave the canvas are flagged | S7 |
+| `inbetween` | `asset`, `state`, `part`, `from_key`, `to_key` | proposed whole-pixel offsets and variant picks, never interpolated pixels; the agent accepts with `spec_patch` | S7 |
+
+**Grid finish: pixel ops that write into the spec** (each one is a named patch on a part variant or a frame, so it survives a re-render and is diffable)
+
+| Tool | Params | Avail. |
+|---|---|---|
+| `px_set` | `asset`, `target`, `pixels: [[x, y, colour]]` | S7 |
+| `px_rect` | `asset`, `target`, `x, y, w, h`, `colour`, `fill: bool` | S7 |
+| `px_line` | `asset`, `target`, `x0, y0, x1, y1`, `colour` | S7 |
+| `px_fill` | `asset`, `target`, `x, y`, `colour` | S7 |
+| `px_mirror` | `asset`, `target`, `axis: x\|y`, `about?` | S7 |
+| `px_outline` | `asset`, `target`, `ink`, `mode: outside\|inside`, `skip_edges?` | S7 |
+| `px_shift` | `asset`, `target`, `dx, dy` | S7 |
+| `px_swap` | `asset`, `target`, `from`, `to` | S7 |
+| `frame_copy` | `asset`, `state`, `from_key`, `to_key` | S7 |
+| `patch_list` / `patch_drop` | `asset`, `patch_id?` | S7 |
+
+**See: renders and previews**
+
+| Tool | Params | Returns | Avail. |
+|---|---|---|---|
+| `render` | `asset`, `state`, `scale: int = 1` | per-key PNG paths and frame hashes | S7 |
+| `contact_sheet` | `asset`, `state`, `scale: int = 5`, `onion: bool`, `donor: bool`, `labels: bool` | one PNG: every key, integer upscale (5x is game zoom at 1920x1080), key times printed, the donor row beside it | S3/S4 |
+| `anim` | `asset`, `state`, `scale: int`, `format: apng\|gif`, `body?: {entity, state} \| own` | animated file at true key times. **APNG is exact** (per-frame fraction delays); GIF stores 1/100 s, so a 1/15 s key becomes 0.07 s, and GIF is for quick looks only. `body` composes our layer on the vanilla body at the anchor curve | S3 |
+| `onion` | `asset`, `state`, `key` | previous and next keys tinted, 1x and upscaled | S4 |
+| `compare` | `asset`, `state`, `mode: side\|ghost\|diff`, `donor?` | ours beside, over or differenced with the donor, same feet line and canvas (holds game pixels: local cache only, question 5) | S4 |
+| `light` | `asset`, `state`, `biome`, `time` (the names `mint.ambient` exports) | our frames multiplied by the exported ambient, labelled **approximate** | S9 |
+
+**Check: critics**
+
+| Tool | Params | Returns | Avail. |
+|---|---|---|---|
+| `critique` | `asset`, `state?`, `scope: state\|asset\|pack` | JSON `[{critic, severity: hard\|warn\|info\|blocked, state, key, part, x, y, w, h, value, target, message}]`; the list of critics is §9 | S6 |
+| `motion_energy` | `asset`, `state` | changed pixels per key per part, beside vanilla loops of the same role (a "too subtle" spin shows here) | S6 |
+
+**Ship and game**
+
+| Tool | Params | Returns | Avail. |
+|---|---|---|---|
+| `pack_export` | `pack`, `assets?` | runs every hard critic and the near-copy hash, writes `mods/<id>/` in the 3b schema | S8 |
+| `pack_validate` | `path` | the same checks on an existing pack | S8 |
+| `game_shot` | `instance`, `crop?: {entity} \| {x, y, w, h}` | `kmp-rig shot` (PrintWindow, no focus change). Works **now**, but shows our art only once 3c can load a pack | now (rig); our art after 3c |
+| `game_wiring` / `game_ambient` | `instance` | calls `mint.wiring` / `mint.ambient`: biome, gender, rider and override wiring, recolour fields, Blender ambient per biome and time, into the cache | S9, needs 1b |
+| `game_follow` | `instance`, `entity` | calls `mint.follow`: current state hash, normalizedTime, current sprite | S9, needs 1b |
+| `game_stage` | `instance`, `pack \| entity`, `state`, `biome`, `time`, `weather?` | calls the sandbox stage (S10) on a test profile | S10, after RC |
+| `game_reload` | `instance`, `pack` | calls `content.reload <pack>` | S11, after 3c |
+| `game_clip` | `instance`, `entity`, `state` | in-game frames of a state: `Animator.speed = 0`, step each key, `shot` each (built on the proven shot). The `ReadPixels` route is **untested** (SPRITES §8) and only an option | S16, after S10 |
+
+**Hand to Stephen: review**
+
+| Tool | Params | Returns | Avail. |
+|---|---|---|---|
+| `submit` | `asset`, `states: [string]`, `note` | a new iteration in the review store (§3.5): rendered frames, frame hashes, spec hash, git commit, critic summary; posts to the asset's Hearth card | S14 |
+| `review_get` | `asset`, `open_only: bool = true` | verdicts and comments, each anchored to state, key and optional pixel rect, with the rect resolved to part names | S14 |
+| `review_reply` | `asset`, `comment_id`, `text`, `iteration?` | the agent's answer ("changed in iteration 4"), shown on the board | S14 |
+
+### 2.3 The agent's loop (per state)
+
+Two exits, in order. Never batch a whole steed before the first state is approved.
+
+1. **Context.** `donor` and `state_get` for targets, key times and anchor curves. `asset_new` writes the skeleton, `palette_lock` locks the colours.
+2. **Draw.** `part_add`, `variant_add`, `sequence_set`, at the target size.
+3. **Numbers.** `render` + `critique`. Fix with `spec_patch` or `px_*` until no `hard` findings remain and every `warn` is fixed or explained in the submit note.
+4. **Pictures.** Look once at `contact_sheet` (5x, donor row on) and `anim` (APNG, on the vanilla body for a weapon layer). Check `motion_energy` against the vanilla loops: a part that moves far less than its vanilla peers is redrawn before anyone sees it.
+5. **Exit 1: offline review.** `submit` the state. Stop work on that state. Read verdicts with `review_get`; each change request is the next task, back to step 2. Approval here is "looks right offline".
+6. **In game** (once 3c and S11 exist): `pack_export`, `game_reload`, `game_stage` per biome and time, `game_shot` / `game_clip`. Re-run `critique` if anything changed.
+7. **Exit 2: in-game review.** `submit` again with the captures; Stephen's in-game approval is the final one. Before S10/S11 exist, states stop at exit 1 and the board shows "in game: pending".
+
+---
+
+## 3. Validation side: the Mint app
+
+### 3.1 Review queue (the home screen)
+- One row per submitted iteration not yet judged, newest first: asset, states submitted, agent note, critic summary (hard 0 / warn n / blocked n), which iteration it is, and the Hearth card.
+- Filters: waiting for me, changes requested (waiting on Claude), approved offline but not in game, stale approvals.
+- Opening a row opens the asset's state board at that iteration.
+
+### 3.2 State board (per entity or asset)
+- **One row per state**, every cell animating at the true key times (holds included, loop or one-shot, X-flip toggle).
+- **Columns:** ours at 1x; ours at game zoom (5x); the vanilla sprite of the same state at the same two scales; ours composed on the body it rides (for a weapon layer, the vanilla warhorse with the rider layers); the critic summary.
+- **Lighting:** a biome x time selector (biomes from SPRITES §6: OakAndBirch, Shogun, Deadlands, Norselands, K80sOakAndBirch, Greece, Egypt; times and the red moon as `mint.ambient` exports them) that changes every cell. The vanilla body switches to that biome's atlas variant (`steeds-bamboo` for Shogun, and so on).
+- **In game:** a column with the latest `game_shot` / `game_clip` capture per biome and time, cropped 1:1 at game zoom beside our offline render.
+- **Scrubber:** pause, step key by key, show the key index and time; click a frame to anchor a comment on it.
+- **Fidelity label on every cell:**
+  - **raw**: pixels from disk or from our render, no recolour, no light. Raw atlas pixels do not match the in-game look of steeds and monarchs while the recolour key rule is undecoded (SPRITES §7).
+  - **approx**: multiplied by the exported ambient (after S9). Particles and trails are never shown in approx.
+  - **game**: captured from the running game (after 3c, S10, S11).
+
+### 3.3 Missing-states checklist (per entity)
+Generated, not typed: rows come from (a) the donor controller's states for body slots (S1), (b) the required states of the pack's ability kind for the weapon layer, (c) the projectiles and effects the ability spawns. Each row shows its source (reuse vanilla, AI-drawn, folded into another slot) and its status: **missing, draft, critics fail, submitted, changes requested, approved offline, approved in game, stale**.
+
+For a weapon steed on the vanilla warhorse body, the weapon layer must exist in **every** body state, because the gun rides along:
+
+| State | Body | Weapon layer | Notes |
+|---|---|---|---|
+| idle, walk, gallop, eat, rear | vanilla warhorse, recoloured at runtime | AI-drawn pose per state, following the anchor curves | eat: does the gun sit right while the head drops? |
+| brace (artillery) | warhorse idle or rear frames mapped into the slot | AI-drawn | slot choice in 3a |
+| fire | Spit / ManualAttack slot, donor chosen by frame budget (§8) | AI-drawn | the warhorse's own spit may have no frames |
+| spin-up, spin-down (chain gun) | as idle or gallop | AI-drawn sequence | weapon layer only (decision 1) |
+| overheat, reload, cooldown | as idle | AI-drawn sequence | |
+| rack raise, launch, rack lower (missile) | as idle or brace | AI-drawn, rotation as drawn variants | |
+| muzzle flash, vent puff | none | AI-drawn effect | |
+| projectile (bullet, shell, missile) | none | AI-drawn; may rotate (game rule) | missile in-flight loop |
+| impact, smoke trail | none | AI-drawn effect | puffs, not a smooth trail |
+
+### 3.4 Approve or request changes
+- **Per state or per frame.** "Approve state", or "Request changes" with a comment anchored to `{state, key or key range, optional pixel rect}`. Mint resolves the rect to part names, the same way critic findings are resolved, so "the left barrel is mush here" reaches Claude as `part = barrel_l, key 3, rect (41,22,4,3)`.
+- **Two approval levels per state:** **offline** (the board) and **in game** (the in-game column). Only "in game" makes a state done. An offline approval never counts as final.
+- **Approvals bind to frame hashes.** An approval records the hash of every rendered frame of that state. A later render that changes any of them turns it **stale**, and the state goes back to the queue.
+- Comments can be general (on the asset) or answered by Claude (`review_reply`) inline.
+
+### 3.5 Where review records live and how a note wakes Claude
+- **Store.** Agents work in `.claude/worktrees/*`, so a file Mint wrote into the main checkout is invisible to them. The review store is therefore **outside the repo, on the PC**: `%LOCALAPPDATA%/kingdom-multiplayer/mint/review/<asset>/`, next to the catalog cache. Each iteration is a folder `<n>/` with the rendered frames, their hashes, the spec hash, the git commit and branch, the critic summary and the agent's note. Verdicts and comments are appended to `verdicts.jsonl` (one JSON record each: iteration, state, key, rect, part, level, verdict, text, author, time). `review_get` reads it from any worktree.
+- **Git keeps the outcome.** When a state is approved, the agent writes the approval (level and frame hashes) into the spec's `review` block and commits it, so approvals travel with the art. The store holds the conversation; rendered frames in the store are our art only.
+- **Wake path.** A file wakes nobody. Each asset links to a **Hearth card**; `submit` posts on it, and every "Request changes" in Mint also posts the comment on that card, which wakes the card's agent. **Unverified interface:** how a desktop app posts a Hearth card comment (the `hearth` CLI or an API) is not checked yet; S15 checks it. Fallback: the agent reads `review_get` whenever it starts on the card.
+
+### 3.6 Version history and diff
+- Every iteration stays in the store, and any one can be re-rendered from its git commit, because the renderer is deterministic.
+- **Diff view** between any two iterations: per frame, changed pixels highlighted at game zoom; flip and onion between them; the spec diff (text); the critic delta (fixed, new, unchanged); motion energy before and after.
+- The board shows which comments an iteration answered.
+
+---
+
+## 4. Build order
+
+Ids S1-S13 keep their first-version meaning (retitled where the direction changed); S14 and up are new. **Dropped:** the human pixel editor and the Aseprite round trip (old S7's composer). No `.aseprite` reader or writer is built.
+
+| # | Gate | Work | Needs |
+|---|---|---|---|
+| S1 | now | **`kmp-assets` reader.** Our own Rust decoder (§7 formats), unit tests on synthetic byte fixtures, oracle test against the UnityPy census on the local install. CLI `kmp-mint catalog <Data dir>` writes the cache. **Thin first cut:** only what the warhorse needs (its controller, override, clips with sprite keys and Transform curves, its atlas sprites). | nothing |
+| S2 | now | **Entity reference.** Prefab tree, renderers, controller graph, variants: the `entity_*` / `state_*` tools and the app's browser. | S1 |
+| S3 | now | **True-scale, true-rate preview.** Key-time playback (holds, loop, one-shot, X-flip), layers stacked on anchor curves; `anim` (APNG) and the board's animated cells. | S1 (donor), S7 (ours) |
+| S4 | now | **Onion, contact sheet, compare.** `onion`, `contact_sheet`, `compare` (side, ghost, diff). | S3 |
+| S5 | now | **Spec skeleton from a donor** (was the empty frame-budget sheet; it replaces ECOSYSTEM 3b's `gen_steed_sheet`): `asset_new` writes one sequence per state with donor key times, canvas, pivot, anchor curves and targets. | S1, S7 |
+| S6 | now | **Critics (= the 3b pack validator), Rust.** §9's list with JSON findings; conventions (edge outline, alpha) measured from donors; `motion_energy`. Generic critics (palette, alpha, orphans, duplicates) can start on S7 alone. | S7; S1 for donor targets |
+| S7 | now | **`mint-spec` + `mint-render` + the `mint` MCP authoring and grid ops** (replaces the composer). Spec format, deterministic renderer, `spec_*`, `part_add`, `variant_add`, `sequence_set`, `rig_get`, `inbetween`, `px_*`, `palette_lock`. | nothing (format and renderer); S1 for anchors |
+| S8 | now | **Pack export** in the 3b schema, near-copy hash check. | S6, 3b schema |
+| S14 | now | **Mint app: validation board.** Review store, `submit` / `review_get` / `review_reply`, review queue, state board, approve and anchored change requests, frame-hash binding, two approval levels, missing-states checklist, history and diff. Tauri + React + Astryx; canvas cells with integer zoom and nearest sampling. | S7 (ours), S3 (playback), S2 (vanilla columns) |
+| S15 | now | **Hearth wake path.** Asset to card link; `submit` and Mint's change requests post on the card. Starts by checking how an app can post a card comment. | S14 |
+| S9 | needs 1b | **Live helper, read-only.** `mint.wiring`, `mint.ambient`, `mint.follow` on the debug server; enables the board's approx lighting and the true variant wiring. | 1b, a rig instance |
+| S10 | after RC | **Sandbox stage** on a test profile: spawn, drive params, `Animator.speed = 0` and step, set biome, time, weather. Recommended form: a dedicated cleared test-profile island with a fixed camera; a normal test island is the fallback. | 1b, R3/R4, 3c |
+| S11 | after 3c | **Hot reload of packs**, `content.reload <pack>` (a new data-reload command; ECOSYSTEM defers only code reload). | 3c, S10 |
+| S16 | after S10 | **In-game capture for the board:** `game_clip` (step plus shot per key, per biome and time), cropped into the board's in-game column. | S10, S11 |
+| S12 | after 3c | **Weapon-layer runtime** (decided): child renderers in `kmp-mod-content` whose frames our code sets each LateUpdate from the `mint-spec` sequence table, driven by the ability state that already syncs. | 3c |
+| S13 | M7 | **Co-op preview:** two rig instances, the same pack (mods hash), the same states on both. | 3d |
+
+**Thinnest slice first** (the first thing Stephen sees): S1 thin cut (warhorse only) and S7 (spec + renderer + core ops) in parallel, then S6 core critics, S3 playback and a minimal S14 board. The goal is **one weapon-layer state, the chain-gun spin-up, on Stephen's board beside the vanilla warhorse gallop, at 1x and 5x, at true timing**. Then widen: the rest of the S14 board, S2, S4, S5, S8, S15.
+
+**What starts now without the game running:** everything marked "now" (S1-S8, S14, S15). S1 reads the install's files but never launches the game. S9 starts as soon as 1b exists. S10, S11, S12 and S16 wait for 3c.
+
+**Content order** (assumes question 1 = keep the vanilla body):
+1. Chain-gun weapon layer: every body state pose, spin-up, fire, overheat; muzzle flash.
+2. Artillery (barrel slide, recoil, smoke puff, brace pose) and missile rack (3-4 raise variants, launch flash).
+3. Projectiles and impacts: bullet (8x4 class like `arrow`), shell, missile with a 4-key exhaust loop, impacts on 4-key donors. Small, so they are good early critic tests.
+4. A new body, only if wanted: 62 drawings over 5 clips plus the fire slot, a body rig, the most review.
+
+**If question 1 is answered no** (a new body per steed): S5 body skeletons and the body rig move into the first slice, the first board shows a 62-drawing body, and the chain gun waits for it.
+
+---
+
+## 5. Open questions for Stephen (with recommendations)
+
+1. **Keep the vanilla warhorse body for the first steeds?** The body stays the game's own sprites, recoloured at runtime, and Claude draws only the weapon layers, projectiles and effects. **Recommended: yes.** It needs zero body drawings, and every body state already exists. A new body comes later, only for a silhouette the game lacks.
+2. **Image models (your `pipeline`) for concept pictures?** They would only feed ideas that Claude then re-authors as a spec. **Recommended: not for the first steeds.** Hard-surface weapon parts do not need them, the pipeline runs only on the Mac, and Qwen-Image's research-only licence rules it out for anything shipped. Revisit only for a new organic body.
+3. **Change requests as Hearth card comments?** The review store keeps the record either way; the card comment is what wakes Claude. **Recommended: yes**, one card per asset (for example "chain-gun weapon layer") in the Horton Software org, with Mint posting your change requests there.
+4. **Spec sources in the repo?** **Recommended: yes**, under `packs/<id>/src/` (our own art, small text), with rendered PNGs built on export and not committed. The specs may carry the few game colour values they use, tagged by source set; the full computed colour sets stay in the local cache.
+5. **May Claude look at the game's own frames as images?** Any image an agent views goes to the Claude API as part of its conversation, the same as the game files agents already read and the `kmp-rig shot` checks CLAUDE.md already requires. Game art still never goes to an image generator or into the repo. **Recommended: yes.** The reference tools return numbers by default and images only on request (`frames_get images = true`, `compare`), so either answer works without redesign.
+
+Decided in this doc without a question (say if you disagree): one Rust implementation for critics and the pack validator, shared by app and CLI, so ECOSYSTEM's `tools/validate_packs.py` and `gen_steed_sheet.py` are dropped; the catalog cache and review store live in `%LOCALAPPDATA%/kingdom-multiplayer/mint/`, keyed by game buildid, so every worktree shares one decode; the sandbox stage is a dedicated cleared island (S10).
+
+---
+
+## 6. What the game's files give us (asset-reading facts)
 
 1. **Clips and state graphs come from disk; pixels best from disk too.** At runtime, clip keyframes, events and clip lists cannot be read in this build: `AnimationClip` has no curve access, and `SampleAnimation`, `get_events` and `RuntimeAnimatorController.get_animationClips` are absent. Pixels could come back through a GPU read-back (`CopyTexture` / RenderTexture + `ReadPixels` + `EncodeToPNG`), but that route is untested, while `GetPixels32`, `Graphics.Blit` and `Camera.Render` are gone (SPRITES.md section 8).
-   - **This departs from the brief's sketch**, in which an exporter mod dumps sprites, clips and state graphs from the live game. A live exporter cannot get clips or graphs at all, and it needs a running instance for everything. Disk decoding gets all three with no game running.
+   - A live exporter (the brief's first sketch) cannot get clips or graphs at all, and it needs a running instance for everything. Disk decoding gets all three with no game running.
    - Atlases, sprites, clips, controllers, overrides and prefab trees can all be decoded from the files, and UnityPy verified this.
 2. **Some wiring is only readable live.** These are MonoBehaviour links with stripped typetrees:
    - which override or sprite swap each biome, gender, monarch and steed uses;
@@ -28,34 +259,17 @@ Mint is a desktop app plus a small in-game helper.
    - Blender ambient colours.
 
    Particles and trails only look right when they are rendered.
-3. **New art cannot add clips or frames.** It rides an existing clip's frame count and timing: we swap each vanilla sprite for ours (ECO-CONTENT §2, ECOSYSTEM 2.4).
+3. **New art cannot add clips or frames to a body slot.** It rides an existing clip's frame count and timing: we swap each vanilla sprite for ours (ECO-CONTENT §2, ECOSYSTEM 2.4).
    - The real unit of drawing is the **distinct vanilla sprites a clip uses** (warhorse idle: 31 keys, 15 drawings), on the donor's canvas and pivot.
    - Fewer drawings are possible by mapping several vanilla sprites to one of ours. More are not.
+   - The weapon layer (S12) is not bound by this: it plays our own sequences on its own renderer.
 4. **The shipped tool uses our own code.** UnityPy and AssetRipper stay in `tools-dl/` as the reference that our reader is tested against.
+5. **Numbers every sprite obeys** (SPRITES §2): 32 PPU; positions snap to 1/32 unit; camera about 5 screen px per game px at 1920x1080; atlases RGBA32, point filter, 1 mip; pivot (0.5, 0) for most sprites; steeds and monarchs 64x64 and up; real frame time comes from key times, not the sample rate (warhorse gallop keys every 1/15 s at rate 30).
+6. **Warhorse numbers** (SPRITES §3.1): idle 31/15 (keys/drawings), walk 16/8, eat 38/14, gallop 12/12 with 4 Transform bindings (Foot Back, Foot Front, Passenger, Rider Offset Anchor), rearing 13/13; canvas 64x64, pivot (0.5, 0); 62 drawings for a full body.
 
-## 2. Options compared
+## 7. Architecture
 
-| | (a) In-game viewer mod | (b) Standalone app | (c) Hybrid: disk reader + app + live helper |
-|---|---|---|---|
-| What it is | Spawn any entity in a sandbox, cycle its states through the debug server, see it in real biome light | Rust (or Tauri) app that reads sprite data and edits it | Own Rust asset reader feeding a viewer/composer app; a live helper for what disk cannot give; hot reload of packs |
-| True look (recolour, light, overlay, particles, trails) | **yes**, by construction | no: raw pixels only until the recolour rule is decoded; particles never | yes, through the live pane |
-| Browse every entity, state graph, frame-by-frame | awkward: needs a spawnable prefab and the game running; frames only as screen read-back | **yes**, offline, instant | yes |
-| Drawing and checking new art | no | **yes** | yes |
-| Works with no game running, alongside agents running the rig | no | **yes** | the reader and composer do; the live pane takes one rig instance |
-| Variant wiring (biome, gender, rider layers) | **yes** (live objects) | no (stripped MonoBehaviours) | yes: the live helper exports it once into the cache |
-| Depends on | 1b, R3/R4, 3c, a free instance | nothing in the mod | disk half: nothing; live half: 1b then 3c |
-| Risk | Spawning outside normal flow can break sync and saves; needs test profiles | A preview that differs from the game | More parts, but each can be built on its own |
-
-**Recommendation: (c), hybrid, disk-first.**
-- The disk half is most of the value. It needs no game, no hooks and no co-op work, so it can start **now**.
-- The live half adds only what disk cannot give: wiring, true light, particles, and hot reload. It reuses the debug server and the content pipeline that ECOSYSTEM already plans.
-- (a) alone cannot be the drawing tool. (b) alone cannot show the true in-game look of any recoloured unit or any particle effect.
-
-App shell: build the **UI in Tauri + React + Astryx**, the stack Stephen already uses for suzuri. Draw the **pixel canvas yourself** in a WebGL canvas with integer zoom and nearest sampling. All asset decoding goes in a Rust crate that the Tauri backend calls, and the same crate also runs as a CLI for the pack validator.
-- Pure Rust (egui/wgpu) would work too. It saves the web layer, but it gives up the UI kit Stephen already likes.
-- Whether the app's own chrome must follow the pixel-art rule is open question 2.
-
-## 3. Architecture
+Chosen in the first version and unchanged: **hybrid, disk-first**. The disk half (reader, catalog, authoring, critics, board) needs no game, no hooks and no co-op work. The live half adds only what disk cannot give (wiring, true light, particles, hot reload, in-game capture) and reuses the debug server and content pipeline ECOSYSTEM already plans. An in-game viewer alone cannot author; a standalone app alone cannot show the true look of a recoloured unit or a particle.
 
 ```
 game install (read-only)
@@ -63,99 +277,96 @@ game install (read-only)
    |  SpriteAtlas render data (flips), AnimationClip (streamed + constant), AnimatorController,
    |  AnimatorOverrideController, GameObject/Transform/SpriteRenderer/Animator, CRC32 paths
    v
-catalog cache  (gitignored: extract/mint/ in the repo, or %LOCALAPPDATA%/kingdom-multiplayer/mint/)
-   entities, controllers, clips, frame tables, per-family colour sets, decoded frame PNGs
-   ^                                   ^
-   | wiring.json from the live helper  | Mint app (Tauri): browse, preview, compose, check, export
-   |                                   v
-running game (one rig instance) <---- debug server (1b) ----> mint.* / content.* commands
-   live helper: wiring export, stage, drive params, freeze/step, biome/time, frame capture,
-   content.reload <pack>
+catalog cache (%LOCALAPPDATA%/kingdom-multiplayer/mint/<buildid>/, never in git)
+   entities, controllers, clips, frame tables, colour sets, donor targets, frame hashes
+   |
+   v
+kmp-mint (Rust): mint-render, critics, pack export, review store
+   |                 |                                   |
+   |  mint MCP (stdio) for Claude              Tauri backend for the Mint app (board)
+   |                 |                                   |
+   v                 v                                   v
+packs/<id>/src/*.toml (mint-spec, in git)    review store (%LOCALAPPDATA%/.../mint/review/)
+   |                                                      |
+   v                                                      +--> Hearth card comment (S15)
+running game (one rig instance) <--- debug server (1b) ---> mint.* / content.* commands
+   live helper: wiring, ambient, follow, stage, step, capture, content.reload <pack>
 ```
 
 - **Keys.** Every sprite and clip is keyed by `(file, pathID)`, never by name.
 - **Live and disk link-up.** The link from a live `Sprite` to its disk entry is name + `textureRect` + atlas page. Live objects have no pathID. Check this on the first live run.
 - **Cache invalidation.** Key the cache to the game's buildid. A Steam update rebuilds the catalog, and the census numbers in SPRITES.md become the regression test.
 
-## 4. Features in build order
+## 8. Steed states and how each is made
 
-Feature ids S1-S13 are this doc's (S for Studio), not ECOSYSTEM's milestones.
+Every steed body fills **the `player_king` slots** by remapping a donor's frames. Anything beyond those slots is the weapon layer (decided).
 
-| # | Gate | Work | Needs |
+| State | Mechanism | Donor (frames = distinct sprites) | Status |
 |---|---|---|---|
-| S1 | now | **`kmp-assets` reader.** Our own Rust decoder for the formats in §3, with unit tests on synthetic byte fixtures and an oracle test against the UnityPy census (counts and per-clip key numbers from SPRITES.md) run on the local install. CLI `kmp-mint catalog <Data dir>` writes the cache. | nothing (feeds 3a) |
-| S2 | now | **Entity browser and state graph.** Prefab, then renderers (body, rider, item back/front, crown, mask, puff, VFX), then controller with params, states and transitions (Any State included), as a graph. Click a state to see its clip, frames, timing and events. Variant switcher from override pairs: biome, gender, skin, steed. | S1 |
-| S3 | now | **Animation preview at true scale and rate.** Integer zoom with point sampling, per-frame durations from key times (holds included), loop or one-shot, X-flip. Transform-curve anchors drawn (Rider Offset Anchor, Passenger, feet, Head). Layers stacked: steed + rider body + item back/front + crown. Event markers on a timeline. Speed slider that only scales time (no interpolation). | S1 |
-| S4 | now | **Onion skin, frame strip, compare.** Previous and next frames tinted. Our frame side by side with the donor frame, or overlaid with a difference view. Same feet line and canvas. | S3 |
-| S5 | now | **Frame-budget sheets.** For a donor (base steed + state), write the empty sheet: one cell per distinct vanilla sprite, the donor canvas and pivot marked, the timing printed. This is **ECOSYSTEM 3b's sheet generator** (`gen_steed_sheet`), done once here and not twice. | S1 |
-| S6 | now | **Art checks (= 3b's pack validator)**, run in the app as you draw and in the CLI for packs. The list is in §6. | S1, colour sets |
-| S7 | now | **Composer.** A small pixel editor: pencil, eraser, fill, eyedropper, palette swatches from the locked set, frame duplicate, mirror. Plus an **Aseprite round trip**: Mint writes `.aseprite` or PNG sheets with tags per state, and re-imports them by tag and cell (our own reader for the documented `.aseprite` format, or PNG + JSON sheets). | S3, S5 |
-| S8 | now | **Export to a content pack.** Writes `mods/<id>/mod.toml`, `content/*.toml` (base prefab, state to frame map, stats) and `sprites/*.png` (our pixels only) in the 3b schema. It validates on export. | S6, 3b schema |
-| S9 | now, needs 1b | **Live helper, read-only.** Debug-server commands: `mint.wiring` exports biome/gender/rider/override wiring and steed recolour fields into the cache; `mint.ambient` exports Blender ambient colours per biome and time; `mint.follow <entity>` streams current state hash, normalizedTime and current sprite. The app shows "what the game is playing now". These are read-only il2cpp reads with no new hooks. | 1b, a rig instance |
-| S10 | after RC, needs R3/R4 + 3c | **Sandbox stage.** On a test profile only: spawn an entity or a pack template, drive params (`SetTrigger`/`SetBool`/`SetFloat`/`Play`), set `Animator.speed = 0` and step, set biome, time and weather, and capture frames through screen read-back (`ReadPixels`) or rig `shot`. This is where particles, trails and the real recolour and light are judged, 1:1 next to vanilla. | 1b, R3/R4, 3c |
-| S11 | after RC, needs 3c | **Hot reload of packs.** `content.reload <pack>` re-reads TOML and PNG, rebuilds the textures and sprites, and swaps the remap tables on live templates and instances. This is a **new data-reload command**: ECOSYSTEM defers only *code* hot reload. Mint calls it on save. | 3c, S10 |
-| S12 | after 3c | **Overlay-layer sequencer** (proposal, §5): extra child renderers driven by our own frame timings, for weapon parts. The live pane previews them. | 3c, approval (open question 4) |
-| S13 | M7 gate (ECOSYSTEM) | **Co-op preview.** Two rig instances, the same pack (mods hash), the same states on both. | 3d |
+| idle | Stand slot | warhorse idle 31/15, long holds | 3c |
+| walk | Walk slot | warhorse walk 16/8 | 3c |
+| gallop | Run slot | warhorse gallop 12/12 at 1/15 s, feet events | 3c |
+| eat | Eat slot (must be drawn or mapped to idle frames) | warhorse eat 38/14 | 3c |
+| rear | Rearing slot (artillery "brace"?) | warhorse rearing 13/13 | 3c |
+| fire | **Spit / ManualAttack slot**, donor chosen by frame budget: chain gun, a short loop (`player_chimera_special` 9/9 L, `player_hippocampus_boost` 8/8 L, `player_lizard_spit` 15/15 L); artillery, a one-shot (`Camel_Spit_Egypt` 12/12, `kelpie_special` 14/14); missile, a long one-shot (`player_boar_special_norselands` 23/23, `player_wolf_spit` 27/27) | the donor must carry `SpitSteedAbility` (live probe in 3a) **and** be compatible: its events need receivers on the clone (`player_wolf_spit` fires `OnWolfAttack*`; `player_boar_special_norselands` fires `EmpowerDust/Ground`), and its Transform bindings need matching child paths. `state_get` shows both. With the vanilla body, the slot can show warhorse frames while the weapon layer animates | ECOSYSTEM mod 4 |
+| spin-up, reload, overheat, rack raise | **Weapon layer** (decision 1): our child SpriteRenderer, frames set by our code each LateUpdate at game rates, from the `mint-spec` sequence | our own key times | S12, decided |
+| projectile | Clone of `Arrow` (one rotated sprite, 8x4 class). An animated missile clones **`Fire Arrow`** (own 4/4 loop, 0.25 s). Shell: one sprite or boulder-style random sprite | the game rotates arrows and bolts smoothly, so rotation is allowed here | mod 4 |
+| muzzle flash | weapon layer, or a pooled one-shot effect prefab | `greek_fire_explosion` (4/4, 0.4 s) | S12 / mod 4 |
+| impact | clone and remap a one-shot effect: `oil_barrel_explosion` / `greek_fire_explosion` (4/4), `bomb_damaged_explosion` (17/16), `griffin_spawn_crash_dust` (18/18), `smokebomb_in` (10/10, already pool-returning) | | mod 4 |
+| smoke trail | pooled puff sprites along the path (`horse_puff`, 9/8, 1.5 s), not a smooth TrailRenderer | | mod 4 |
+| rider | Monarch layers stay vanilla. The weapon layer sorts behind or in front of the rider through the item back/front order and follows the `Rider Offset Anchor` curve | | 3c |
 
-Order within "now": S1 first, then S2-S6 in parallel, then S7 and S8. S9 can start as soon as 1b exists.
+## 9. Critics: the pixel-art rule built into the tool
 
-## 5. Tie-in to the steeds (chain gun, artillery, ballistic missile)
+Run by `critique` while Claude authors, and by `pack_export` / `pack_validate`. A pack that fails a hard check is not exported. "Exact now" means decidable offline with no live data.
 
-Every new steed fills **the `player_king` slots** by remapping a donor's frames. Anything beyond those slots needs a mechanism, because new clips cannot be authored.
+| Critic | Exact now? | Severity |
+|---|---|---|
+| **PPU and canvas**: 32 PPU; canvas equals the donor's `m_Rect`; pivot equals the donor's | yes (S1) | hard |
+| **Integer pixels**: no fractional rects; every offset, scale and preview zoom whole | yes | hard |
+| **Filter**: point, no mipmaps, clamp; any pack setting asking otherwise is refused | yes | hard |
+| **Binary alpha**: partial alpha (anti-aliasing) | once alpha is measured from disk (SPRITES §9); a warning until then | hard |
+| **Palette**: colours in the locked set (computed from the user's install per atlas, per donor, per biome); off-set colours reported with the nearest in-set colour | yes against computed sets; in-game colour needs the recolour key and ambient | warn, and a lock while authoring |
+| **Feet row and anchor alignment** against the donor's feet row and anchor curves | yes | hard for body slots |
+| **Orphan pixels, outline gaps**, with conventions measured from the donor (the trial's feet-row edge) | yes | warn |
+| **Identical consecutive drawings** (a wasted slot) | yes | warn |
+| **Jitter**: movement the rig does not explain, per part | yes | warn |
+| **Motion energy** per part against vanilla loops of the same role | yes (needs the catalog) | info, flags "too subtle" |
+| **Silhouette at 1x**: filled-area ratio, opaque box against targets, 1-px features that vanish | yes | info |
+| **Our pixels only**: each frame hashed against the catalog's frame hashes; an exact or near copy of a game sprite is refused | yes | hard |
+| **Recolour** (`_RecolorA/B/C`, coat-of-arms tinting) works on our art | no: blocked on the 3a live read | blocked |
+| **Light**: reads under each biome's ambient | approximate after S9; real after S10 | Stephen's eye |
 
-| State the steed needs | Mechanism | Donor (frames to draw = distinct sprites) | Status |
-|---|---|---|---|
-| idle | Stand slot remap | warhorse idle 31/15 (keys/drawings), long holds | within ECOSYSTEM 3c |
-| walk | Walk slot remap | warhorse walk 16/8 | 3c |
-| gallop | Run slot remap | warhorse gallop 12/12 at 1/15 s, feet events | 3c |
-| eat | Eat slot remap (the slot exists, so it must be drawn or mapped to idle frames) | warhorse eat 38/14 | 3c |
-| rear | Rearing slot remap (artillery: "brace"?) | warhorse rearing 13/13 | 3c |
-| fire | **Spit / ManualAttack slot**, donor chosen by frame budget: chain gun, a short loop (`player_chimera_special` 9/9 L, `player_hippocampus_boost` 8/8 L, `player_lizard_spit` 15/15 L); artillery, a one-shot (`Camel_Spit_Egypt` 12/12, `kelpie_special` 14/14); missile, a long one-shot (`player_boar_special_norselands` 23/23, `player_wolf_spit` 27/27) | the donor must carry `SpitSteedAbility` (live probe in 3a) **and** be compatible: its events need receivers on the clone (`player_wolf_spit` fires `OnWolfAttack*` into the wolf ability; `player_boar_special_norselands` fires `EmpowerDust/Ground`), and its Transform bindings need matching child paths. Mint shows both per donor. | ECOSYSTEM mod 4 |
-| spin-up, reload, overheat, missile rack raise | **No slot exists.** Options: (A) **overlay-layer sequencer**: the gun, rack or barrel is its own child SpriteRenderer whose frames *our code* sets each LateUpdate, at game frame rates and driven by the ability state that already syncs; (B) **borrow a richer donor controller**: `kelpie` has 14 states, `player_hippocampus` adds `ManualAttackDone`, and the ability drives their triggers; (C) **fold into existing slots**: overheat plays Rearing, reload plays Eat | (A) unlimited frames, a new capability; (B) bounded by the donor's states and their gameplay side effects | **proposal, open question 4** |
-| projectile | Clone of the `Arrow` prefab (one rotated sprite, 8x4 class, trail optional). The missile, if it animates in flight, clones **`Fire Arrow`** (own 4/4 loop, 0.25 s). Artillery shell: boulder-style random sprite or one sprite. | the game itself rotates arrows and bolts smoothly, so rotation is allowed here | mod 4 |
-| muzzle flash | overlay layer (A), or a pooled one-shot effect prefab | `greek_fire_explosion` (4/4, 0.4 s) | proposal |
-| impact | Clone a one-shot effect prefab and remap it: `oil_barrel_explosion` / `greek_fire_explosion` (4/4), `bomb_damaged_explosion` (17/16), `griffin_spawn_crash_dust` (18/18), `smokebomb_in` (10/10, already pool-returning) | | mod 4 |
-| smoke trail | Pooled puff sprites spawned along the path (`horse_puff`, 9/8, 1.5 s), not a smooth TrailRenderer | | proposal |
-| rider | Monarch layers stay vanilla. The gun mounts behind or in front of the rider through the item back/front order and the `Rider Offset Anchor` curve. | | 3c |
+Motion: frames map onto donor timings or our own key times at game rates; nothing is tweened, and rotation is drawn (except projectiles).
 
-A full warhorse-based body is 15 + 8 + 14 + 12 + 13 = **62 drawings** before the fire slot. For each new steed, Mint's steed template lists exactly these rows. Each row shows the donor clip's canvas, pivot, distinct-sprite count and per-frame times, and the sheet generator (S5) emits them in one sheet.
+## 10. Legal and repo hygiene
 
-## 6. Pixel-art rule built into the tool
+- Game files are **read-only**. Mint reads them from the user's own install path and never launches the game to do so.
+- The catalog cache, decoded frames, colour sets, live wiring exports and frame captures live only outside git: `%LOCALAPPDATA%/kingdom-multiplayer/mint/`, or the gitignored `extract/`, `ref/` and `tools-dl/`.
+- Mint ships no game art and bundles none. Packs contain only our PNGs, enforced by the near-copy hash check. The review store holds our renders; in-game captures in it may show game art and stay local.
+- Specs in git (`packs/<id>/src/`) are our own art: shapes, pixel runs and the few colour values they use.
+- **Game art never goes to an image generator or cloud art service** (PixelLab and similar), as reference, init image or style sample. Agents viewing local images through their own conversation is question 5.
+- Docs and research carry **names and numbers only**. Images in docs are our own art or our own UI, never extracted frames. Screenshots of the live game stay local and are never committed.
+- Exploration tools (UnityPy, AssetRipper) stay in `tools-dl/`, are never vendored, and nothing shipped calls them. They are the oracle for `kmp-assets` tests, which run only where a local install exists.
 
-Checks run while drawing and on export (S6). A pack that fails a hard check is not exported.
+## 11. Section map and follow-ups for other docs
 
-- **PPU and canvas (hard).** Every sprite is 32 PPU, and its canvas equals the donor sprite's `m_Rect`. The pivot equals the donor pivot (feet at bottom centre for steeds).
-- **Integer pixels (hard).** No fractional rects. Any offset, scale or preview zoom is a whole number.
-- **Filter (hard).** Point filter, no mipmaps, clamp. The pack loader enforces it, and the check refuses any pack setting that asks otherwise.
-- **Alpha (hard once measured).** If the census shows the game uses only alpha 0 and 255 on gameplay sprites, partial alpha becomes an error, which catches anti-aliasing. Until it is measured, it is a warning.
-- **Palette (warning, a lock while drawing).** The code uses no palette file or LUT (the assets were not searched for one).
-  - The lock source is **colour sets computed from the user's own install**: per atlas (`steeds-*`, `characters`, `greed`, `effects`) and per donor entity.
-  - It is also the donor's biome set, previewed under the exported Blender ambient colours (S9).
-  - Off-set colours are flagged with the nearest in-set colour.
-  - **Recolour keys** (`_RecolorA/B/C`) are a separate check, blocked until the key rule is decoded (3a live read). Until then the tool cannot say whether coat-of-arms tinting will work on our art.
-- **Motion (warning).** Frames map onto donor timings, so nothing is tweened. The tool shows when two consecutive drawings are identical, which would waste a slot.
-- **Our pixels only (hard).** Each exported PNG is hashed per frame against the catalog's frame hashes, and an exact or near copy of a game sprite is refused. "Recolour the game's own sprite" stays a runtime operation (pack says `reuse = <sprite>` plus a recolour), never copied pixels.
-- **1:1 check.** The live pane (S10) and `kmp-rig shot` give the final side-by-side the CLAUDE.md rule asks for.
+**Old to new sections** (for `research/MINT-AI-AUTHORING.md`, which cites the first version):
 
-## 7. Legal and repo hygiene
+| First version | Now |
+|---|---|
+| §1 What has to be true (§1.3 frames, §1.4 own code) | §6 (items 3 and 4 unchanged) |
+| §2 Options compared | §7 (summary) |
+| §3 Architecture | §7 |
+| §4 Features S1-S13 | §4 (same ids; S5, S6, S7, S12 retitled; S14-S16 new) |
+| §5 Tie-in to the steeds | §8 |
+| §6 Pixel-art rule in the tool | §9 |
+| §7 Legal and repo hygiene | §10 |
+| §8 Open questions | §5 (old 1-4 answered by the decisions below; old 5-8 answered or folded into §5) |
 
-- Game files are **read-only**. Mint reads them from the user's own install path.
-- The catalog cache, decoded frames, colour sets and live wiring exports live only in gitignored places: `extract/` in the repo, or `%LOCALAPPDATA%/kingdom-multiplayer/mint/`. `extract/`, `ref/` and `tools-dl/` are already in `.gitignore`.
-- Mint ships no game art and bundles none. The packs it writes contain only our PNGs, and the hash check in §6 enforces that.
-- Docs and research carry **names and numbers only**. Images in docs are our own art or our own UI, never extracted frames.
-- Exploration tools (UnityPy, AssetRipper) stay in `tools-dl/`, are never vendored, and nothing shipped calls them. They are the oracle for `kmp-assets` tests, and those tests run only where a local install exists.
-- Screenshots of the live pane may show game art. They stay local (rig `shot` output is gitignored) and are never committed.
-
-## 8. Open questions for Stephen
-
-1. **Name.** Mint (`kmp-mint`), or another?
-2. **App chrome.** Must Mint's own UI follow the pixel-art rule (pixel font, no rounded panels), or does the rule cover only what goes into the game? If the rule only covers game content, then Tauri + React + Astryx as in suzuri. If the chrome must be pixel-art too, a pixel-styled UI (Astryx themed, or a custom one).
-3. **Drawing.** A built-in pixel editor, an Aseprite round trip, or both? This links to ECOSYSTEM question 5 (who draws the art: you, generated art cleaned up, or a mix).
-4. **Steed states beyond the base slots** (spin-up, reload, overheat, rack raise). Approve the overlay-layer sequencer (our code sets a child renderer's frames; unlimited frames; new capability in `kmp-mod-content`)? Or borrow richer donor controllers (kelpie, hippocampus)? Or fold into Eat and Rearing?
-5. **Derived colour sets.** Can the computed per-atlas colour lists be tracked in the repo (small, numbers only, but derived from game art), or must they stay in the local cache like everything else?
-6. **Cache location.** `extract/mint/` in the repo checkout or `%LOCALAPPDATA%`?
-7. **Validator language.** ECOSYSTEM names `tools/validate_packs.py` and `gen_steed_sheet.py`. Mint's checks need the Rust reader anyway. Should there be one Rust implementation that the CLI and app share, with the `.py` names dropped?
-8. **Sandbox scope.** Should the live stage (S10) spawn into a normal test-profile island, or should we build a dedicated empty stage (a cleared island with a fixed camera)?
+**Follow-ups, not applied here:**
+- `docs/design/ECOSYSTEM.md` question 5 ("who draws the art") is answered: the AI authors through Mint and Stephen validates. Its `tools/validate_packs.py` and `gen_steed_sheet.py` names become `kmp-mint` (S6, S5), and 3b's "frame-sheet template" becomes the spec skeleton.
+- `research/MINT-AI-AUTHORING.md` §8 is now applied here; its "local agent only" wording for `compare` is superseded by question 5.
 
 ## Stephen's decisions (2026-12-11)
 1. **Extra steed states** (spin-up, reload, overheat, rack raise): the recommended route, our own animated weapon layer on the steed.
