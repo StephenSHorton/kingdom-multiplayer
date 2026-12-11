@@ -9,3 +9,7 @@ version = "0.1.0"
 [[package]]
 name = "kmp-net"
 version = "0.1.0"
+
+[[package]]
+name = "kmp-rig"
+version = "0.1.0"

@@ -1,0 +1,774 @@
+//! kmp-rig: runs several Kingdom Two Crowns instances on one PC to test clients.
+//!
+//!   kmp-rig launch --count N [--base-port 47100] [--ttl 900] [--fps N] [--min-free-gb 12]
+//!   kmp-rig status
+//!   kmp-rig cmd <i> '<json>'          e.g. kmp-rig cmd 0 '{"cmd":"status"}'
+//!   kmp-rig logs <i> [--player] [--tail N]
+//!   kmp-rig kill
+//!
+//! `launch` starts a detached supervisor (`kmp-rig supervise ...`) and waits until every
+//! instance reached the main menu (or failed). The supervisor holds the rig mutex
+//! `Global\kingdom-multiplayer-rig` for the whole run, refuses to start while any game is
+//! running, checks the game build, exports the game's registry key and hashes the real save
+//! trees (LocalLow/noio, Steam userdata/*/701160), starts each instance with its own
+//! KMP_TEST_PROFILE / KMP_CTL_PORT / KMP_HOME / -logFile / window offset / SteamAppId, watches
+//! audio (emergency session mute), and on `kill`, TTL expiry or all instances exiting: kills
+//! instances by tracked PID + creation time, restores the registry, re-hashes the save trees
+//! and writes `isolation.txt`. A crashed supervisor's registry backup is restored by the next
+//! run (`<rig>/registry-pending.txt`).
+
+mod audio;
+mod state;
+mod sys;
+mod win;
+
+use state::{Inst, State};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const RIG_MUTEX: &str = "Global\\kingdom-multiplayer-rig";
+const GAME_DIR: &str = "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Kingdom Two Crowns";
+const GAME_EXE: &str = "KingdomTwoCrowns.exe";
+const EXPECTED_SHA: &str = "f627e8278c5f4d2a7cab4c3da50fc5a44d916b98fa591772368dcc7ac4a4b20f";
+const REG_KEY: &str = "HKCU\\Software\\noio\\KingdomTwoCrowns";
+const STEAM_USERDATA: &str = "C:\\Program Files (x86)\\Steam\\userdata";
+const EST_INSTANCE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let code = match args.first().map(String::as_str) {
+        Some("launch") => cmd_launch(&args[1..]),
+        Some("supervise") => cmd_supervise(&args[1..]),
+        Some("status") => cmd_status(),
+        Some("cmd") => cmd_cmd(&args[1..]),
+        Some("logs") => cmd_logs(&args[1..]),
+        Some("kill") => cmd_kill(),
+        _ => {
+            eprintln!("usage: kmp-rig launch --count N [--base-port P] [--ttl S] [--fps N] [--min-free-gb G] [--foreground]\n       kmp-rig status | cmd <i> <json> | logs <i> [--player] [--tail N] | kill");
+            2
+        }
+    };
+    std::process::exit(code);
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn opt<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
+}
+
+fn flag(args: &[String], name: &str) -> bool {
+    args.iter().any(|a| a == name)
+}
+
+#[derive(Clone)]
+struct LaunchOpts {
+    count: usize,
+    base_port: u16,
+    ttl: u64,
+    fps: u32,
+    min_free_gb: f64,
+    boot_timeout: u64,
+    settle: u64,
+}
+
+fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
+    let num = |n: &str, d: f64| -> Result<f64, String> { opt(args, n).map(|v| v.parse::<f64>().map_err(|_| format!("bad {n}"))).unwrap_or(Ok(d)) };
+    let o = LaunchOpts {
+        count: num("--count", 1.0)? as usize,
+        base_port: num("--base-port", 47100.0)? as u16,
+        ttl: num("--ttl", 900.0)? as u64,
+        fps: num("--fps", 0.0)? as u32,
+        min_free_gb: num("--min-free-gb", 12.0)?,
+        boot_timeout: num("--boot-timeout", 180.0)? as u64,
+        settle: num("--settle", 15.0)? as u64,
+    };
+    if o.count == 0 || o.count > 16 {
+        return Err("--count must be 1..16".into());
+    }
+    Ok(o)
+}
+
+fn launch_args(o: &LaunchOpts, run: &Path) -> Vec<String> {
+    vec![
+        "supervise".into(),
+        "--run-dir".into(),
+        run.to_string_lossy().into_owned(),
+        "--count".into(),
+        o.count.to_string(),
+        "--base-port".into(),
+        o.base_port.to_string(),
+        "--ttl".into(),
+        o.ttl.to_string(),
+        "--fps".into(),
+        o.fps.to_string(),
+        "--min-free-gb".into(),
+        o.min_free_gb.to_string(),
+        "--boot-timeout".into(),
+        o.boot_timeout.to_string(),
+        "--settle".into(),
+        o.settle.to_string(),
+    ]
+}
+
+fn new_run_dir() -> PathBuf {
+    let t = now_unix();
+    let d = state::rig_root().join(format!("run-{t}"));
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+// ------------------------------------------------------------------ launch (client side)
+
+fn cmd_launch(args: &[String]) -> i32 {
+    let o = match parse_launch(args) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let run = new_run_dir();
+    if flag(args, "--foreground") {
+        return supervise(&o, &run);
+    }
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("kmp-rig.exe"));
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x8;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    let spawn = |flags: u32| {
+        Command::new(&exe).args(launch_args(&o, &run)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(flags).spawn()
+    };
+    let child = spawn(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| spawn(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP));
+    let child = match child {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("cannot start supervisor: {e}");
+            return 1;
+        }
+    };
+    println!("supervisor pid {} run {}", child.id(), run.display());
+    let limit = Instant::now() + Duration::from_secs(o.count as u64 * (o.boot_timeout + o.settle + 30) + 120);
+    let mut last = String::new();
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let Some(st) = State::load(&run) else {
+            if Instant::now() > limit {
+                eprintln!("supervisor never wrote state; see {}", run.join("rig.log").display());
+                return 1;
+            }
+            continue;
+        };
+        let line = format!("[{}] {}", st.phase, st.message);
+        if line != last {
+            println!("{line}");
+            last = line;
+        }
+        match st.phase.as_str() {
+            "ready" => {
+                print_status(&st);
+                return 0;
+            }
+            "failed" | "done" => {
+                eprintln!("run ended: {}; log {}", st.message, run.join("rig.log").display());
+                return 1;
+            }
+            _ => {}
+        }
+        if Instant::now() > limit {
+            eprintln!("timed out waiting for the run to become ready; `kmp-rig kill` cleans up");
+            return 1;
+        }
+    }
+}
+
+// ------------------------------------------------------------------ supervisor
+
+struct Logger {
+    path: PathBuf,
+}
+impl Logger {
+    fn say(&self, m: &str) {
+        let line = format!("{} {m}\n", now_unix());
+        eprint!("{line}");
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.path) {
+            let _ = f.write_all(line.as_bytes());
+        }
+    }
+}
+
+fn cmd_supervise(args: &[String]) -> i32 {
+    let o = match parse_launch(args) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let run = opt(args, "--run-dir").map(PathBuf::from).unwrap_or_else(new_run_dir);
+    supervise(&o, &run)
+}
+
+fn save_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(up) = std::env::var_os("USERPROFILE") {
+        roots.push(PathBuf::from(up).join("AppData").join("LocalLow").join("noio"));
+    }
+    if let Ok(rd) = std::fs::read_dir(STEAM_USERDATA) {
+        for e in rd.flatten() {
+            let p = e.path().join("701160");
+            if p.is_dir() {
+                roots.push(p);
+            }
+        }
+    }
+    roots
+}
+
+fn reg(args: &[&str]) -> bool {
+    Command::new("reg").args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+}
+
+fn pending_marker() -> PathBuf {
+    state::rig_root().join("registry-pending.txt")
+}
+
+/// Restores the game's registry key from a backup made by a run (marker: `<backup>` or `absent`).
+fn restore_registry(log: &Logger) -> bool {
+    let Ok(t) = std::fs::read_to_string(pending_marker()) else { return true };
+    let t = t.trim().to_string();
+    reg(&["delete", REG_KEY, "/f"]);
+    let ok = if t == "absent" { true } else { reg(&["import", &t]) };
+    log.say(&format!("registry restore from {t}: ok={ok}"));
+    if ok {
+        let _ = std::fs::remove_file(pending_marker());
+    }
+    ok
+}
+
+fn game_running() -> Vec<u32> {
+    sys::processes().into_iter().filter(|p| p.exe.eq_ignore_ascii_case(GAME_EXE)).map(|p| p.pid).collect()
+}
+
+fn ctl_request(port: u16, line: &str, timeout: Duration) -> Result<String, String> {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(800)).map_err(|e| format!("connect {port}: {e}"))?;
+    s.set_read_timeout(Some(timeout)).ok();
+    s.write_all(format!("{}\n", line.trim()).as_bytes()).map_err(|e| e.to_string())?;
+    let mut r = BufReader::new(s);
+    let mut out = String::new();
+    r.read_line(&mut out).map_err(|e| e.to_string())?;
+    Ok(out.trim().to_string())
+}
+
+fn json_field<'a>(reply: &'a str, key: &str) -> Option<&'a str> {
+    let pat = format!("\"{key}\":\"");
+    let i = reply.find(&pat)? + pat.len();
+    let rest = &reply[i..];
+    Some(&rest[..rest.find('"')?])
+}
+
+struct Sample {
+    lines: Vec<String>,
+}
+
+/// Measures every live instance: RAM, CPU over `window`, GPU dedicated; plus system totals.
+fn measure(insts: &[Inst], window: Duration) -> Sample {
+    let live: Vec<&Inst> = insts.iter().filter(|i| !i.exited && sys::alive(i.pid, i.ctime)).collect();
+    let c0: Vec<u64> = live.iter().map(|i| sys::cpu_time(i.pid).unwrap_or(0)).collect();
+    let t0 = Instant::now();
+    std::thread::sleep(window);
+    let dt = t0.elapsed().as_secs_f64();
+    let gpu = sys::gpu_dedicated();
+    let ncpu = sys::logical_cpus() as f64;
+    let mut lines = Vec::new();
+    let (mut ws_sum, mut priv_sum, mut gpu_sum, mut cpu_sum) = (0u64, 0u64, 0u64, 0f64);
+    for (k, i) in live.iter().enumerate() {
+        let m = sys::memory(i.pid);
+        let c1 = sys::cpu_time(i.pid).unwrap_or(0);
+        let core_pct = (c1.saturating_sub(c0[k]) as f64 / 1e7) / dt * 100.0;
+        let g = gpu.get(&i.pid).copied().unwrap_or(0);
+        let (ws, pv, pk) = m.map(|m| (m.working_set, m.private, m.peak_working_set)).unwrap_or((0, 0, 0));
+        ws_sum += ws;
+        priv_sum += pv;
+        gpu_sum += g;
+        cpu_sum += core_pct;
+        lines.push(format!(
+            "instance {} pid {}: ws {:.0} MB, private {:.0} MB, peak ws {:.0} MB, gpu dedicated {:.0} MB, cpu {:.0}% of one core ({:.1}% of {} threads)",
+            i.idx,
+            i.pid,
+            ws as f64 / 1048576.0,
+            pv as f64 / 1048576.0,
+            pk as f64 / 1048576.0,
+            g as f64 / 1048576.0,
+            core_pct,
+            core_pct / ncpu,
+            ncpu
+        ));
+    }
+    let (avail, total) = sys::system_memory();
+    let smi = Command::new("nvidia-smi")
+        .args(["--query-gpu=memory.used,memory.total,utilization.gpu", "--format=csv,noheader"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().replace('\n', "; "))
+        .unwrap_or_default();
+    lines.push(format!(
+        "total for {} instances: ws {:.0} MB, private {:.0} MB, gpu dedicated {:.0} MB, cpu {:.0}% of one core; system RAM free {:.1} of {:.1} GB; nvidia-smi (used, total, util): {}",
+        live.len(),
+        ws_sum as f64 / 1048576.0,
+        priv_sum as f64 / 1048576.0,
+        gpu_sum as f64 / 1048576.0,
+        cpu_sum,
+        avail as f64 / 1073741824.0,
+        total as f64 / 1073741824.0,
+        smi
+    ));
+    Sample { lines }
+}
+
+fn supervise(o: &LaunchOpts, run: &Path) -> i32 {
+    let _ = std::fs::create_dir_all(run);
+    let log = Logger { path: run.join("rig.log") };
+    let me = unsafe { win::GetCurrentProcessId() };
+    let mut st = State {
+        run_dir: run.to_path_buf(),
+        supervisor_pid: me,
+        supervisor_ctime: sys::creation_time(me).unwrap_or(0),
+        phase: "starting".into(),
+        message: "waiting for rig mutex".into(),
+        deadline_unix: now_unix() + o.ttl,
+        insts: Vec::new(),
+    };
+    let _ = st.save();
+    let mutex = match sys::Mutex::take(RIG_MUTEX, 60_000) {
+        Ok(m) => m,
+        Err(e) => {
+            log.say(&e);
+            st.phase = "failed".into();
+            st.message = e;
+            let _ = st.save();
+            return 3;
+        }
+    };
+    let _ = state::set_current(run);
+    log.say(&format!("rig mutex taken; run {}", run.display()));
+    if !restore_registry(&log) {
+        return fail(&mut st, &log, "a previous run left a registry backup that could not be restored", mutex);
+    }
+    let running = game_running();
+    if !running.is_empty() {
+        return fail(&mut st, &log, &format!("{GAME_EXE} already running (pids {running:?}); refusing (it may be Stephen's game)"), mutex);
+    }
+    let game = PathBuf::from(GAME_DIR);
+    match sys::sha256_file(&game.join("GameAssembly.dll")) {
+        Ok(h) if h == EXPECTED_SHA => log.say("GameAssembly.dll sha256 matches TARGET.md"),
+        Ok(h) => return fail(&mut st, &log, &format!("GameAssembly.dll sha256 {h} differs from TARGET.md; STOP"), mutex),
+        Err(e) => return fail(&mut st, &log, &e, mutex),
+    }
+    if !game.join("version.dll").is_file() {
+        return fail(&mut st, &log, "version.dll (kmp-loader) is not installed in the game folder", mutex);
+    }
+
+    // Registry backup (PlayerPrefs + Unity Screenmanager values are shared by all instances).
+    let backup = run.join("noio-registry.reg");
+    let marker = if reg(&["query", REG_KEY]) {
+        if !reg(&["export", REG_KEY, &backup.to_string_lossy(), "/y"]) {
+            return fail(&mut st, &log, "registry export failed; refusing to launch", mutex);
+        }
+        backup.to_string_lossy().into_owned()
+    } else {
+        "absent".to_string()
+    };
+    if std::fs::write(pending_marker(), &marker).is_err() {
+        return fail(&mut st, &log, "cannot write registry-pending marker", mutex);
+    }
+    log.say(&format!("registry exported ({marker})"));
+    let roots = save_roots();
+    let before = sys::snapshot(&roots);
+    log.say(&format!("save snapshot: {} files under {:?}", before.len(), roots));
+    let _ = std::fs::write(run.join("before.txt"), before.iter().map(|(k, v)| format!("{v}  {k}\n")).collect::<String>());
+
+    st.phase = "launching".into();
+    let mut measures: Vec<String> = Vec::new();
+    let mut emergency_muted: Vec<u32> = Vec::new();
+    let mut peak_max = 0f32;
+    let mut audio_samples = 0u64;
+    for k in 0..o.count {
+        let (avail, _) = sys::system_memory();
+        let floor = (o.min_free_gb * 1073741824.0) as u64;
+        if avail < floor + EST_INSTANCE_BYTES {
+            let m = format!("RAM floor: {:.1} GB free, need {:.1} GB floor + {:.1} GB for instance {k}; not starting more", avail as f64 / 1073741824.0, o.min_free_gb, EST_INSTANCE_BYTES as f64 / 1073741824.0);
+            log.say(&m);
+            measures.push(m);
+            break;
+        }
+        let dir = run.join(format!("i{k}"));
+        let home = dir.join("home");
+        let _ = std::fs::create_dir_all(&home);
+        let _ = std::fs::write(
+            home.join("kmp.toml"),
+            "enabled = true\nmute_audio = true\ntick_hooks = true\ntick_methods = [\"SteamManager.Update\", \"Game.Update\"]\nlog_max_kb = 8192\n",
+        );
+        let port = o.base_port + k as u16;
+        let profile = format!("rig{k}");
+        let pos = format!("{},{}", 40 + k * 520, 40 + k * 80);
+        let mut cmd = Command::new(game.join(GAME_EXE));
+        cmd.current_dir(&game)
+            .args(["-screen-fullscreen", "0", "-screen-width", "960", "-screen-height", "540", "-logFile"])
+            .arg(dir.join("Player.log"))
+            .env("SteamAppId", "701160")
+            .env("SteamGameId", "701160")
+            .env("KMP_HOME", &home)
+            .env("KMP_TEST_PROFILE", &profile)
+            .env("KMP_CTL_PORT", port.to_string())
+            .env("KMP_WINDOW_POS", &pos)
+            .env_remove("KMP_DISABLE")
+            .env_remove("KMP_PLAYFAB")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if o.fps > 0 {
+            cmd.env("KMP_FPS", o.fps.to_string());
+        } else {
+            cmd.env_remove("KMP_FPS");
+        }
+        let child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                log.say(&format!("instance {k}: spawn failed: {e}"));
+                break;
+            }
+        };
+        let pid = child.id();
+        let ctime = sys::creation_time(pid).unwrap_or(0);
+        st.insts.push(Inst { idx: k, pid, ctime, port, profile: profile.clone(), ready: false, exited: false, dir: dir.clone() });
+        st.message = format!("instance {k} started (pid {pid}, port {port}, profile {profile}); waiting for the main menu");
+        let _ = st.save();
+        log.say(&st.message);
+
+        // Wait for the menu (control channel), watching audio meanwhile. With a saved campaign the
+        // title menu runs as `RunningGame`; a fresh profile stops at the biome select screen in
+        // `ShowingSplash`. Ready = RunningGame, or ShowingSplash held for 3 polls in a row.
+        let t0 = Instant::now();
+        let mut ready = false;
+        let mut last_state = String::new();
+        let mut same = 0;
+        while t0.elapsed() < Duration::from_secs(o.boot_timeout) {
+            std::thread::sleep(Duration::from_millis(1000));
+            audio_watch(&st.insts, &log, &mut emergency_muted, &mut peak_max, &mut audio_samples);
+            if !sys::alive(pid, ctime) {
+                break;
+            }
+            if let Ok(r) = ctl_request(port, r#"{"cmd":"status"}"#, Duration::from_secs(3)) {
+                let state = json_field(&r, "state").unwrap_or("?").to_string();
+                if state != last_state {
+                    log.say(&format!("instance {k} state {state} at {:.1}s", t0.elapsed().as_secs_f64()));
+                    last_state = state.clone();
+                    same = 0;
+                }
+                same += 1;
+                if state == "RunningGame" || (state == "ShowingSplash" && same >= 3) {
+                    ready = true;
+                    log.say(&format!("instance {k} at the menu ({state}) after {:.1}s: {r}", t0.elapsed().as_secs_f64()));
+                    break;
+                }
+            }
+        }
+        if !ready {
+            let alive = sys::alive(pid, ctime);
+            let m = format!("instance {k} did not reach the menu within {}s (alive={alive}); see {}", o.boot_timeout, dir.display());
+            log.say(&m);
+            measures.push(m);
+            st.insts[k].exited = !alive;
+            let _ = st.save();
+            break;
+        }
+        st.insts[k].ready = true;
+        let _ = st.save();
+        // settle, then measure with k+1 instances up
+        let settle_end = Instant::now() + Duration::from_secs(o.settle);
+        while Instant::now() < settle_end {
+            std::thread::sleep(Duration::from_millis(1000));
+            audio_watch(&st.insts, &log, &mut emergency_muted, &mut peak_max, &mut audio_samples);
+        }
+        let s = measure(&st.insts, Duration::from_secs(5));
+        measures.push(format!("--- with {} instance(s) at the main menu", k + 1));
+        for l in s.lines {
+            log.say(&l);
+            measures.push(l);
+        }
+        let _ = std::fs::write(run.join("measure.txt"), measures.join("\n") + "\n");
+    }
+    let _ = std::fs::write(run.join("measure.txt"), measures.join("\n") + "\n");
+    let n_ready = st.insts.iter().filter(|i| i.ready).count();
+    if n_ready == 0 {
+        st.phase = "stopping".into();
+        st.message = "no instance reached the menu".into();
+    } else {
+        st.phase = "ready".into();
+        st.message = format!("{n_ready}/{} instances at the main menu; TTL {}s; `kmp-rig kill` to stop", o.count, o.ttl);
+    }
+    let _ = st.save();
+    log.say(&st.message);
+
+    // Watch until stop file, TTL, or every instance gone.
+    let stop = run.join("stop");
+    while st.phase == "ready" {
+        std::thread::sleep(Duration::from_millis(1000));
+        audio_watch(&st.insts, &log, &mut emergency_muted, &mut peak_max, &mut audio_samples);
+        if stop.exists() {
+            log.say("stop requested");
+            break;
+        }
+        if now_unix() >= st.deadline_unix {
+            log.say("TTL reached");
+            break;
+        }
+        let mut changed = false;
+        for i in st.insts.iter_mut() {
+            if !i.exited && !sys::alive(i.pid, i.ctime) {
+                i.exited = true;
+                changed = true;
+                log.say(&format!("instance {} (pid {}) exited", i.idx, i.pid));
+            }
+        }
+        if changed {
+            let _ = st.save();
+        }
+        if st.insts.iter().all(|i| i.exited) {
+            log.say("all instances exited");
+            break;
+        }
+    }
+    st.phase = "stopping".into();
+    let _ = st.save();
+    teardown(&mut st, &log, &emergency_muted, &before, &roots, peak_max, audio_samples);
+    drop(mutex);
+    0
+}
+
+fn fail(st: &mut State, log: &Logger, why: &str, mutex: sys::Mutex) -> i32 {
+    log.say(&format!("FAILED: {why}"));
+    st.phase = "failed".into();
+    st.message = why.to_string();
+    let _ = st.save();
+    drop(mutex);
+    1
+}
+
+fn audio_watch(insts: &[Inst], log: &Logger, muted: &mut Vec<u32>, peak_max: &mut f32, samples: &mut u64) {
+    let pids: Vec<u32> = insts.iter().filter(|i| !i.exited).map(|i| i.pid).collect();
+    if pids.is_empty() {
+        return;
+    }
+    match audio::query(&pids) {
+        Ok(v) => {
+            *samples += 1;
+            for s in v {
+                if s.peak > *peak_max {
+                    *peak_max = s.peak;
+                }
+                if s.peak > 0.01 && !muted.contains(&s.pid) {
+                    let n = audio::set_mute(&[s.pid], true).unwrap_or(0);
+                    muted.push(s.pid);
+                    log.say(&format!("EMERGENCY session mute pid {} (peak {:.4}), {n} sessions", s.pid, s.peak));
+                }
+            }
+        }
+        Err(e) => {
+            if *samples == 0 {
+                log.say(&format!("audio query failed: {e}"));
+            }
+        }
+    }
+}
+
+fn kill_tree(i: &Inst, log: &Logger) {
+    let kids: Vec<(u32, u64)> = sys::processes().into_iter().filter(|p| p.parent == i.pid).filter_map(|p| sys::creation_time(p.pid).map(|c| (p.pid, c))).collect();
+    if sys::alive(i.pid, i.ctime) {
+        let ok = sys::kill_verified(i.pid, i.ctime);
+        log.say(&format!("killed instance {} pid {} (ok={ok})", i.idx, i.pid));
+    }
+    for (pid, c) in kids {
+        // children created after the game started are its own (crash handler)
+        if c >= i.ctime && sys::kill_verified(pid, c) {
+            log.say(&format!("killed child pid {pid} of instance {}", i.idx));
+        }
+    }
+}
+
+fn teardown(st: &mut State, log: &Logger, muted: &[u32], before: &std::collections::BTreeMap<String, String>, roots: &[PathBuf], peak_max: f32, samples: u64) {
+    for pid in muted {
+        // Windows persists per-app mute by exe path: never leave the game muted for Stephen.
+        let _ = audio::set_mute(&[*pid], false);
+    }
+    for i in st.insts.clone() {
+        kill_tree(&i, log);
+    }
+    for i in st.insts.iter_mut() {
+        i.exited = true;
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    let left = game_running();
+    let tracked: Vec<u32> = st.insts.iter().map(|i| i.pid).collect();
+    if !left.is_empty() {
+        log.say(&format!("WARNING: {GAME_EXE} still running after teardown: {left:?} (tracked {tracked:?}); not killing untracked processes"));
+    }
+    let reg_ok = restore_registry(log);
+    let after = sys::snapshot(roots);
+    let changes = sys::diff(before, &after);
+    let mut rep = String::new();
+    rep += &format!("save trees: {roots:?}\nfiles before {} after {}\nchanges: {}\n", before.len(), after.len(), changes.len());
+    for c in &changes {
+        rep += &format!("  {c}\n");
+    }
+    rep += &format!("registry restored: {reg_ok}\naudio: {samples} samples, max session peak {peak_max:.4}, emergency mutes {}\n", muted.len());
+    rep += &format!("game processes left: {left:?}\n");
+    let _ = std::fs::write(st.run_dir.join("isolation.txt"), &rep);
+    for l in rep.lines() {
+        log.say(l);
+    }
+    st.phase = "done".into();
+    st.message = format!("stopped; {} save-tree changes; registry restored={reg_ok}; audio peak {peak_max:.4}", changes.len());
+    let _ = st.save();
+    log.say(&st.message);
+}
+
+// ------------------------------------------------------------------ short commands
+
+fn load_current() -> Option<State> {
+    let run = state::current_run()?;
+    State::load(&run)
+}
+
+fn print_status(st: &State) {
+    println!("run {} phase {}: {}", st.run_dir.display(), st.phase, st.message);
+    let sup_alive = sys::alive(st.supervisor_pid, st.supervisor_ctime);
+    println!("supervisor pid {} alive={sup_alive}", st.supervisor_pid);
+    for i in &st.insts {
+        let alive = sys::alive(i.pid, i.ctime);
+        let s = if alive { ctl_request(i.port, r#"{"cmd":"status"}"#, Duration::from_secs(5)).unwrap_or_else(|e| format!("ctl error: {e}")) } else { String::new() };
+        println!("[{}] pid {} port {} profile {} alive={alive} ready={} {}", i.idx, i.pid, i.port, i.profile, i.ready, s);
+    }
+    if st.insts.iter().any(|i| sys::alive(i.pid, i.ctime)) {
+        for l in measure(&st.insts, Duration::from_secs(1)).lines {
+            println!("{l}");
+        }
+    }
+}
+
+fn cmd_status() -> i32 {
+    match load_current() {
+        Some(st) => {
+            print_status(&st);
+            0
+        }
+        None => {
+            println!("no rig run recorded");
+            1
+        }
+    }
+}
+
+fn cmd_cmd(args: &[String]) -> i32 {
+    let (Some(i), Some(json)) = (args.first().and_then(|v| v.parse::<usize>().ok()), args.get(1)) else {
+        eprintln!("usage: kmp-rig cmd <i> <json>");
+        return 2;
+    };
+    let Some(st) = load_current() else {
+        eprintln!("no rig run recorded");
+        return 1;
+    };
+    let Some(inst) = st.insts.iter().find(|x| x.idx == i) else {
+        eprintln!("no instance {i}");
+        return 1;
+    };
+    match ctl_request(inst.port, json, Duration::from_secs(130)) {
+        Ok(r) => {
+            println!("{r}");
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+fn cmd_logs(args: &[String]) -> i32 {
+    let Some(i) = args.first().and_then(|v| v.parse::<usize>().ok()) else {
+        eprintln!("usage: kmp-rig logs <i> [--player] [--tail N]");
+        return 2;
+    };
+    let Some(st) = load_current() else {
+        eprintln!("no rig run recorded");
+        return 1;
+    };
+    let Some(inst) = st.insts.iter().find(|x| x.idx == i) else {
+        eprintln!("no instance {i}");
+        return 1;
+    };
+    let path = if flag(args, "--player") { inst.player_log() } else { inst.kmp_log() };
+    let tail = opt(args, "--tail").and_then(|v| v.parse::<usize>().ok()).unwrap_or(60);
+    match std::fs::read(&path) {
+        Ok(b) => {
+            let t = String::from_utf8_lossy(&b);
+            let lines: Vec<&str> = t.lines().collect();
+            for l in &lines[lines.len().saturating_sub(tail)..] {
+                println!("{l}");
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("{}: {e}", path.display());
+            1
+        }
+    }
+}
+
+fn cmd_kill() -> i32 {
+    let Some(mut st) = load_current() else {
+        println!("no rig run recorded");
+        return 0;
+    };
+    let log = Logger { path: st.run_dir.join("rig.log") };
+    if sys::alive(st.supervisor_pid, st.supervisor_ctime) {
+        let _ = std::fs::write(st.run_dir.join("stop"), b"stop");
+        println!("asked supervisor {} to stop; waiting", st.supervisor_pid);
+        let t0 = Instant::now();
+        while sys::alive(st.supervisor_pid, st.supervisor_ctime) && t0.elapsed() < Duration::from_secs(180) {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        if let Some(s2) = State::load(&st.run_dir) {
+            st = s2;
+        }
+        if !sys::alive(st.supervisor_pid, st.supervisor_ctime) {
+            println!("[{}] {}", st.phase, st.message);
+            if let Ok(t) = std::fs::read_to_string(st.run_dir.join("isolation.txt")) {
+                print!("{t}");
+            }
+            return if st.phase == "done" { 0 } else { 1 };
+        }
+        println!("supervisor did not stop in time; killing tracked instances directly");
+    }
+    // Supervisor is gone (crashed or killed): clean up its tracked instances ourselves.
+    let _m = sys::Mutex::take(RIG_MUTEX, 30_000);
+    for i in &st.insts {
+        kill_tree(i, &log);
+    }
+    let ok = restore_registry(&log);
+    st.phase = "done".into();
+    st.message = format!("killed by `kmp-rig kill` without a supervisor; registry restored={ok}");
+    let _ = st.save();
+    println!("{}", st.message);
+    0
+}

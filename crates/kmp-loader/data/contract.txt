@@ -77,3 +77,20 @@ method req Assembly-CSharp.dll - Managers get_IsP2Playing 0
 method req Assembly-CSharp.dll - Game P2StateChanged 1
 method req Assembly-CSharp.dll - Enemy HandleCrownLoss 3
 method req Assembly-CSharp.dll - CameraMarshaller GetCameraForPlayerID 1
+# --- test-profile isolation + control channel (M2). opt here: multiplayer does not need them;
+#     testmode.rs enforces its own required set and fails closed when KMP_TEST_PROFILE is set.
+method opt UnityEngine.CoreModule.dll UnityEngine Application get_persistentDataPath 0
+method opt UnityEngine.CoreModule.dll UnityEngine.SceneManagement SceneManager GetActiveScene 0
+method opt UnityEngine.CoreModule.dll UnityEngine.SceneManagement Scene GetNameInternal 1
+method opt com.rlabrecque.steamworks.net.dll Steamworks SteamUserStats SetAchievement 1
+method opt com.rlabrecque.steamworks.net.dll Steamworks SteamUserStats StoreStats 0
+method opt com.rlabrecque.steamworks.net.dll Steamworks SteamUserStats ResetAllStats 1
+method opt PlayFab.dll PlayFab.Internal PlayFabUnityHttp MakeApiCall 1
+method opt PlayFab.dll PlayFab.Internal PlayFabUnityHttp OnError 2
+method opt PlayFab.dll PlayFab.Internal PlayFabUnityHttp SimpleGetCall 3
+method opt PlayFab.dll PlayFab.Internal PlayFabUnityHttp SimplePostCall 4
+method opt PlayFab.dll PlayFab.Internal PlayFabUnityHttp SimplePutCall 4
+method opt PlayFab.dll PlayFab.Internal PlayFabWebRequest MakeApiCall 1
+method opt Assembly-CSharp.dll - ProgramDirector get_state 0
+class  opt Assembly-CSharp.dll - Managers
+field  opt Assembly-CSharp.dll - Managers kingdom

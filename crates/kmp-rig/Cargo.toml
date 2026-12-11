@@ -1,0 +1,10 @@
+[package]
+name = "kmp-rig"
+version = "0.1.0"
+edition = "2021"
+description = "Multi-instance test rig for kingdom-multiplayer: launch N muted, isolated game instances and drive them"
+license = "MIT"
+publish = false
+
+# No dependencies on purpose: Win32 calls are declared by hand in src/win.rs.
+[dependencies]

@@ -11,11 +11,15 @@
 #[macro_use]
 pub mod log;
 pub mod builds;
+pub mod commands;
 pub mod config;
 pub mod contract;
+pub mod ctl;
 pub mod detour;
 mod exports;
 pub mod il2cpp;
+pub mod json;
+pub mod testmode;
 pub mod win;
 
 use std::ffi::{c_char, c_void};
@@ -35,13 +39,42 @@ static INIT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static INIT16_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static mut REAL_VERSION: HMODULE = std::ptr::null_mut();
 
-struct Shared {
-    rt: il2cpp::Runtime,
-    cfg: config::Config,
+pub struct Shared {
+    pub rt: il2cpp::Runtime,
+    pub cfg: config::Config,
 }
 unsafe impl Send for Shared {}
 unsafe impl Sync for Shared {}
 static SHARED: OnceLock<Shared> = OnceLock::new();
+
+/// The il2cpp runtime + config, once `post_init` has run.
+pub fn shared() -> Option<&'static Shared> {
+    SHARED.get()
+}
+
+/// True when the main-thread pump runs (control channel and/or test profile).
+static PUMP: AtomicBool = AtomicBool::new(false);
+/// True when a test profile is active (forces mute, isolation stubs).
+static TEST_MODE: AtomicBool = AtomicBool::new(false);
+
+/// Build gate result for `status`: (label or "unknown", gate state, GameAssembly sha256).
+static BUILD_INFO: std::sync::Mutex<Option<(String, String, String)>> = std::sync::Mutex::new(None);
+
+pub fn build_json() -> json::Json {
+    let g = BUILD_INFO.lock().unwrap_or_else(|p| p.into_inner());
+    match g.as_ref() {
+        Some((label, gate, sha)) => json::Json::obj().with("label", label.as_str()).with("gate", gate.as_str()).with("game_assembly_sha256", sha.as_str()),
+        None => json::Json::obj().with("gate", "pending"),
+    }
+}
+
+pub fn total_ticks() -> u64 {
+    TICK_COUNT.iter().map(|c| c.load(Ordering::Relaxed)).sum()
+}
+
+pub fn audio_volume_now() -> Option<f32> {
+    SHARED.get().and_then(|s| unsafe { audio_volume(&s.rt) })
+}
 
 // ------------------------------------------------------------------ DllMain
 
@@ -64,7 +97,12 @@ fn attach(h: HMODULE, missing_exports: usize) {
     if !exe_name.eq_ignore_ascii_case(HOST_EXE) {
         return; // e.g. UnityCrashHandler64.exe: plain proxy, no log, no hooks.
     }
+    let test_profile = std::env::var_os("KMP_TEST_PROFILE").is_some();
     if std::env::var("KMP_DISABLE").map(|v| v == "1").unwrap_or(false) {
+        if test_profile {
+            log::init();
+            testmode::fail_closed("KMP_DISABLE=1 together with KMP_TEST_PROFILE");
+        }
         return;
     }
     let cfg = config::Config::load();
@@ -88,7 +126,18 @@ fn attach(h: HMODULE, missing_exports: usize) {
         "config: enabled={} mute_audio={} tick_hooks={} tick_methods={:?}",
         cfg.enabled, cfg.mute_audio, cfg.tick_hooks, cfg.tick_methods
     );
+    if test_profile {
+        match testmode::profile() {
+            Ok(Some(p)) => info!("TEST PROFILE '{}' requested: isolation hooks are mandatory (fail-closed)", p.name),
+            Ok(None) => {}
+            Err(e) => testmode::fail_closed(&e),
+        }
+        TEST_MODE.store(true, Ordering::Release);
+    }
     if !cfg.enabled {
+        if test_profile {
+            testmode::fail_closed("kmp.toml has enabled = false");
+        }
         info!("disabled by kmp.toml; acting as a plain proxy");
         return;
     }
@@ -102,6 +151,9 @@ fn attach(h: HMODULE, missing_exports: usize) {
         let ntdll = GetModuleHandleW(wide("ntdll.dll").as_ptr());
         let reg = GetProcAddress(ntdll, b"LdrRegisterDllNotification\0".as_ptr());
         if reg.is_null() {
+            if test_profile {
+                testmode::fail_closed("LdrRegisterDllNotification not found");
+            }
             error!("LdrRegisterDllNotification not found; loader stays idle");
             return;
         }
@@ -109,6 +161,9 @@ fn attach(h: HMODULE, missing_exports: usize) {
         let mut cookie = std::ptr::null_mut();
         let st = reg(0, dll_notification, std::ptr::null_mut(), &mut cookie);
         if st != 0 {
+            if test_profile {
+                testmode::fail_closed(&format!("LdrRegisterDllNotification failed: 0x{st:X}"));
+            }
             error!("LdrRegisterDllNotification failed: 0x{st:X}");
         } else {
             info!("waiting for GameAssembly.dll");
@@ -150,9 +205,8 @@ unsafe fn hook_il2cpp_init(ga: HMODULE) {
             warn!("{name} not exported");
             continue;
         }
-        match detour::install(p, hook) {
+        match detour::install_into(p, hook, slot) {
             Ok(h) => {
-                slot.store(h.trampoline, Ordering::Release);
                 any = true;
                 info!("hooked {name} at GameAssembly+0x{:X} (stole {} bytes)", p - ga as usize, h.stolen);
             }
@@ -160,6 +214,9 @@ unsafe fn hook_il2cpp_init(ga: HMODULE) {
         }
     }
     if !any {
+        if TEST_MODE.load(Ordering::Acquire) {
+            testmode::fail_closed("no il2cpp_init entry point hooked");
+        }
         error!("no il2cpp_init entry point hooked; multiplayer disabled");
     }
 }
@@ -190,6 +247,9 @@ fn post_init(via: &str, ret: i32) {
     let mut rt = match unsafe { il2cpp::Runtime::new(ga) } {
         Ok(rt) => rt,
         Err(e) => {
+            if TEST_MODE.load(Ordering::Acquire) {
+                testmode::fail_closed(&format!("il2cpp bindings failed: {e}"));
+            }
             error!("il2cpp bindings failed: {e}; multiplayer disabled");
             return;
         }
@@ -224,8 +284,44 @@ fn post_init(via: &str, ret: i32) {
     MP_ENABLED.store(mp, Ordering::Release);
 
     let shared = SHARED.get_or_init(|| Shared { rt, cfg: cfg.clone() });
-    if layout_ok && cfg.tick_hooks {
-        unsafe { install_tick_hooks(&shared.rt, &cfg.tick_methods) };
+    let test = TEST_MODE.load(Ordering::Acquire);
+    let ctl_port = cfg.effective_ctl_port();
+    if test && !layout_ok {
+        testmode::fail_closed("MethodInfo layout check failed; isolation hooks impossible");
+    }
+    if test {
+        if let Ok(Some(p)) = testmode::profile() {
+            if let Err(e) = unsafe { testmode::install(&shared.rt, &p.name) } {
+                testmode::fail_closed(&e);
+            }
+        }
+    }
+    let pump = layout_ok && (test || ctl_port != 0);
+    if layout_ok && (cfg.tick_hooks || pump) {
+        let mut methods = cfg.tick_methods.clone();
+        if pump {
+            // The pump needs an early, always-running Update (SteamManager) plus the main scene's.
+            for m in ["SteamManager.Update", "Game.Update"] {
+                if !methods.iter().any(|x| x == m) {
+                    methods.insert(0, m.to_string());
+                }
+            }
+        }
+        let n = unsafe { install_tick_hooks(&shared.rt, &methods) };
+        if pump && n == 0 {
+            if test {
+                testmode::fail_closed("no main-thread pump hook could be installed (mute impossible)");
+            }
+            error!("no main-thread pump hook installed; control channel commands will time out");
+        }
+        PUMP.store(pump, Ordering::Release);
+    }
+    if ctl_port != 0 {
+        commands::register_builtin();
+        match ctl::start(ctl_port) {
+            Ok(p) => info!("control channel listening on 127.0.0.1:{p} (pump={pump})"),
+            Err(e) => error!("control channel failed: {e}"),
+        }
     }
     if mp {
         info!("loader ready: multiplayer ENABLED (pending build hash)");
@@ -316,10 +412,14 @@ fn hash_gate(ga_path: &str, known_pe: Option<builds::Build>) {
         (Ok(a), Ok(m)) => {
             info!("build gate: sha256 GameAssembly.dll={a} global-metadata.dat={m} ({ms} ms)");
             match builds::match_hashes(a, m) {
-                Some(b) => info!("build gate: OK, known-good build {}", b.label),
+                Some(b) => {
+                    info!("build gate: OK, known-good build {}", b.label);
+                    *BUILD_INFO.lock().unwrap_or_else(|p| p.into_inner()) = Some((b.label.clone(), "ok".into(), a.clone()));
+                }
                 None => {
                     warn!("build gate: UNKNOWN build (not in known-good list); multiplayer disabled");
                     MP_ENABLED.store(false, Ordering::Release);
+                    *BUILD_INFO.lock().unwrap_or_else(|p| p.into_inner()) = Some(("unknown".into(), "unknown-build".into(), a.clone()));
                 }
             }
             if known_pe.is_some() && builds::match_hashes(a, m).is_none() {
@@ -327,6 +427,7 @@ fn hash_gate(ga_path: &str, known_pe: Option<builds::Build>) {
             }
         }
         _ => {
+            *BUILD_INFO.lock().unwrap_or_else(|p| p.into_inner()) = Some(("unknown".into(), "hash-failed".into(), String::new()));
             warn!("build gate: hashing failed: {:?} / {:?}; multiplayer disabled", ha.err(), hm.err());
             MP_ENABLED.store(false, Ordering::Release);
         }
@@ -362,8 +463,10 @@ tick_hook!(tick_hook_2, 2);
 tick_hook!(tick_hook_3, 3);
 const TICK_FNS: [UpdateFn; MAX_TICK] = [tick_hook_0, tick_hook_1, tick_hook_2, tick_hook_3];
 
-unsafe fn install_tick_hooks(rt: &il2cpp::Runtime, methods: &[String]) {
+/// Returns how many hooks were installed.
+unsafe fn install_tick_hooks(rt: &il2cpp::Runtime, methods: &[String]) -> usize {
     let mut names = Vec::new();
+    let mut n = 0;
     for (i, spec) in methods.iter().take(MAX_TICK).enumerate() {
         names.push(spec.clone());
         let Some((cls, m)) = spec.rsplit_once('.') else {
@@ -378,24 +481,38 @@ unsafe fn install_tick_hooks(rt: &il2cpp::Runtime, methods: &[String]) {
             warn!("tick hook '{spec}': pointer 0x{ptr:X} outside GameAssembly");
             continue;
         }
-        match detour::install(ptr, TICK_FNS[i] as *const () as usize) {
+        match detour::install_into(ptr, TICK_FNS[i] as *const () as usize, &TICK_TRAMP[i]) {
             Ok(h) => {
-                TICK_TRAMP[i].store(h.trampoline, Ordering::Release);
+                n += 1;
                 info!("tick hook {spec} installed at GameAssembly+0x{:X} (stole {} bytes)", ptr - rt.base, h.stolen);
             }
             Err(e) => warn!("tick hook {spec}: refused: {e}"),
         }
     }
     let _ = TICK_NAMES.set(names);
+    n
 }
 
 fn on_tick(i: usize) {
     TICK_COUNT[i].fetch_add(1, Ordering::Relaxed);
     let now = tick_ms();
     let _ = FIRST_TICK_MS.compare_exchange(0, now, Ordering::AcqRel, Ordering::Relaxed);
+    let test = TEST_MODE.load(Ordering::Relaxed);
     if let Some(s) = SHARED.get() {
-        if s.cfg.mute_audio {
+        if s.cfg.mute_audio || test {
             apply_mute(&s.rt);
+        }
+        if PUMP.load(Ordering::Relaxed) {
+            ctl::drain();
+            unsafe {
+                if test {
+                    testmode::tick(&s.rt);
+                }
+                commands::maybe_quit(&s.rt);
+            }
+        }
+        if !s.cfg.tick_hooks && !test {
+            return; // pump-only: no counter log lines
         }
     }
     let last = LAST_LOG_MS.load(Ordering::Relaxed);

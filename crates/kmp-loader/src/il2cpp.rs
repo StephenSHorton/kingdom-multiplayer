@@ -45,9 +45,27 @@ api! {
     il2cpp_thread_attach: fn(Ptr) -> Ptr;
     il2cpp_string_new: fn(*const c_char) -> Ptr;
     il2cpp_resolve_icall: fn(*const c_char) -> *const c_void;
+    il2cpp_string_new_utf16: fn(*const u16, i32) -> Ptr;
+    il2cpp_string_length: fn(Ptr) -> i32;
+    il2cpp_string_chars: fn(Ptr) -> *const u16;
+    il2cpp_object_unbox: fn(Ptr) -> Ptr;
+    il2cpp_object_get_class: fn(Ptr) -> Ptr;
+    il2cpp_field_get_value: fn(Ptr, Ptr, *mut c_void) -> ();
+    il2cpp_field_static_get_value: fn(Ptr, *mut c_void) -> ();
+    il2cpp_method_get_flags: fn(Ptr, *mut u32) -> u32;
+    il2cpp_class_get_methods: fn(Ptr, *mut Ptr) -> Ptr;
+    il2cpp_class_get_parent: fn(Ptr) -> Ptr;
+    il2cpp_array_length: fn(Ptr) -> u32;
+    // Unity 6 IL2CPP: Il2CppGCHandle is pointer-sized (was uint32_t in older runtimes).
+    il2cpp_gchandle_new: fn(Ptr, bool) -> usize;
+    il2cpp_gchandle_get_target: fn(usize) -> Ptr;
+    il2cpp_gchandle_free: fn(usize) -> ();
+    il2cpp_is_vm_thread: fn(Ptr) -> bool;
+    il2cpp_thread_current: fn() -> Ptr;
 }
 
 pub const FIELD_ATTRIBUTE_STATIC: i32 = 0x10;
+pub const METHOD_ATTRIBUTE_STATIC: u32 = 0x10;
 
 pub struct Runtime {
     pub api: Api,
@@ -131,5 +149,104 @@ impl Runtime {
     pub unsafe fn icall(&self, name: &str) -> Option<*const c_void> {
         let p = (self.api.il2cpp_resolve_icall)(cstr(name).as_ptr());
         (!p.is_null()).then_some(p)
+    }
+
+    /// All methods of `class` (own methods only, not inherited) with this name and arg count.
+    pub unsafe fn methods_named(&self, class: Ptr, name: &str, argc: u32) -> Vec<Ptr> {
+        let mut out = Vec::new();
+        let mut iter: Ptr = std::ptr::null_mut();
+        loop {
+            let m = (self.api.il2cpp_class_get_methods)(class, &mut iter);
+            if m.is_null() {
+                break;
+            }
+            if (self.api.il2cpp_method_get_param_count)(m) == argc && self.method_name(m) == name {
+                out.push(m);
+            }
+        }
+        out
+    }
+
+    pub unsafe fn is_static(&self, m: Ptr) -> bool {
+        let mut impl_flags = 0u32;
+        (self.api.il2cpp_method_get_flags)(m, &mut impl_flags) & METHOD_ATTRIBUTE_STATIC != 0
+    }
+
+    /// `il2cpp_runtime_invoke` with the exception captured (never unwinds into Rust).
+    /// Must run on an attached il2cpp thread (the Unity main thread in practice).
+    pub unsafe fn invoke(&self, m: Ptr, obj: Ptr, args: &mut [*mut c_void]) -> Result<Ptr, String> {
+        let mut exc: Ptr = std::ptr::null_mut();
+        let argp = if args.is_empty() { std::ptr::null_mut() } else { args.as_mut_ptr() };
+        let r = (self.api.il2cpp_runtime_invoke)(m, obj, argp, &mut exc);
+        if !exc.is_null() {
+            let k = (self.api.il2cpp_object_get_class)(exc);
+            let name = if k.is_null() { "?".to_string() } else { to_string((self.api.il2cpp_class_get_name)(k)) };
+            return Err(format!("managed exception {name} in {}", self.method_name(m)));
+        }
+        Ok(r)
+    }
+
+    /// Finds `image/ns.class::method(argc)` and invokes it statically.
+    pub unsafe fn call_static(&self, image: &str, ns: &str, class: &str, method: &str, args: &mut [*mut c_void]) -> Result<Ptr, String> {
+        let k = self.class(image, ns, class).ok_or_else(|| format!("class {ns}.{class} not found"))?;
+        let m = self.method(k, method, args.len() as i32).ok_or_else(|| format!("{class}.{method}/{} not found", args.len()))?;
+        self.invoke(m, std::ptr::null_mut(), args)
+    }
+
+    pub unsafe fn unbox<T: Copy>(&self, boxed: Ptr) -> Option<T> {
+        if boxed.is_null() {
+            return None;
+        }
+        let p = (self.api.il2cpp_object_unbox)(boxed) as *const T;
+        (!p.is_null()).then(|| std::ptr::read_unaligned(p))
+    }
+
+    pub unsafe fn new_string(&self, s: &str) -> Ptr {
+        let w: Vec<u16> = s.encode_utf16().collect();
+        (self.api.il2cpp_string_new_utf16)(w.as_ptr(), w.len() as i32)
+    }
+
+    pub unsafe fn read_string(&self, s: Ptr) -> Option<String> {
+        if s.is_null() {
+            return None;
+        }
+        let n = (self.api.il2cpp_string_length)(s);
+        let p = (self.api.il2cpp_string_chars)(s);
+        if n < 0 || p.is_null() {
+            return None;
+        }
+        Some(String::from_utf16_lossy(std::slice::from_raw_parts(p, n as usize)))
+    }
+
+    /// Reads an instance field (by name) of `obj` into a `T`.
+    pub unsafe fn get_field<T: Copy + Default>(&self, obj: Ptr, name: &str) -> Option<T> {
+        if obj.is_null() {
+            return None;
+        }
+        let k = (self.api.il2cpp_object_get_class)(obj);
+        let f = self.field(k, name)?;
+        let mut v = T::default();
+        (self.api.il2cpp_field_get_value)(obj, f, &mut v as *mut T as *mut c_void);
+        Some(v)
+    }
+
+    pub unsafe fn get_static_field<T: Copy + Default>(&self, class: Ptr, name: &str) -> Option<T> {
+        let f = self.field(class, name)?;
+        let mut v = T::default();
+        (self.api.il2cpp_field_static_get_value)(f, &mut v as *mut T as *mut c_void);
+        Some(v)
+    }
+
+    pub unsafe fn class_name_of(&self, obj: Ptr) -> String {
+        if obj.is_null() {
+            return "null".into();
+        }
+        let k = (self.api.il2cpp_object_get_class)(obj);
+        to_string((self.api.il2cpp_class_get_name)(k))
+    }
+
+    /// True if the calling thread is attached to the il2cpp runtime.
+    pub unsafe fn thread_attached(&self) -> bool {
+        !(self.api.il2cpp_thread_current)().is_null()
     }
 }

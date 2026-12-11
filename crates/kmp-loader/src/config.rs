@@ -24,6 +24,8 @@ pub struct Config {
     pub tick_methods: Vec<String>,
     /// Log rotation threshold in KiB.
     pub log_max_kb: i64,
+    /// Control channel port on 127.0.0.1 (0 = off). Env `KMP_CTL_PORT` overrides.
+    pub ctl_port: i64,
     pub warnings: Vec<String>,
 }
 
@@ -35,7 +37,9 @@ mute_audio = false\n\
 # Log a once-per-second counter from engine Update hooks (loader self-test).\n\
 tick_hooks = true\n\
 tick_methods = [\"SteamManager.Update\", \"Game.Update\", \"Menu.Update\"]\n\
-log_max_kb = 4096\n";
+log_max_kb = 4096\n\
+# Localhost control channel (127.0.0.1 only; 0 = off). Env KMP_CTL_PORT overrides.\n\
+ctl_port = 0\n";
 
 impl Default for Config {
     fn default() -> Self {
@@ -45,6 +49,7 @@ impl Default for Config {
             tick_hooks: true,
             tick_methods: vec!["SteamManager.Update".into(), "Game.Update".into(), "Menu.Update".into()],
             log_max_kb: 4096,
+            ctl_port: 0,
             warnings: Vec::new(),
         }
     }
@@ -137,11 +142,20 @@ impl Config {
                 ("tick_hooks", Value::Bool(b)) => c.tick_hooks = *b,
                 ("tick_methods", Value::List(l)) => c.tick_methods = l.clone(),
                 ("log_max_kb", Value::Int(i)) => c.log_max_kb = *i,
+                ("ctl_port", Value::Int(i)) if (0..=65535).contains(i) => c.ctl_port = *i,
                 _ => warnings.push(format!("unknown or mistyped key '{k}'")),
             }
         }
         c.warnings = warnings;
         c
+    }
+
+    /// Effective control port: env `KMP_CTL_PORT` (if a valid port) wins over `ctl_port`.
+    pub fn effective_ctl_port(&self) -> u16 {
+        match std::env::var("KMP_CTL_PORT").ok().map(|v| v.trim().parse::<u16>()) {
+            Some(Ok(p)) => p,
+            _ => self.ctl_port as u16,
+        }
     }
 
     /// Loads `<home>/kmp.toml`, writing the default file if it does not exist.

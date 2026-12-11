@@ -85,6 +85,18 @@ extern "system" {
     pub fn FlushInstructionCache(p: HANDLE, addr: *const c_void, size: usize) -> i32;
     pub fn ReadProcessMemory(p: HANDLE, addr: *const c_void, buf: *mut c_void, size: usize, read: *mut usize) -> i32;
     pub fn GetSystemInfo(info: *mut SystemInfo);
+    pub fn TerminateProcess(p: HANDLE, code: u32) -> i32;
+}
+
+pub type WndEnumProc = unsafe extern "system" fn(HANDLE, isize) -> i32;
+
+#[link(name = "user32")]
+extern "system" {
+    pub fn EnumWindows(cb: WndEnumProc, lp: isize) -> i32;
+    pub fn GetWindowThreadProcessId(hwnd: HANDLE, pid: *mut u32) -> u32;
+    pub fn IsWindowVisible(hwnd: HANDLE) -> i32;
+    pub fn GetClassNameW(hwnd: HANDLE, buf: *mut u16, n: i32) -> i32;
+    pub fn SetWindowPos(hwnd: HANDLE, after: HANDLE, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
 }
 
 #[link(name = "bcrypt")]

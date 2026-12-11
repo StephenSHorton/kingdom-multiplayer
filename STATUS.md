@@ -11,13 +11,13 @@ Read research/RESEARCH.md and memory note kingdom-multiplayer-project first.
 
 ## Rules for agents
 - cargo ONLY via `tools/build.ps1` (global mutex, 4 jobs, low priority).
-- Game launches ONLY via the rig (tools/rig) holding the rig lock; muted, windowed small, isolated saves; kill by PID after.
+- Game launches ONLY via the rig holding the rig lock: `kmp-rig` (crates/kmp-rig, docs/TESTING.md) for multi-instance runs, `tools/rig/run-game.ps1` for the M1 single run. Muted, windowed small, isolated saves; kill by PID after. From an agent shell start `kmp-rig launch` as a background task (the tool call otherwise stays open until the detached supervisor exits).
 - Real saves backed up at ~/Backups/k2c-saves-2026-12-11 (LocalLow/noio + Steam userdata 701160). Never write to real save slots; Steam Auto-Cloud syncs LocalLow/noio/KingdomTwoCrowns/Release.
 - If GameAssembly.dll hash changes from buildid 27257709, STOP and report.
 
 ## Milestones
 - [x] M1 loader: loads in real game, MethodInfo layout verified, one hook fires, contract check passes (2026-12-11, see M1 notes)
-- [ ] M2 rig: localhost command channel, multi-instance launcher, save isolation, cloud/achievement stubs in test mode, per-instance RAM measured
+- [x] M2 rig: localhost command channel, multi-instance launcher, save isolation, cloud/achievement stubs in test mode, per-instance RAM measured (2026-12-11, see M2 notes)
 - [ ] M3 vanilla 2P over our transport (loopback) + traffic capture
 - [ ] M4 third peer: per-peer catch-up flags + playerTwo swap spike
 - [ ] M5 relay + puppet monarchs, N players
@@ -39,4 +39,23 @@ Read research/RESEARCH.md and memory note kingdom-multiplayer-project first.
 - One instance at the main menu (960x540 windowed): working set ~965 MB, private ~1.75 GB, peak WS ~990 MB; GPU dedicated ~790 MB, shared ~7 MB (GPU Process Memory counter); nvidia-smi whole-GPU used 3.4-3.6 GB of 16.3 GB with everything else running.
 - Normal (non-rig) launches: `%LOCALAPPDATA%/kingdom-multiplayer/kmp.toml` was pre-written with `tick_hooks = false`, so Stephen's own launches only run init + contract check + build gate (no per-frame hooks). A managed exception unwinding through one of our hook frames has not been exercised yet.
 - For M2: the rig's "ran" timer starts at the first SteamManager tick, not at the menu; gate on Game.Update ticks or the `InMenu` Player.log line. `detour::install` patches the target before the caller stores the trampoline: fine for M1's install points (before the method can run), must be made atomic (store trampoline first / suspend) before hooking methods that may already be running.
-- INSTALL STATE: `version.dll` (kmp-loader 0.1.0, sha256 02487c2b587e7098eb237fa8befff3258d21c429293bd9812ddc9a8051fa5e6c) is installed in the game folder for M2. Its config is the pre-written kmp.toml above (tick hooks off). Remove it (delete `version.dll` from the game folder) to return to vanilla; Steam "Verify integrity" does not remove it.
+- (superseded by M2 install state below) `version.dll` (kmp-loader 0.1.0, sha256 02487c2b...) was installed in the game folder for M2. Its config is the pre-written kmp.toml above (tick hooks off). Remove it (delete `version.dll` from the game folder) to return to vanilla; Steam "Verify integrity" does not remove it.
+
+## M2 notes (test rig, proven live 2026-12-11)
+- Docs: docs/TESTING.md (commands, guarantees, control-channel protocol, what is/isn't isolated).
+- Loader additions (crates/kmp-loader): `ctl.rs` (127.0.0.1-only TCP, line JSON, command table, main-thread queue drained from the SteamManager.Update/Game.Update hooks; `ctl::register` for M3 commands), `commands.rs` (ping, help, log, status, quit, call), `testmode.rs` (KMP_TEST_PROFILE isolation, fail-closed), `json.rs` (own parser). `detour::install_into` publishes the trampoline before patching (fixes the M1 ordering caveat; the 5-byte write itself is still not atomic, so only hook before the method can run).
+- Control port: env `KMP_CTL_PORT` or `ctl_port` in kmp.toml (default 0 = off). Normal launches (no env, Stephen's kmp.toml) start no listener, no pump, no isolation hooks.
+- Save path: game code derives every managed path from `UnityEngine.Application.get_persistentDataPath` (Filer.folder -> `Release/`, Filer.editorFolder, Rewired UserDataStore_File, InAppPurchaseManager, Coatsink Serializer); all callers call the method's own address (0x1888D94A0 in the dump), so one detour covers them. Test profile returns `%LOCALAPPDATA%/kingdom-multiplayer/profiles/<name>`.
+- Stubs (test profile only): Steamworks.NET `SteamUserStats` writes; PlayFab SDK transport (`PlayFabUnityHttp`/`PlayFabWebRequest` MakeApiCall + Simple*Call) failed as offline via the transport's own OnError after 1.5 s; Unity Services Analytics `Dispatcher.Flush`. steam_api64 flat exports are ICF-folded (e.g. SetAchievement == RemoteStorage_FileDelete thunk) so they are NOT hooked. Game has no SteamRemoteStorage callers.
+- Unity 6 gotcha: `Il2CppGCHandle` is pointer-sized; treating it as u32 crashed inside il2cpp_gchandle_get_target (run-1796979912). Fixed.
+- Fresh profile boot: ProgramDirector goes Preload -> ShowSaveWarningScreen -> PlayfabLogin -> (offline errors) -> LoadingGlobalSaveData (MissingData) -> ShowingSplash (biome select, scene `loader`) in ~11 s; it never reaches RunningGame without a save. Rig "ready" = RunningGame, or ShowingSplash for 3 polls.
+- Second/third instance: start with no workaround (no Unity single-instance lock; SteamAppId env avoids the Steam relaunch; all share the logged-in Steam account).
+- Measured (run-1796980583, 960x540 windowed, default vsync, fresh profiles at biome select, 10 s settle + 5 s CPU window). PC: 61.6 GB RAM, 16 threads, 16.3 GB GPU.
+  - 1 instance: ws 589 MB, private 1262 MB, GPU dedicated 663 MB, CPU 35% of one core; system RAM free 39.5 GB; nvidia-smi 3559 MiB used.
+  - 2 instances: total ws 1181 MB, private 2525 MB, GPU 1327 MB, CPU 76% of one core; free 39.0 GB; nvidia-smi 4181 MiB.
+  - 3 instances: total ws 1775 MB, private 3807 MB, GPU 1990 MB, CPU 87% of one core (each 27-30%); free 38.6 GB; nvidia-smi 4847 MiB, GPU util 15%.
+  - Per instance about 0.6 GB WS / 1.27 GB private / 0.66 GB VRAM at the menu. 3 fit with ~26 GB to spare above the 12 GB floor; in-game numbers (M3) will be higher (M1 saw ~965 MB WS at a menu with a real save).
+- Isolation proof: real `LocalLow/noio` + `Steam/userdata/78884240/701160` hashed before/after every run: 0 changes in all four runs (isolation.txt in each run dir). Instances read the profile, not the real save: `GlobalSaveData Load, Failure, MissingData` although the real `Release/global-v35` exists. PlayFab `/Client/LoginWithCustomID` and `/Client/LoginWithSteam` blocked and failed offline; boot continued. Registry exported and restored each run. Audio: session peak 0.0000 in every sample, no emergency mute.
+- Control channel proven: ping, status (state/scene/net/build/profile/stub counters), call (persistentDataPath -> profile, runInBackground -> true), unknown command error, quit (Application.Quit, process exited, supervisor noticed), kill (TTL and `kmp-rig kill` both tear down, no game process left).
+- Unproven: writes into a profile (no save is written at the biome-select menu; first write comes with M3's new game); Steam stat/achievement and PlayFab Simple*Call stubs never fired at the menu; `players` in status (Managers not up at the menu); KMP_FPS; status at RunningGame; the audio meter reading real sound; a normal (non-test) launch with this build.
+- INSTALL STATE: `version.dll` M2 build (sha256 f3175fd1a293e460fc01d3659a7fc4ce652179cadc5e571ceebb70a2ef8d60e1) installed in the game folder for M3. Stephen's `%LOCALAPPDATA%/kingdom-multiplayer/kmp.toml` unchanged (tick hooks off, no ctl_port) so normal launches stay inert. Test profiles live in `%LOCALAPPDATA%/kingdom-multiplayer/profiles/rig*` (empty so far); rig runs in `.../rig/run-*`; a copy of kmp-rig.exe in `.../rigbin`. Delete `version.dll` to return to vanilla.

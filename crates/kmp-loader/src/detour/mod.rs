@@ -11,6 +11,7 @@ pub mod decode;
 use crate::win::*;
 use decode::{decode, Flow};
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 const PATCH_LEN: usize = 5;
@@ -180,6 +181,16 @@ pub fn relocate(code: &[u8], target: usize, tramp: usize) -> Result<(usize, Vec<
 /// thread is executing the first bytes of `target` (install before the method can run, or
 /// while it is not running).
 pub unsafe fn install(target: usize, hook: usize) -> Result<Hook, HookError> {
+    install_inner(target, hook, None)
+}
+
+/// Like [`install`], but publishes the trampoline into `slot` BEFORE the target is patched, so a
+/// thread that enters the hook the instant the jump is written already finds a valid trampoline.
+pub unsafe fn install_into(target: usize, hook: usize, slot: &AtomicUsize) -> Result<Hook, HookError> {
+    install_inner(target, hook, Some(slot))
+}
+
+unsafe fn install_inner(target: usize, hook: usize, slot: Option<&AtomicUsize>) -> Result<Hook, HookError> {
     if target == 0 || hook == 0 {
         return Err(HookError::Null);
     }
@@ -216,6 +227,9 @@ pub unsafe fn install(target: usize, hook: usize) -> Result<Hook, HookError> {
     let mut old = 0u32;
     if VirtualProtect(target as *mut c_void, stolen, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
         return Err(HookError::Protect);
+    }
+    if let Some(s) = slot {
+        s.store(tramp, Ordering::Release);
     }
     std::ptr::copy_nonoverlapping(patch.as_ptr(), target as *mut u8, stolen);
     let mut tmp = 0u32;
