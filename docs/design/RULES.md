@@ -120,4 +120,49 @@ The live count is read when each wave is built, so a join or leave takes effect 
 
 ## Live results
 
-See the "M6 live" section below (filled in from the rig runs).
+### Run 1: `rig/run-1796993959` (3 instances, loader sha256 e3cb0371...)
+
+The run was started with `kmp-rig launch --count 3 --dll`. It used fresh campaigns, `newgame` on all three, `host` on instance 0, then `join` on 1 and 2. `rules` on the host reported `session_players 3`, `client_slots [1,2]` and factors regular 1.25 / boss 1.15 / stealer 1.0.
+
+**Install.** Every hook installed, each at its expected RVA (5 bytes stolen each). The `EnemyType` and `SteedType` names all resolved by name (TrollWeak=0 ... Lurker=14; P2Griffin=18 ... P2Reindeer_Norselands=28).
+
+**Difficulty: PROVEN.** `wavecalc` built the `Debug` wave (day 1) in the same process for each player count:
+
+| players | factor regular / boss | enemies | by type |
+|---|---|---|---|
+| 1 (solo, also the baseline before hosting) | 1.00 / 1.00 | 20 | TrollWeak 10, Archer 5, Squid 1, Boss 1, Stealer 1, Crusher 1, Knight 1 |
+| 2 | 1.00 / 1.00 | 20 | same |
+| 3 | 1.25 / 1.15 | 22 | TrollWeak 12, rest same |
+| 4 | 1.50 / 1.30 | 32 | TrollWeak 15, Archer 10, Squid 2, Knight 2, Boss/Stealer/Crusher 1 |
+| 6 | 2.00 / 1.60 | 39 | TrollWeak 20, Archer 10, Boss 2, Crusher 2, Squid 2, Knight 2, Stealer 1 |
+| 8 | 2.00 (cap) / 1.90 | 39 | same as 6 |
+
+Small curve values round, so the count does not grow at the factor's rate: Squid 1 × 1.25 stays 1. Stealers are never scaled (the default factor is 1.0).
+
+A real spawn in the 3-player session (`wavespawn`, the same `Debug` wave) logged:
+
+```
+wave 'Debug' day 1 ... players 3: factors regular 1.25 boss 1.15 stealer 1.00; scaled [TrollWeak 1.00x1.25, ...] -> 22 enemies
+```
+
+The live `Enemy` count went from 4 to 25 on **all three** instances (the same x list within 0.3 units), against 20 planned for 1 player.
+
+The `Debug` wave's own content threw 2 game-caught NREs on the host (`EnemyBlueprint.Instantiate` from `Portal.SpawnEnemy`, and `Boss.SendLevelChange` from `Boss.OnEnable`). These come from debug-wave types this biome has no prefab for, not from the rule: the clients logged 0 exceptions.
+
+**Any-crown loss: host lose path PROVEN natural, but not discriminating.** The spawned wave reached the monarchs at the sail point and greed carried all crowns off.
+- The game's own `HandleCrownLoss` called our hook once:
+  ```
+  GetCrownsLeft vanilla=0 ours=0: monarchs [slot0=none slot1=none slot2=none], grounded 0, crowns [x=80.9 foe=true owner=slot0; x=32.4 foe=true owner=slot1; x=27.3 foe=true owner=slot1]
+  ```
+  `Game.HasLost` became true on the host, and the host showed the crown-loss sequence.
+- This confirms the `playerId = 1` owner collision: slot 2's crown reports P2 as its owner, which is why the rule counts crowns instead of matching owners.
+- Vanilla would also have lost here (every crown was gone), so this run does not separate the rule from vanilla. Run 2 does that.
+- Clients: `Game.HasLost` stayed false on both and ProgramDirector stayed `JoiningGame` (as in M3/M4). Their screenshots showed a dark scene, not the host's crown-loss sequence. Clients seeing game over is **not proven**: `Recv_ClientsideLose` may not set `HasLost`, and no client-side observable was checked.
+
+**All aboard: hook installed; the gate is not reachable on a fresh island.**
+- On the fresh island the sail point is at x 70.4 with pay distance 1.5, and there is no boat (`_boat` null).
+- With host and P2 both within 0.09 of the sail point, and `_boat` forced non-null for the probe, vanilla `CanPay(host)` was still **false**. The base `Payable.CanPay` (`PayableManager.CanPay` and friends) refuses before any distance check, so the postfix never acts there.
+- With P2 45 units away, vanilla was also false (`is_p2_active` true): vanilla already requires P2.
+- Proving the block needs a campaign with a boat at the wharf. The backup seed `profiles-seed/rig0-Release-global-v35` has islands with `Boat` + `BoatSailPosition` (campaign 0, lands 0-8), but hosting a seeded campaign in 3P has no recipe yet.
+
+Isolation (run 1): 0 save-tree changes, registry restored, audio peak 0.0000 over 912 samples, no game process left.

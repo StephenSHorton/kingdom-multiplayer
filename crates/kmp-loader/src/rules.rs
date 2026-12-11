@@ -979,6 +979,8 @@ fn cmd_boat(req: &Json) -> Json {
                 rt.set_ref_field(bsp, boat_addr.unwrap(), std::ptr::null_mut());
             }
             j.set("forced_boat", forced);
+            // The rule on its own (what the CanPay postfix would add once vanilla says yes).
+            j.set("rule_eval", boat_rule(rt, bsp));
             j.set("can_pay_vanilla", vanilla);
             j.set("can_pay_rule", ruled);
             j.set("is_p2_active", rt.call_static(ACS, "", "Managers", "get_IsP2Active", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)).map(|v| v != 0));
