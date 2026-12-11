@@ -1,0 +1,79 @@
+# kingdom-multiplayer runtime contract: every managed name the mod relies on.
+# Checked at startup by kmp-loader (by name, via il2cpp_*), and offline against dump/ by
+# tools/check_contract.py. Identifiers only.
+#
+# columns: kind  req|opt  image  namespace(- = global)  class  [member  [param_count]]
+#   kind = class | method | field ; req = multiplayer is disabled if missing
+#
+# --- loader self-test (M1)
+class  req Assembly-CSharp.dll - Player
+method req Assembly-CSharp.dll - Player Start 0
+method req Assembly-CSharp.dll - Player Update 0
+method opt Assembly-CSharp.dll - Game Update 0
+method opt Assembly-CSharp.dll - SteamManager Update 0
+method opt Assembly-CSharp.dll - Menu Update 0
+# --- network core (option C seam)
+class  req Assembly-CSharp.dll - NetworkBigBoss
+method req Assembly-CSharp.dll - NetworkBigBoss get_Instance 0
+method req Assembly-CSharp.dll - NetworkBigBoss get_HasWorldAuth 0
+method req Assembly-CSharp.dll - NetworkBigBoss get_IsClientPresent 0
+method req Assembly-CSharp.dll - NetworkBigBoss get_HasClientCaughtUp 0
+method req Assembly-CSharp.dll - NetworkBigBoss get_IsOnline 0
+method req Assembly-CSharp.dll - NetworkBigBoss get_UNetRouter 0
+method req Assembly-CSharp.dll - NetworkBigBoss get_postbox 0
+method req Assembly-CSharp.dll - NetworkBigBoss Server_OnClientConnected 0
+method req Assembly-CSharp.dll - NetworkBigBoss Server_OnClientCaughtUp 0
+method req Assembly-CSharp.dll - NetworkBigBoss Server_OnClientDisconnected 0
+field  req Assembly-CSharp.dll - NetworkBigBoss NetworkProtocolVersion
+class  req Assembly-CSharp.dll - UNetRouter
+field  req Assembly-CSharp.dll - UNetRouter connection
+method req Assembly-CSharp.dll - UNetRouter PollMessages 1
+method req Assembly-CSharp.dll - UNetRouter IsHost 0
+method req Assembly-CSharp.dll - UNetRouter IsClient 0
+method req Assembly-CSharp.dll - UNetRouter IsClientPresent 0
+method req Assembly-CSharp.dll - UNetRouter HasClientCaughtUp 0
+method req Assembly-CSharp.dll - UNetRouter AcceptP2PConnection 1
+method req Assembly-CSharp.dll - UNetRouter ConnectToUnetServerForSteam 1
+method req Assembly-CSharp.dll - UNetRouter RunP2PConnection 1
+method req Assembly-CSharp.dll - UNetRouter SendClientHandshake 0
+method req Assembly-CSharp.dll - UNetRouter RecvClientHandshake 1
+method req Assembly-CSharp.dll - UNetRouter RejectClient 1
+method req Assembly-CSharp.dll - UNetRouter SendCatchup 0
+method req Assembly-CSharp.dll - UNetRouter RecvCatchupRequest 1
+method req Assembly-CSharp.dll - UNetRouter RecvRequestWorldSync 1
+method req Assembly-CSharp.dll - UNetRouter RecvClientReady 1
+method req Assembly-CSharp.dll - UNetRouter SendPlayerData 0
+method req Assembly-CSharp.dll - UNetRouter RecvPlayerData 1
+class  req Assembly-CSharp.dll - SteamNetworkConnection
+method req Assembly-CSharp.dll - SteamNetworkConnection Send 3
+method req Assembly-CSharp.dll - SteamNetworkConnection SteamSend 3
+method req Assembly-CSharp.dll - SteamNetworkConnection Receive 2
+method req Assembly-CSharp.dll - SteamNetworkConnection PollMessages 0
+method req Assembly-CSharp.dll - SteamNetworkConnection SetTargetID 2
+class  req Assembly-CSharp.dll - SteamPlatformManager
+method req Assembly-CSharp.dll - SteamPlatformManager CreateLobby 0
+method req Assembly-CSharp.dll - SteamPlatformManager OnP2PSessionRequested 1
+method req Assembly-CSharp.dll - SteamPlatformManager JoinLobby 1
+class  req Assembly-CSharp.dll - NetworkPostbox
+method req Assembly-CSharp.dll - NetworkPostbox get_Instance 0
+method req Assembly-CSharp.dll - NetworkPostbox GetHeaderFromID 2
+method req Assembly-CSharp.dll - NetworkPostbox IsHostNetId 1
+method req Assembly-CSharp.dll - NetworkPostbox RecvCRPCStatic 1
+class  req Assembly-CSharp.dll - CRPCHeader
+method req Assembly-CSharp.dll - CRPCHeader CallMethodRemotely 1
+method req Assembly-CSharp.dll - CRPCHeader get_NetID 0
+# --- player slots (2-player assumptions, TWO-PLAYER-ASSUMPTIONS.md)
+class  req Assembly-CSharp.dll - Kingdom
+field  req Assembly-CSharp.dll - Kingdom playerOne
+field  req Assembly-CSharp.dll - Kingdom playerTwo
+field  req Assembly-CSharp.dll - Kingdom _activePlayers
+method req Assembly-CSharp.dll - Kingdom GetPlayer 1
+method req Assembly-CSharp.dll - Kingdom GetCrownsLeft 0
+method req Assembly-CSharp.dll - Kingdom UpdatePlayerIDs 0
+method req Assembly-CSharp.dll - Player SetupAsPlayer 1
+class  req Assembly-CSharp.dll - Managers
+method req Assembly-CSharp.dll - Managers get_IsP2Active 0
+method req Assembly-CSharp.dll - Managers get_IsP2Playing 0
+method req Assembly-CSharp.dll - Game P2StateChanged 1
+method req Assembly-CSharp.dll - Enemy HandleCrownLoss 3
+method req Assembly-CSharp.dll - CameraMarshaller GetCameraForPlayerID 1

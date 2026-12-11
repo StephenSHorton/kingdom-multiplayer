@@ -1,0 +1,7 @@
+# Known-good Kingdom Two Crowns builds for kmp-loader.
+# build <label> <pe_timestamp_hex> <size_of_image_hex> <sha256 GameAssembly.dll> <sha256 global-metadata.dat>
+# rva   <label> <Class> <Method> <param_count> <rva_hex>     (layout self-check only; never used to hook)
+build 27257709 6b19391f d9b5000 f627e8278c5f4d2a7cab4c3da50fc5a44d916b98fa591772368dcc7ac4a4b20f 3bf875a9766dc842a8796c9836bbd845d552b9def4eaf52f93259bc93a8da375
+rva   27257709 Player Start 0 1DDAE10
+rva   27257709 Player Update 0 1DDFE10
+rva   27257709 Game Update 0 1AEA7D0

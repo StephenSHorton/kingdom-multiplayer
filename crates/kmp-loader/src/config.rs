@@ -1,0 +1,190 @@
+//! `kmp.toml` next to the logs folder (`<home>/kmp.toml`). A tiny TOML subset parser:
+//! `key = value` lines, `[section]` headers (keys become `section.key`), `#` comments,
+//! values: bool, integer, "string", and one-line arrays of strings.
+
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Bool(bool),
+    Int(i64),
+    Str(String),
+    List(Vec<String>),
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Master switch: false = pure version.dll proxy, no hooks at all.
+    pub enabled: bool,
+    /// Mute the game's audio (AudioListener) on the first engine tick. For test rigs.
+    pub mute_audio: bool,
+    /// Install the M1 proof tick hooks (engine Update methods) and log counters once a second.
+    pub tick_hooks: bool,
+    /// Which `Class.Method` Update methods to hook for the tick proof.
+    pub tick_methods: Vec<String>,
+    /// Log rotation threshold in KiB.
+    pub log_max_kb: i64,
+    pub warnings: Vec<String>,
+}
+
+pub const DEFAULT_TEXT: &str = "# kingdom-multiplayer config (kmp.toml)\n\
+# enabled = false turns the mod into a plain version.dll proxy.\n\
+enabled = true\n\
+# Mute game audio from the first engine tick (used by the test rig).\n\
+mute_audio = false\n\
+# Log a once-per-second counter from engine Update hooks (loader self-test).\n\
+tick_hooks = true\n\
+tick_methods = [\"SteamManager.Update\", \"Game.Update\", \"Menu.Update\"]\n\
+log_max_kb = 4096\n";
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            enabled: true,
+            mute_audio: false,
+            tick_hooks: true,
+            tick_methods: vec!["SteamManager.Update".into(), "Game.Update".into(), "Menu.Update".into()],
+            log_max_kb: 4096,
+            warnings: Vec::new(),
+        }
+    }
+}
+
+pub fn parse(text: &str) -> (BTreeMap<String, Value>, Vec<String>) {
+    let mut map = BTreeMap::new();
+    let mut errs = Vec::new();
+    let mut section = String::new();
+    for (n, raw) in text.lines().enumerate() {
+        let line = strip_comment(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') {
+            if let Some(name) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                section = name.trim().to_string();
+            } else {
+                errs.push(format!("line {}: bad section header", n + 1));
+            }
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            errs.push(format!("line {}: expected key = value", n + 1));
+            continue;
+        };
+        let key = if section.is_empty() { k.trim().to_string() } else { format!("{section}.{}", k.trim()) };
+        match parse_value(v.trim()) {
+            Some(val) => {
+                map.insert(key, val);
+            }
+            None => errs.push(format!("line {}: bad value for {key}", n + 1)),
+        }
+    }
+    (map, errs)
+}
+
+fn strip_comment(s: &str) -> &str {
+    let mut in_str = false;
+    for (i, c) in s.char_indices() {
+        match c {
+            '"' => in_str = !in_str,
+            '#' if !in_str => return &s[..i],
+            _ => {}
+        }
+    }
+    s
+}
+
+fn parse_value(v: &str) -> Option<Value> {
+    if v == "true" {
+        return Some(Value::Bool(true));
+    }
+    if v == "false" {
+        return Some(Value::Bool(false));
+    }
+    if let Some(s) = parse_str(v) {
+        return Some(Value::Str(s));
+    }
+    if let Some(inner) = v.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        let mut out = Vec::new();
+        for part in inner.split(',') {
+            let p = part.trim();
+            if p.is_empty() {
+                continue;
+            }
+            out.push(parse_str(p)?);
+        }
+        return Some(Value::List(out));
+    }
+    v.replace('_', "").parse::<i64>().ok().map(Value::Int)
+}
+
+fn parse_str(v: &str) -> Option<String> {
+    let inner = v.strip_prefix('"')?.strip_suffix('"')?;
+    if inner.contains('"') {
+        return None;
+    }
+    Some(inner.replace("\\\\", "\\"))
+}
+
+impl Config {
+    pub fn from_text(text: &str) -> Config {
+        let (map, mut warnings) = parse(text);
+        let mut c = Config::default();
+        for (k, v) in &map {
+            match (k.as_str(), v) {
+                ("enabled", Value::Bool(b)) => c.enabled = *b,
+                ("mute_audio", Value::Bool(b)) => c.mute_audio = *b,
+                ("tick_hooks", Value::Bool(b)) => c.tick_hooks = *b,
+                ("tick_methods", Value::List(l)) => c.tick_methods = l.clone(),
+                ("log_max_kb", Value::Int(i)) => c.log_max_kb = *i,
+                _ => warnings.push(format!("unknown or mistyped key '{k}'")),
+            }
+        }
+        c.warnings = warnings;
+        c
+    }
+
+    /// Loads `<home>/kmp.toml`, writing the default file if it does not exist.
+    pub fn load() -> Config {
+        let path = crate::log::home_dir().join("kmp.toml");
+        match std::fs::read_to_string(&path) {
+            Ok(t) => Config::from_text(&t),
+            Err(_) => {
+                let _ = std::fs::create_dir_all(crate::log::home_dir());
+                let _ = std::fs::write(&path, DEFAULT_TEXT);
+                Config::from_text(DEFAULT_TEXT)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_text_round_trips() {
+        let c = Config::from_text(DEFAULT_TEXT);
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        assert!(c.enabled && !c.mute_audio && c.tick_hooks);
+        assert_eq!(c.tick_methods.len(), 3);
+    }
+
+    #[test]
+    fn parses_sections_comments_and_types() {
+        let (m, e) = parse("a = 1 # c\n[net]\nport = 37_200\nname = \"x # y\"\nl = [\"a\", \"b\",]\nbad\n");
+        assert_eq!(e.len(), 1);
+        assert_eq!(m["a"], Value::Int(1));
+        assert_eq!(m["net.port"], Value::Int(37200));
+        assert_eq!(m["net.name"], Value::Str("x # y".into()));
+        assert_eq!(m["net.l"], Value::List(vec!["a".into(), "b".into()]));
+    }
+
+    #[test]
+    fn unknown_keys_warn() {
+        let c = Config::from_text("mute_audio = true\nwhat = 3\nenabled = 5\n");
+        assert!(c.mute_audio);
+        assert!(c.enabled);
+        assert_eq!(c.warnings.len(), 2);
+    }
+}

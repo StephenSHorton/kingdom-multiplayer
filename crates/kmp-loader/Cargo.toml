@@ -1,0 +1,15 @@
+[package]
+name = "kmp-loader"
+version = "0.1.0"
+edition = "2021"
+description = "version.dll proxy loader for kingdom-multiplayer (Kingdom Two Crowns N-player co-op)"
+license = "MIT"
+publish = false
+
+[lib]
+name = "version"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+# No dependencies on purpose: Win32 calls are declared by hand in src/win.rs.
+[dependencies]

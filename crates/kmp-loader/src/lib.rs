@@ -1,0 +1,481 @@
+//! kingdom-multiplayer loader: a `version.dll` proxy for Kingdom Two Crowns.
+//!
+//! - Forwards all System32 `version.dll` exports (generated stubs in exports.rs).
+//! - In `KingdomTwoCrowns.exe` only: watches for GameAssembly.dll with LdrRegisterDllNotification,
+//!   detours `il2cpp_init` / `il2cpp_init_utf16`, and after the runtime is up (main thread):
+//!   resolves the il2cpp API by name, verifies the MethodInfo layout, runs the contract check,
+//!   installs the self-test tick hooks, and hashes the game files in the background (build gate).
+//! - Nothing here may crash the game: every step that fails logs and disables multiplayer.
+#![allow(clippy::missing_safety_doc, static_mut_refs)]
+
+#[macro_use]
+pub mod log;
+pub mod builds;
+pub mod config;
+pub mod contract;
+pub mod detour;
+mod exports;
+pub mod il2cpp;
+pub mod win;
+
+use std::ffi::{c_char, c_void};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::OnceLock;
+use win::*;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+const HOST_EXE: &str = "KingdomTwoCrowns.exe";
+
+/// True once the loader is fully up and the contract + layout + build checks passed.
+pub static MP_ENABLED: AtomicBool = AtomicBool::new(false);
+static INIT_DONE: AtomicBool = AtomicBool::new(false);
+static IL2CPP_HOOKED: AtomicBool = AtomicBool::new(false);
+static INIT_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static INIT16_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static mut REAL_VERSION: HMODULE = std::ptr::null_mut();
+
+struct Shared {
+    rt: il2cpp::Runtime,
+    cfg: config::Config,
+}
+unsafe impl Send for Shared {}
+unsafe impl Sync for Shared {}
+static SHARED: OnceLock<Shared> = OnceLock::new();
+
+// ------------------------------------------------------------------ DllMain
+
+#[no_mangle]
+pub unsafe extern "system" fn DllMain(h: HMODULE, reason: u32, _reserved: *mut c_void) -> i32 {
+    if reason == 1 {
+        DisableThreadLibraryCalls(h);
+        // Load the real version.dll by full system path (it is not a KnownDLL, hence the proxy).
+        let real = format!("{}\\version.dll", system_dir());
+        REAL_VERSION = LoadLibraryW(wide(&real).as_ptr());
+        let missing = if REAL_VERSION.is_null() { usize::MAX } else { exports::resolve(REAL_VERSION) };
+        let _ = catch_unwind(|| attach(h, missing));
+    }
+    1
+}
+
+fn attach(h: HMODULE, missing_exports: usize) {
+    let exe = module_path(std::ptr::null_mut());
+    let exe_name = exe.rsplit(['\\', '/']).next().unwrap_or("").to_string();
+    if !exe_name.eq_ignore_ascii_case(HOST_EXE) {
+        return; // e.g. UnityCrashHandler64.exe: plain proxy, no log, no hooks.
+    }
+    if std::env::var("KMP_DISABLE").map(|v| v == "1").unwrap_or(false) {
+        return;
+    }
+    let cfg = config::Config::load();
+    log::set_max_bytes((cfg.log_max_kb.max(64) as u64) * 1024);
+    log::init();
+    info!(
+        "kmp-loader {VERSION} attached: pid={} exe={exe} self={} home={}",
+        unsafe { GetCurrentProcessId() },
+        module_path(h),
+        log::home_dir().display()
+    );
+    if missing_exports == usize::MAX {
+        error!("could not load the real System32 version.dll; forwarding stubs are dead");
+    } else {
+        info!("forwarding {} version.dll exports ({} unresolved)", exports::EXPORT_NAMES.len(), missing_exports);
+    }
+    for w in &cfg.warnings {
+        warn!("kmp.toml: {w}");
+    }
+    info!(
+        "config: enabled={} mute_audio={} tick_hooks={} tick_methods={:?}",
+        cfg.enabled, cfg.mute_audio, cfg.tick_hooks, cfg.tick_methods
+    );
+    if !cfg.enabled {
+        info!("disabled by kmp.toml; acting as a plain proxy");
+        return;
+    }
+    let _ = PENDING_CFG.set(cfg);
+    unsafe {
+        let ga = GetModuleHandleW(wide("GameAssembly.dll").as_ptr());
+        if !ga.is_null() {
+            warn!("GameAssembly.dll already loaded at attach; trying il2cpp_init hook anyway");
+            hook_il2cpp_init(ga);
+        }
+        let ntdll = GetModuleHandleW(wide("ntdll.dll").as_ptr());
+        let reg = GetProcAddress(ntdll, b"LdrRegisterDllNotification\0".as_ptr());
+        if reg.is_null() {
+            error!("LdrRegisterDllNotification not found; loader stays idle");
+            return;
+        }
+        let reg: LdrRegisterDllNotificationFn = std::mem::transmute(reg);
+        let mut cookie = std::ptr::null_mut();
+        let st = reg(0, dll_notification, std::ptr::null_mut(), &mut cookie);
+        if st != 0 {
+            error!("LdrRegisterDllNotification failed: 0x{st:X}");
+        } else {
+            info!("waiting for GameAssembly.dll");
+        }
+    }
+}
+
+static PENDING_CFG: OnceLock<config::Config> = OnceLock::new();
+
+unsafe extern "system" fn dll_notification(reason: u32, data: *const LdrDllNotificationData, _ctx: *mut c_void) {
+    if reason != 1 || data.is_null() || IL2CPP_HOOKED.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let us = (*data).base_dll_name;
+        if us.is_null() || (*us).buffer.is_null() {
+            return;
+        }
+        let name = String::from_utf16_lossy(std::slice::from_raw_parts((*us).buffer, ((*us).length / 2) as usize));
+        if name.eq_ignore_ascii_case("GameAssembly.dll") {
+            info!("GameAssembly.dll mapped at 0x{:X} (size 0x{:X})", (*data).dll_base as usize, (*data).size_of_image);
+            hook_il2cpp_init((*data).dll_base);
+        }
+    }));
+}
+
+/// Runs under the loader lock: only patch code, no managed calls.
+unsafe fn hook_il2cpp_init(ga: HMODULE) {
+    if IL2CPP_HOOKED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let mut any = false;
+    for (name, hook, slot) in [
+        ("il2cpp_init", il2cpp_init_hook as *const () as usize, &INIT_TRAMP),
+        ("il2cpp_init_utf16", il2cpp_init_utf16_hook as *const () as usize, &INIT16_TRAMP),
+    ] {
+        let p = GetProcAddress(ga, format!("{name}\0").as_ptr()) as usize;
+        if p == 0 {
+            warn!("{name} not exported");
+            continue;
+        }
+        match detour::install(p, hook) {
+            Ok(h) => {
+                slot.store(h.trampoline, Ordering::Release);
+                any = true;
+                info!("hooked {name} at GameAssembly+0x{:X} (stole {} bytes)", p - ga as usize, h.stolen);
+            }
+            Err(e) => error!("cannot hook {name}: {e}"),
+        }
+    }
+    if !any {
+        error!("no il2cpp_init entry point hooked; multiplayer disabled");
+    }
+}
+
+unsafe extern "C-unwind" fn il2cpp_init_hook(domain_name: *const c_char) -> i32 {
+    let f: unsafe extern "C-unwind" fn(*const c_char) -> i32 = std::mem::transmute(INIT_TRAMP.load(Ordering::Acquire));
+    let r = f(domain_name);
+    let _ = catch_unwind(|| post_init("il2cpp_init", r));
+    r
+}
+
+unsafe extern "C-unwind" fn il2cpp_init_utf16_hook(domain_name: *const u16) -> i32 {
+    let f: unsafe extern "C-unwind" fn(*const u16) -> i32 = std::mem::transmute(INIT16_TRAMP.load(Ordering::Acquire));
+    let r = f(domain_name);
+    let _ = catch_unwind(|| post_init("il2cpp_init_utf16", r));
+    r
+}
+
+// ------------------------------------------------------------------ init after the runtime is up
+
+fn post_init(via: &str, ret: i32) {
+    if INIT_DONE.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let cfg = PENDING_CFG.get().cloned().unwrap_or_default();
+    info!("{via} returned {ret}; initialising on main thread");
+    let ga = unsafe { GetModuleHandleW(wide("GameAssembly.dll").as_ptr()) };
+    let mut rt = match unsafe { il2cpp::Runtime::new(ga) } {
+        Ok(rt) => rt,
+        Err(e) => {
+            error!("il2cpp bindings failed: {e}; multiplayer disabled");
+            return;
+        }
+    };
+    info!(
+        "il2cpp resolved: GameAssembly base=0x{:X} size=0x{:X} domain=0x{:X} images={}",
+        rt.base,
+        rt.size,
+        rt.domain as usize,
+        rt.images.len()
+    );
+
+    // Build identity from the PE header (fast); full hashes come from the background thread.
+    let pe = pe_ident(rt.base);
+    let known = pe.and_then(|(ts, sz)| builds::match_pe(ts, sz));
+    match (&pe, &known) {
+        (Some((ts, sz)), Some(b)) => info!("build: PE ts=0x{ts:x} size=0x{sz:x} matches known build {}", b.label),
+        (Some((ts, sz)), None) => warn!("build: PE ts=0x{ts:x} size=0x{sz:x} is NOT a known build"),
+        _ => warn!("build: PE header unreadable"),
+    }
+
+    let layout_ok = unsafe { verify_layout(&mut rt, known.as_ref()) };
+    let report = if layout_ok { unsafe { contract::check(&rt) } } else { contract::Report { total: 0, ok: 0, missing_required: vec!["layout".into()], missing_optional: vec![] } };
+    info!(
+        "contract check: {}/{} ok, {} required missing, {} optional missing",
+        report.ok,
+        report.total,
+        report.missing_required.len(),
+        report.missing_optional.len()
+    );
+    let mp = layout_ok && report.missing_required.is_empty();
+    MP_ENABLED.store(mp, Ordering::Release);
+
+    let shared = SHARED.get_or_init(|| Shared { rt, cfg: cfg.clone() });
+    if layout_ok && cfg.tick_hooks {
+        unsafe { install_tick_hooks(&shared.rt, &cfg.tick_methods) };
+    }
+    if mp {
+        info!("loader ready: multiplayer ENABLED (pending build hash)");
+    } else {
+        warn!("loader ready: multiplayer DISABLED (layout_ok={layout_ok}, missing={:?})", report.missing_required);
+    }
+
+    let ga_path = module_path(ga);
+    let _ = std::thread::Builder::new().name("kmp-hash".into()).spawn(move || {
+        let _ = catch_unwind(|| hash_gate(&ga_path, known));
+    });
+}
+
+/// Verifies that `MethodInfo` starts with `methodPointer`, using Player.Start / Player.Update.
+unsafe fn verify_layout(rt: &mut il2cpp::Runtime, known: Option<&builds::Build>) -> bool {
+    let Some(player) = rt.class("Assembly-CSharp.dll", "", "Player") else {
+        error!("layout check: class Player not found");
+        return false;
+    };
+    let (Some(start), Some(update)) = (rt.method(player, "Start", 0), rt.method(player, "Update", 0)) else {
+        error!("layout check: Player.Start/Update not found");
+        return false;
+    };
+    let mut slots = [0usize; 6];
+    for (i, s) in slots.iter_mut().enumerate() {
+        *s = read_usize(start as usize + i * 8).unwrap_or(0);
+    }
+    info!(
+        "layout: MethodInfo(Player.Start)=0x{:X} slots[0..6]={:?}",
+        start as usize,
+        slots.iter().map(|s| format!("0x{s:X}")).collect::<Vec<_>>()
+    );
+    rt.method_ptr_offset = 0;
+    let p_start = rt.method_pointer(start).unwrap_or(0);
+    let p_update = rt.method_pointer(update).unwrap_or(0);
+    let exec = |p: usize| query(p).map(|m| is_executable(m.protect)).unwrap_or(false);
+    let names_ok = rt.method_name(start) == "Start" && rt.method_name(update) == "Update";
+    let structural = rt.in_module(p_start) && rt.in_module(p_update) && p_start != p_update && exec(p_start) && exec(p_update) && names_ok;
+    if !structural {
+        error!(
+            "layout check FAILED (structural): start=0x{p_start:X} update=0x{p_update:X} names_ok={names_ok}; hooks disabled"
+        );
+        return false;
+    }
+    info!(
+        "layout structural OK: methodPointer@+0 Player.Start=GameAssembly+0x{:X} Player.Update=GameAssembly+0x{:X}",
+        p_start - rt.base,
+        p_update - rt.base
+    );
+    if let Some(b) = known {
+        let mut all = true;
+        for c in builds::rva_checks(&b.label) {
+            let got = rt
+                .class("Assembly-CSharp.dll", "", &c.class)
+                .and_then(|k| rt.method(k, &c.method, c.argc))
+                .and_then(|m| rt.method_pointer(m))
+                .map(|p| p.wrapping_sub(rt.base));
+            let ok = got == Some(c.rva);
+            all &= ok;
+            info!(
+                "layout rva check {}.{}: expected +0x{:X} got {} -> {}",
+                c.class,
+                c.method,
+                c.rva,
+                got.map(|g| format!("+0x{g:X}")).unwrap_or("none".into()),
+                if ok { "OK" } else { "MISMATCH" }
+            );
+        }
+        if !all {
+            error!("layout check FAILED against known build {}; hooks disabled", b.label);
+            return false;
+        }
+        info!("layout check OK (known build {}: RVA match)", b.label);
+    } else {
+        warn!("layout check OK (structural only; unknown build, no RVA cross-check)");
+    }
+    true
+}
+
+fn hash_gate(ga_path: &str, known_pe: Option<builds::Build>) {
+    let ga = std::path::PathBuf::from(ga_path);
+    let dir = ga.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let md = dir.join("KingdomTwoCrowns_Data").join("il2cpp_data").join("Metadata").join("global-metadata.dat");
+    let t0 = tick_ms();
+    let (ha, hm) = (builds::sha256_file(&ga), builds::sha256_file(&md));
+    let ms = tick_ms() - t0;
+    match (&ha, &hm) {
+        (Ok(a), Ok(m)) => {
+            info!("build gate: sha256 GameAssembly.dll={a} global-metadata.dat={m} ({ms} ms)");
+            match builds::match_hashes(a, m) {
+                Some(b) => info!("build gate: OK, known-good build {}", b.label),
+                None => {
+                    warn!("build gate: UNKNOWN build (not in known-good list); multiplayer disabled");
+                    MP_ENABLED.store(false, Ordering::Release);
+                }
+            }
+            if known_pe.is_some() && builds::match_hashes(a, m).is_none() {
+                warn!("build gate: PE header matched a known build but file hashes did not");
+            }
+        }
+        _ => {
+            warn!("build gate: hashing failed: {:?} / {:?}; multiplayer disabled", ha.err(), hm.err());
+            MP_ENABLED.store(false, Ordering::Release);
+        }
+    }
+    info!("multiplayer state after build gate: {}", if MP_ENABLED.load(Ordering::Acquire) { "ENABLED" } else { "DISABLED" });
+}
+
+// ------------------------------------------------------------------ self-test tick hooks
+
+const MAX_TICK: usize = 4;
+static TICK_TRAMP: [AtomicUsize; MAX_TICK] = [const { AtomicUsize::new(0) }; MAX_TICK];
+static TICK_COUNT: [AtomicU64; MAX_TICK] = [const { AtomicU64::new(0) }; MAX_TICK];
+static TICK_LAST: [AtomicU64; MAX_TICK] = [const { AtomicU64::new(0) }; MAX_TICK];
+static TICK_NAMES: OnceLock<Vec<String>> = OnceLock::new();
+static LAST_LOG_MS: AtomicU64 = AtomicU64::new(0);
+static FIRST_TICK_MS: AtomicU64 = AtomicU64::new(0);
+static MUTE_LOGGED: AtomicBool = AtomicBool::new(false);
+
+type UpdateFn = unsafe extern "C-unwind" fn(*mut c_void, *const c_void);
+
+macro_rules! tick_hook {
+    ($name:ident, $i:expr) => {
+        unsafe extern "C-unwind" fn $name(this: *mut c_void, mi: *const c_void) {
+            let _ = catch_unwind(|| on_tick($i));
+            let f: UpdateFn = std::mem::transmute(TICK_TRAMP[$i].load(Ordering::Relaxed));
+            f(this, mi)
+        }
+    };
+}
+tick_hook!(tick_hook_0, 0);
+tick_hook!(tick_hook_1, 1);
+tick_hook!(tick_hook_2, 2);
+tick_hook!(tick_hook_3, 3);
+const TICK_FNS: [UpdateFn; MAX_TICK] = [tick_hook_0, tick_hook_1, tick_hook_2, tick_hook_3];
+
+unsafe fn install_tick_hooks(rt: &il2cpp::Runtime, methods: &[String]) {
+    let mut names = Vec::new();
+    for (i, spec) in methods.iter().take(MAX_TICK).enumerate() {
+        names.push(spec.clone());
+        let Some((cls, m)) = spec.rsplit_once('.') else {
+            warn!("tick hook '{spec}': expected Class.Method");
+            continue;
+        };
+        let Some(ptr) = rt.class("Assembly-CSharp.dll", "", cls).and_then(|k| rt.method(k, m, 0)).and_then(|mi| rt.method_pointer(mi)) else {
+            warn!("tick hook '{spec}': method not found");
+            continue;
+        };
+        if !rt.in_module(ptr) {
+            warn!("tick hook '{spec}': pointer 0x{ptr:X} outside GameAssembly");
+            continue;
+        }
+        match detour::install(ptr, TICK_FNS[i] as *const () as usize) {
+            Ok(h) => {
+                TICK_TRAMP[i].store(h.trampoline, Ordering::Release);
+                info!("tick hook {spec} installed at GameAssembly+0x{:X} (stole {} bytes)", ptr - rt.base, h.stolen);
+            }
+            Err(e) => warn!("tick hook {spec}: refused: {e}"),
+        }
+    }
+    let _ = TICK_NAMES.set(names);
+}
+
+fn on_tick(i: usize) {
+    TICK_COUNT[i].fetch_add(1, Ordering::Relaxed);
+    let now = tick_ms();
+    let _ = FIRST_TICK_MS.compare_exchange(0, now, Ordering::AcqRel, Ordering::Relaxed);
+    if let Some(s) = SHARED.get() {
+        if s.cfg.mute_audio {
+            apply_mute(&s.rt);
+        }
+    }
+    let last = LAST_LOG_MS.load(Ordering::Relaxed);
+    let since_first = now.saturating_sub(FIRST_TICK_MS.load(Ordering::Relaxed));
+    // Once a second for the first two minutes, then once a minute.
+    let period = if since_first < 120_000 { 1000 } else { 60_000 };
+    if now.saturating_sub(last) >= period && LAST_LOG_MS.compare_exchange(last, now, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
+        let names = TICK_NAMES.get().cloned().unwrap_or_default();
+        let mut parts = Vec::new();
+        for (j, n) in names.iter().enumerate() {
+            let c = TICK_COUNT[j].load(Ordering::Relaxed);
+            let d = c - TICK_LAST[j].swap(c, Ordering::Relaxed);
+            parts.push(format!("{n}={c}(+{d})"));
+        }
+        let vol = SHARED.get().and_then(|s| unsafe { audio_volume(&s.rt) });
+        info!(
+            "tick t+{}ms {} audio_volume={} mp={}",
+            since_first,
+            parts.join(" "),
+            vol.map(|v| format!("{v:.2}")).unwrap_or("?".into()),
+            if MP_ENABLED.load(Ordering::Relaxed) { "on" } else { "off" }
+        );
+    }
+}
+
+static SET_VOL: AtomicUsize = AtomicUsize::new(0);
+static GET_VOL: AtomicUsize = AtomicUsize::new(0);
+static VOL_RESOLVED: AtomicBool = AtomicBool::new(false);
+
+fn resolve_audio(rt: &il2cpp::Runtime) {
+    if VOL_RESOLVED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    unsafe {
+        for n in ["UnityEngine.AudioListener::set_volume", "UnityEngine.AudioListener::set_volume(System.Single)"] {
+            if let Some(p) = rt.icall(n) {
+                SET_VOL.store(p as usize, Ordering::Release);
+                break;
+            }
+        }
+        for n in ["UnityEngine.AudioListener::get_volume", "UnityEngine.AudioListener::get_volume()"] {
+            if let Some(p) = rt.icall(n) {
+                GET_VOL.store(p as usize, Ordering::Release);
+                break;
+            }
+        }
+    }
+    info!(
+        "audio icalls: set_volume={} get_volume={}",
+        SET_VOL.load(Ordering::Relaxed) != 0,
+        GET_VOL.load(Ordering::Relaxed) != 0
+    );
+}
+
+/// Called on the main thread every tick while `mute_audio` is on: keeps AudioListener.volume at 0
+/// (the game may restore its own volume when settings load). Nothing is persisted.
+fn apply_mute(rt: &il2cpp::Runtime) {
+    resolve_audio(rt);
+    let p = SET_VOL.load(Ordering::Relaxed);
+    if p == 0 {
+        if !MUTE_LOGGED.swap(true, Ordering::AcqRel) {
+            error!("mute_audio requested but AudioListener::set_volume icall not found");
+        }
+        return;
+    }
+    unsafe {
+        let set: unsafe extern "C" fn(f32) = std::mem::transmute(p);
+        set(0.0);
+    }
+    if !MUTE_LOGGED.swap(true, Ordering::AcqRel) {
+        info!("audio muted via AudioListener.volume = 0 (re-applied every tick)");
+    }
+}
+
+unsafe fn audio_volume(rt: &il2cpp::Runtime) -> Option<f32> {
+    resolve_audio(rt);
+    let p = GET_VOL.load(Ordering::Relaxed);
+    if p == 0 {
+        return None;
+    }
+    let get: unsafe extern "C" fn() -> f32 = std::mem::transmute(p);
+    Some(get())
+}

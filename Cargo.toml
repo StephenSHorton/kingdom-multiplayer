@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kmp-net"]
+members = ["crates/kmp-loader", "crates/kmp-net"]
 
 [profile.release]
 opt-level = 2
