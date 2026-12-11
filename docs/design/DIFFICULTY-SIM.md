@@ -36,7 +36,7 @@ python -I tools/sim/director_sim.py --check    # pass/fail for targets (a)-(d), 
 | Pressure index | T/P with reference night 1 = 1.00 | **`π = threat a Standard night fields / standing P / par`**, `par` = 0.8 credits per point. A second number, the **peak**, is the same ratio for the night actually fought. | 1.00 = even. DIFFICULTY's lines stay: about 1.3 = losing walls regularly, about 2.0 = losing. **Under any-crown loss the 2.0 line applies to the peak** (the worst fought night), not to the standard-night value. |
 | `speed` | 1.0 / 1.0 / 1.0 / 1.05 / 1.1 / 1.15 | **dropped** (always 1) | It was the hidden term in finding 1. `g` alone carries slope. |
 | `g` Dusk → Last Light | 1.055, 1.06, 1.06, 1.063, 1.066, 1.07 | **1.0015, 1.0030, 1.0038, 1.0045, 1.0050, 1.0052** | `g` now multiplies only on top of `E_ref`. Last Light's identity is mostly its economy squeeze and `k_up`, not slope. |
-| `E_ref(n)` | `20 · 1.05^n` | **a table** (Generated: fitted tables), every night 1-80, flat after 80 up to `n_cap` | It sat 2-4× below a reference crew's P by nights 10-30, so r was 1.7-2.2 and follow was pinned from night 11. The table is the tier-0 reference crew's `P_lag` (N=2), smoothed and monotone. `P_lag` is what `r` uses. |
+| `E_ref(n)` | `20 · 1.05^n` | **a table** (Generated: fitted tables), every night 1-80, flat after 80 up to `n_cap` | It sat about 1.7-2.2× below a reference crew's P on nights 10-30, so r was 1.7-2.2 and follow was pinned from night 11. The table is the tier-0 reference crew's `P_lag` (N=2), smoothed and monotone. `P_lag` is what `r` uses. |
 | `k_up` | 0.5 / 0.5 / 0.6 / 0.65 / 0.7 / 0.8 | **0.5 / 0.5 / 0.6 / 0.65 / 0.7 / 0.75** | At 0.8, Last Light left a strong crew almost no edge. |
 | `ceil` | 1.35-1.5, hard clamp | **becomes a knee** (same values), plus **`k_tail` = 0.25** above it and **`ceil_hard` = 2.0** | A hard clamp lets a rolling build grow untaxed (finding 3). Above the knee every point still adds a quarter of its weight. `ceil_hard` is only a safety bound; the sim never reaches it. |
 | `floor`, `k_dn` | 0.85-0.92, 0.25 | unchanged | The weak crew sits on the `k_dn` branch (r 0.55-0.75) and never reaches the floor. |
@@ -131,6 +131,7 @@ These values are written into DIFFICULTY.md (§3.2-3.6, §4.1, §4.4, §6, §7, 
 | Landing | The boat carries 75% of the army. The new island starts at 15% of the old defence, minimum 4. Writs carry. |
 | Attrition | Army loses `1.5% + 5% × (fought-night pressure − 1.1)` a night. Defence loses `3% × (fought-night pressure − 1.2)`. This is the feedback that makes a falling-behind crew lose faster. |
 | Vanilla wave | Normal wave credits are `3 + 1.2·d + 0.03·d² + 2·island`. Rampup goes from 0.2 to 1.0 over 5 days (1.0 on island 1). The VeryHard dial blend is ×1.85, or ×1.60 on blood moons, which also get ×1.3 credits. Credit shares (regular / boss / stealer) are 0.80 / 0.17 / 0.03 on standard nights and 0.50 / 0.45 / 0.05 on blood moons. |
+| Simplifications | The sim applies `cap_total` to the credit-blended dial × `Nf` product, not per category as DIFFICULTY §7 specifies. Per category the vanilla multiplier at N=6 would be about 2.76 instead of 3.00, so vanilla bodies would be slightly fewer and the director would top up a little more; T, and with it pressure, is unchanged whenever `W_v < T`. `bank_cap` is 1.5 at every step (DIFFICULTY gives Last Light 2.0): the reference and stronger crews keep the bank at or under about 1.1·T, and only the weak crew, banking 40% on its Quiet nights, reaches the cap. Last Light's +1 boss level and the boss remainder roll are not modelled. |
 | Bodies | About 2.2 credits per vanilla body. Elites come first (the tier's elite share, at ×3 extra credits). Appends cost 3 credits a body, or 9 once the overflow rule applies (≥ 6 × 14 credits left). They are capped by `entity_cap`, and the overflow becomes elites. The 3 → 9 step is why the N=6/N=2 body ratio jumps on some nights. |
 
 **Pressure index.** The standard value is `π = max(T0, W_v + q_floor·T0) / P_standing / par`: what a Standard night would field (before night type and banking) against the power standing that night. The **peak** is the same ratio for the night actually fought (Surge, Quiet or blood moon). "First night ≥ 2.0" counts from night 5. Night 1 is skipped because vanilla VeryHard's own opening wave already reads about 1.5 against a starting kingdom.
@@ -267,7 +268,7 @@ The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitte
 | 2 | 2.57 | 0.72 | 0.40 | 0.73 | 1.05 | 1.62 | 4.03 | |
 | 4 | 3.41 | 0.66 | 0.39 | 0.73 | 0.99 | 1.65 | 4.48 | |
 | 6 | 4.17 | 0.65 | 0.39 | 0.74 | 0.98 | 1.70 | 4.85 | |
-| 8 | 3.90 | 0.51 | 0.31 | 0.59 | 0.78 | 1.38 | 3.82  1.55 |
+| 8 | 3.90 | 0.51 | 0.31 | 0.59 | 0.78 | 1.38 | 3.82 | 1.55 |
 
 ### Bodies and the count cap, reference crew, Dusk
 
@@ -386,7 +387,7 @@ The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitte
 | 2 | 1.47 | 1.16 | 1.11 | 1.33 | 1.36 | 1.44 | 1.47 | |
 | 4 | 1.88 | 1.13 | 1.06 | 1.31 | 1.36 | 1.47 | 1.54 | |
 | 6 | 1.95 | 1.14 | 1.05 | 1.32 | 1.39 | 1.52 | 1.62 | |
-| 8 | 1.86 | 1.15 | 1.05 | 1.33 | 1.41 | 1.56 | 1.69  1.12 |
+| 8 | 1.86 | 1.15 | 1.05 | 1.33 | 1.41 | 1.56 | 1.69 | 1.12 |
 
 ### Bodies and the count cap, reference crew, Dusk
 

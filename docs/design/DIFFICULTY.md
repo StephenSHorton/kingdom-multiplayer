@@ -34,7 +34,7 @@ Player-facing names are our own. AUG-MECHANICS §11 lists what must not be copie
 
 **Tiers.** Six steps, from **Dusk** up to **Last Light**. Dusk already starts at the game's Very Hard values. Each step up adds exactly one new rule: a steeper curve, better elites, a leaner economy, new enemy behaviour, then an endgame step. You unlock the next step by clearing island 3 on the one below it. Two steps also tighten the draft: Blackwater (dearer rerolls, smaller skip pay, more Greedmark offers) and Last Light (no pity, no skip pay).
 
-**Player count.** More players mean bigger waves. One headcount curve, `e_N`, sets both how much more power Greed expects from a bigger crew and how much more threat it sends, so the two cancel and every crew size feels the same pressure. The `rules.rs` factor you already have still decides how many vanilla bodies spawn; together with the Very Hard dials that body count is capped at ×3.0, and anything past the cap becomes tougher enemies, not more of them.
+**Player count.** More players mean bigger waves. One headcount curve, `e_N`, sets both how much more power Greed expects from a bigger crew and how much more threat it sends, so the two cancel and every crew size feels the same pressure. The `rules.rs` factor you already have still decides how many vanilla bodies spawn; together with the Very Hard dials that vanilla body count is capped at ×3.0. Threat the cap removes goes back to the director, which spends it on new kinds and elites first. The director's own extra enemies are limited only by the live-Greed cap (160), so late waves still get big (AUGMENTS §7 Q16).
 
 **What needs the content pipeline.** The first versions of every new kind are "modified vanilla Greed": the same sprites, changed numbers and behaviour, and a palette recolour. That needs no new art and no content packs. Kinds with their own look come later, through the ecosystem's enemy mod (ECOSYSTEM mod 6).
 
@@ -162,7 +162,7 @@ The response is asymmetric:
 
 **Count each power once.** A card's `power_weight` covers only the part of its effect that `P_army`, `P_def` and `P_steed` can't see (stat buffs, abilities, rule changes). A card that grants five archers has weight 0 for those archers, because `P_army` already counts them. This is the single channel the printed threat (§3.4) comes from, so no card is taxed twice.
 
-`E_ref` is a table fitted from tier-0 reference-crew telemetry (§9). Until then it is the sim's fitted table in [DIFFICULTY-SIM.md](DIFFICULTY-SIM.md) (about 5 / 65 / 122 / 186 / 245 / 297 / 366 at nights 1 / 11 / 21 / 31 / 46 / 61 / 80, flat after 80). The old `20 · 1.05^n` sat 2-4× below a plain crew's P, which pinned the rubber band by night 11. `e_N(N) = 1 + 0.23·(N−2)` for N ≥ 2 and 0.72 solo, fitted from the sim's crew model (N personal writs per draft, one kingdom writ, income about √N). It expects the extra picks and builders more players bring, and the same curve is on T, so headcount is counted once and cancels.
+`E_ref` is a table fitted from tier-0 reference-crew telemetry (§9). Until then it is the sim's fitted table in [DIFFICULTY-SIM.md](DIFFICULTY-SIM.md) (about 5 / 65 / 122 / 186 / 245 / 297 / 366 at nights 1 / 11 / 21 / 31 / 46 / 61 / 80, flat after 80). The old `20 · 1.05^n` sat about 1.7-2.2× below a plain crew's P on nights 10-30, which pinned the rubber band by night 11. `e_N(N) = 1 + 0.23·(N−2)` for N ≥ 2 and 0.72 solo, fitted from the sim's crew model (N personal writs per draft, one kingdom writ, income about √N). It expects the extra picks and builders more players bring, and the same curve is on T, so headcount is counted once and cancels.
 
 ### 3.4 What each writ gives the director (interface with AUGMENTS)
 
@@ -189,6 +189,8 @@ Skipping a draft adds nothing to `P_card`. The rising schedule makes skipping a 
 4. **Appends.** Extra units of eligible kinds, chosen by weight, until the credits or the entity cap run out. Appends never add Stealers or BossWithStealers, and add bosses only as `SetStartingLevel` levels on bosses vanilla already spawned, so `rules.rs`' boss (0.15) and stealer (0) rates stay the only headcount on those bodies.
 5. **Overflow to quality.** If the remaining credits are at least 6× the cost of the priciest eligible purchase, skip all purchases under 5 credits. A rich night becomes elites, not a flood.
 6. **Bank** whatever is left (§4.2).
+
+**Crown carriers stay vanilla.** Under any-crown loss, a Stealer or BossWithStealer is never converted, never made elite and never given director-bought boss levels; steps 2-4 skip them. They keep vanilla stats at every tier (Last Light's "bosses start +1 level" skips BossWithStealer too), so no director spend makes a crown grab more likely (§7.4).
 
 **Counter-weighting.** Each kind's base weight is multiplied by `1 + 0.75 × (share of P from the axis it counters)`, so it reaches the ×1.75 cap only when one axis holds all of P. The axis comes from writ `threat_tags` (Banner defaults in §3.4) plus the P breakdown. The axis → kind map, from §5.2's Counters column:
 
@@ -229,7 +231,7 @@ From [DIFFICULTY-SIM.md](DIFFICULTY-SIM.md) (`python -I tools/sim/director_sim.p
 Read with the crew profiles:
 - A **weak** crew (r 0.55-0.75) peaks over 2.0 on its first blood moon at Dusk and reaches 2.0 on standard nights by night 24. It loses early.
 - A **strong** crew (r about 1.2) sits about 10% under the reference. At Last Light its first fought night at 2.0 is night 50.
-- A **high-roll** crew (r about 1.5, past the knee at times) sits about 17% under the reference and still climbs from 1.0 to 1.3 at Dusk.
+- A **high-roll** crew (r about 1.5, past the knee at times) sits about 17% under the reference and still climbs from about 0.9 to 1.2 at Dusk.
 - Island 2 onward reads higher than island 1: each landing resets the defence, while threat (on `n`) does not reset. The five nights after a landing are eased by `Rd`.
 - Surge and blood-moon nights peak at about 1.3× these values. How spiky Surges should be is the first playtest question (AUGMENTS §7 Q15; the DIFFICULTY-SIM variants table shows `surge_spend` 0.4 and 0.6).
 
@@ -394,7 +396,7 @@ Elites are always recoloured with palette colours and never scaled: one of their
 | 2 | **Gloam** | **Quality**: elites can roll 2 modifiers; elites from n 4; Flameproof, Mending and Dusk Runner unlock | 1.0038 | 0.6 / 1.4 | 0.87 | 18% / 2 | 45% | 6 |
 | 3 | **Blackwater** | **Economy squeeze**: farm and hunt payouts ×0.8 (min 1), merchant ×0.75; in the draft, reroll price +1, skip pays 1 coin instead of 3, Greedmarks on 35% of screens instead of 20% | 1.0045 | 0.65 / 1.4 | 0.88 | 18% / 2 | 45% | 5 |
 | 4 | **Hollow Moon** | **Behaviour**: Surges can come from both sides; behaviour kinds 6 nights earlier; Bannerbearer allowed | 1.0050 | 0.7 / 1.45 | 0.9 | 25% / 2 | 55% | 4 |
-| 5 | **Last Light** | **Endgame**: 3-modifier champions; bosses start +1 level; day length ×0.85 (`secondsPerInGameHour`); bank cap 2.0·T; stress relief at most once per 12 nights; in the draft, no Gem pity and skip pays nothing | 1.0052 | 0.75 / 1.5 | 0.92 | 30% / 3 | 60% | 4 |
+| 5 | **Last Light** | **Endgame**: 3-modifier champions; bosses start +1 level (not BossWithStealer, §3.5); day length ×0.85 (`secondsPerInGameHour`); bank cap 2.0·T; stress relief at most once per 12 nights; in the draft, no Gem pity and skip pays nothing | 1.0052 | 0.75 / 1.5 | 0.92 | 30% / 3 | 60% | 4 |
 
 The steps cycle through slope, quality, economy, behaviour and endgame, so no single build answers all of them. `g` is the slope on top of `E_ref` (§3.2), so 1.0015-1.0052 is the whole climb; the upper steps lean on their own rules (economy, behaviour, elites) and `k_up` more than on slope; there is no `speed` column any more. The values come from the sim (DIFFICULTY-SIM); §3.6 shows the result.
 
@@ -408,7 +410,7 @@ The steps cycle through slope, quality, economy, behaviour and endgame, so no si
 ## 7. Interplay with `rules.rs`
 
 1. **Headcount is counted once.**
-   - `rules.rs` keeps scaling the vanilla counts in the `AddEnemies` prefix, per category (regular 0.25, boss 0.15, stealer 0).
+   - The vanilla counts keep `rules.rs`' per-category factor `Nf_c` (regular 0.25, boss 0.15, stealer 0), applied once in `AddEnemies`: by `coop-rules` when the director is off, and inside the director's capped product when it is on (bullet 3).
    - The director puts one curve, `e_N`, on both T and E, so N cancels in pressure. Its top-up is `T − W_v`, relative to the already-scaled vanilla wave.
    - The top-up never adds Stealers and adds bosses only as levels (§3.5), so the boss and stealer rates are not undone.
    - **How the two meet (a credit-weighted blend).** `W_v` is priced per category in credits, so the vanilla wave's own headcount growth is the credit-weighted blend of `rules.rs`' rates: `W_v(N) / W_v(2) = Σ_c cr_c·n_c·Nf_c(N) / Σ_c cr_c·n_c`, with `Nf_c = 1 + rate_c·(N−2)` (regular 0.25, boss 0.15, stealer 0). In the sim at N=6 that blend is 1.90 on standard nights and 1.77 on blood moons (boss-heavy), against `e_N(6)` = 1.92 and a regular-only 2.0 (DIFFICULTY-SIM §3). The director's top-up `T − W_v` fills whatever gap is left, in non-boss, non-stealer kinds, elites and boss levels; where the blend runs above `e_N` the top-up is simply smaller (never below `q_floor·T`). So the **bodies** of each category scale at their `rules.rs` rate, and the **threat in credits** scales at `e_N`. The **target** pressure `T/E` is then equal across N by construction (`e_N` cancels), which is the §9.3 test; it never relies on `Nf = e_N`. The fielded pressure is only near-equal (max/min 1.12 over N = 1-8 in the sim), because `q_floor`, `cap_total` and the entity cap bind differently at different N.
@@ -416,14 +418,14 @@ The steps cycle through slope, quality, economy, behaviour and endgame, so no si
    - **Headcount**: `Nf` is capped by `max_multiplier` (2.0), as `rules.rs` documents, and scales vanilla counts once, in `AddEnemies`. The director's own headcount term is `e_N` (uncapped; 2.38 at N=8). Past `Nf`'s cap it simply tops up more.
    - **Writs**: their threat enters only through `follow`, which slows to `k_tail` past the knee `ceil[tier]` (1.35 to 1.5) and stops at `ceil_hard` (2.0). It is not under the headcount cap, so a 6-player crew still feels its draft pressure. AUGMENTS' earlier separate tithe and total caps are gone.
    - **Whole product**: inside `AddEnemies`, per category, `mult = rampup × min(dial × Nf × tier_volume, cap_total)`, where `dial` is that category's `DifficultyData` multiplier (VeryHard regular 2.0, boss 1.1, crusher 1.1). The dial is inside the min, so the cap binds: at N=6 the regular product 2.0 × 2.0 = 4.0 is capped to 3.0. `tier_volume` is 1.0 at every tier, because tiers act through slope and quality. `cap_total` (default 3.0, from Model 2's `mod_cap`) caps the whole count multiplier. The credits the cap removes stay in `D` and are spent quality-first.
-   - **Live Greed**: director appends are bounded by `entity_cap`. Overflow past `cap_total` or `entity_cap` turns into elite credits, not bodies; `D_max` guards the director's own spend.
+   - **Live Greed**: director appends are bounded by `entity_cap` only. Credits `cap_total` removes from the vanilla counts stay in `D` and are spent in §3.5 order (new kinds and elites first, then appends), so they can still become bodies. Only credits past `entity_cap` turn into elites alone. `D_max` guards the director's own spend. Wave size is open (AUGMENTS §7 Q16).
 3. **Gates.**
    - `rules.rs` acts in a session (N ≥ 2, caught up).
    - The director runs whenever `[director].enabled` is on and a Coinfall campaign is live, including solo (`e_N(1)` = 0.72).
    - **The player-count factor is a core service** (ECOSYSTEM §2.2, step R4a), usable solo. The core `players` service gives N (1 in solo, the session's caught-up count once the multiplayer mod is loaded) and the per-category vanilla factor `Nf_c(N)` = `min(1 + rate_c·(N−2), max_multiplier)` from the `[difficulty]` config (RULES §4), which is 1.0 at N = 1 or when `[difficulty].enabled = false`. Today's `rules.rs` maths moves there unchanged.
    - **One applier of the vanilla count product.** With the director off, `coop-rules` applies `Nf_c` in its `AddEnemies` prefix as today. With the director on, the director's `AddEnemies` prefix applies the whole capped product `rampup × min(dial × Nf_c × tier_volume, cap_total)`, reading `Nf_c` from the core service, and `coop-rules` skips its own multiply for that call, so `Nf` is never applied twice. The director also reads `Nf_c` for the blend above, and keeps `e_N` as its own curve. It needs neither `coop-rules` nor the multiplayer mod.
    - `[difficulty].enabled = false` makes the core `Nf_c` 1.0 (vanilla bodies only). The director's `e_N` keeps working, so the director tops up more.
-4. **Stealers** keep a per-extra-player rate of 0 (multiplier ×1.0) at every tier. No director purchase targets crowns, and no writ or Greedmark scales them.
+4. **Stealers** keep a per-extra-player rate of 0 (multiplier ×1.0) at every tier. No director purchase targets crowns or upgrades a crown carrier (§3.5), and no writ or Greedmark scales them.
 5. **Join or leave.**
    - `Nf` is read at each wave build (today's behaviour).
    - The director plan and `e_N` stay frozen until the next dawn (a Greedmark director event is the one exception).

@@ -528,7 +528,7 @@ def n_table(cfg, tier=0, crew="ref"):
     for N in NS:
         lines.append(f"| {N} | " + " | ".join(fmt(curves[N][n - 1]) for n in CHECK_NIGHTS) + " | |")
     spread = max(max(curves[N][k] for N in NS) / min(curves[N][k] for N in NS) for k in range(9, 60))
-    lines[-1] = lines[-1][:-3] + f" {spread:.2f} |"
+    lines[-1] = lines[-1][:-2] + f" {spread:.2f} |"
     return "\n".join(lines), spread
 
 

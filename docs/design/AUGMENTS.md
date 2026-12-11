@@ -61,7 +61,7 @@ Drafts open only at **dawn**: after the host's `Kingdom.OnDayStart`, right after
 
 - Owed drafts **queue**. Only one draft opens per dawn; the rest wait for the next dawn.
 - A draft stays open all day. At dusk an unpicked screen closes and its pick carries to the next dawn. It is never lost.
-- This gives roughly 4-6 drafts per island, depending on how aggressively the crew plays (portals and blood moons speed up drafts).
+- This gives roughly 5-7 drafts per island (the DIFFICULTY-SIM crew model, drought guard included), depending on how aggressively the crew plays (portals and blood moons speed up drafts).
 
 ### 2.2 What one draft gives
 - **Personal screen**: 3 writs per player, drawn from cards with P (personal) or A (area) scope.
@@ -135,7 +135,7 @@ The tier is rolled **per screen**, and the crew shares one tier roll per draft, 
 ### 2.7 Difficulty: the threat director owns it
 This is how the mode meets Stephen's requirement: it must stay hard, with tiered difficulty, new enemies, and scaling combined with `rules.rs`. **Coinfall has no difficulty maths of its own.** The threat director in [DIFFICULTY.md](DIFFICULTY.md) is the single owner of threat: it plans each night at dawn from a power measure, the schedule and the difficulty step. Coinfall only feeds it each writ's weight and its Greedmark events. Where this section and DIFFICULTY disagree, DIFFICULTY wins.
 
-**One hook owner.** Coinfall registers nothing on `EnemyManager.AddEnemies`. `rules.rs` keeps its player factor there, and the director has its own hooks beside it (DIFFICULTY §2). There is no Coinfall factor, contributor or blueprint append.
+**One hook owner.** Coinfall registers nothing on `EnemyManager.AddEnemies`. The player factor is applied there once: by `coop-rules` when the director is off, and inside the director's capped product when it is on (DIFFICULTY §2, §7). There is no Coinfall factor, contributor or blueprint append.
 
 **Each writ's weight is its Tithe.** Every writ carries a `power_weight` in the director's power points (DIFFICULTY §3.4). The director adds it to `P_card`, and that is the only way a writ raises threat.
 
@@ -171,7 +171,7 @@ Until the content pipeline delivers own-look kinds, these are Route A kinds: van
 
 A forced Surge overrides a Quiet night (the crew chose it) and does not move the regular Surge timer.
 
-**Stealers are never scaled.** At every step, stealers keep their `rules.rs` per-extra-player rate of 0 (multiplier ×1.0 at any crew size) and no director purchase targets crowns. Under the any-crown-loss rule, every extra stealer is an extra way to lose the run.
+**Stealers are never scaled.** At every step, stealers keep their `rules.rs` per-extra-player rate of 0 (multiplier ×1.0 at any crew size), no director purchase targets crowns, and crown carriers are never made elite or upgraded (DIFFICULTY §3.5). Under the any-crown-loss rule, every extra stealer is an extra way to lose the run.
 
 **One ladder.** The difficulty step is chosen with the Coinfall toggle when the campaign is created and is locked for that campaign (§2.8; DIFFICULTY §6). Each step adds one rule; the draft rules ride inside two of them:
 
@@ -189,7 +189,7 @@ Higher steps also print more Tithe pips per writ, because `k_up` rises.
 **One cap story** (DIFFICULTY §7 holds the maths):
 - Headcount: counted once. The player-count factor `Nf` (today in `rules.rs`, moving to a core service, ECOSYSTEM R4a) scales vanilla bodies in `AddEnemies` (capped by `max_multiplier` 2.0). The director uses one headcount curve, `e_N`, on both its target and its expected power, so crew size cancels out of pressure; it only tops up past the vanilla wave.
 - Writs: their threat enters through `follow`, which slows to a quarter past the step's knee `ceil` (1.35 to 1.5), so a card never becomes free. It is not under the headcount cap, so a 6-player crew still feels its draft pressure.
-- Whole product: `cap_total` (3.0) caps the whole multiplier on vanilla counts, the Very Hard dial included (Very Hard × player factor), and `entity_cap` caps live Greed. Credits past either cap become elites, not bodies.
+- Whole product: `cap_total` (3.0) caps the whole multiplier on vanilla counts, the Very Hard dial included (Very Hard × player factor). Credits it removes go back to the director, which spends them on new kinds and elites first. The director's extra enemies are limited only by `entity_cap` (160 live Greed), and only credits past that cap become elites alone (§7 Q16).
 
 **Pressure valves are all opt-in.** Greedmarks such as Greed's Wager and Many-Crowned Toll trade more pressure for power. Writs that shrink waves were dropped from the pool on purpose; the proposals had Scouts' Report, Portal Hiccups and Divided Night.
 
@@ -543,9 +543,9 @@ One list for both docs. Recommendations are in brackets.
 9. **Fixed ladder or free stack?** Only the six steps, or also let players stack single hardships (more enemies, shorter days, leaner harvest, tougher hides) on top of a step? [Fixed ladder for now.]
 10. **Unlocking and rewards.** Must each step be unlocked by clearing island 3 on the one below, and is the reward cosmetic only (a banner marker), or should higher steps also nudge writ odds up a little? [Unlock-gated; cosmetic only.]
 11. **Both-sides Surges.** Keep them in Hollow Moon, or move them later? They are the step most likely to feel unfair in two-player co-op. [Keep in Hollow Moon.]
-12. **Knight and Archer scaling.** Should Greed knights and archers scale with players at the regular rate (`rules.rs` today) or the boss rate (what the game uses)?
-13. **Roles.** Add a later layer of exclusive per-player **Role** writs (Warden, Hearthkeeper, Marshal, Huntmaster), with a Crown that wakes every held role's god?
-14. **Writ Stone.** The overlay opens automatically at dawn for launch. Do you also want the walk-up Writ Stone monument later?
+12. **Knight and Archer scaling.** Should Greed knights and archers scale with players at the regular rate (`rules.rs` today) or the boss rate (what the game uses)? [Boss rate (0.15), matching the game's own category; the director tops up any threat that leaves.]
+13. **Roles.** Add a later layer of exclusive per-player **Role** writs (Warden, Hearthkeeper, Marshal, Huntmaster), with a Crown that wakes every held role's god? [Yes, later: after the launch set has been played in co-op, never in the launch set.]
+14. **Writ Stone.** The overlay opens automatically at dawn for launch. Do you also want the walk-up Writ Stone monument later? [Yes, later, when the content pipeline can place world objects; the overlay stays as the fallback.]
 15. **How spiky are Surges?** Under any-crown loss the worst night decides the run. The sim's default makes a Surge about 1.3× a normal night (`surge_spend` 0.25). A 0.4 spend is more dramatic but ends runs sooner: the Dusk reference crew first hits the losing line at night 60, and the Last Light strong crew at night 45 (DIFFICULTY-SIM variants table). [0.25 for the first playtests, then judge by feel.]
 16. **Late wave size.** Vanilla counts are capped at ×3.0, but the director's extra purchases are bounded only by the live-enemy cap (160). In the sim, waves on nights 30-60 are about 4-7× a Normal vanilla wave at 2 players and up to 16× at 8. If that reads as a flood, the lever is spending more of the director's credits on elites instead of bodies (a lower overflow threshold, §3.5 step 5 in DIFFICULTY). [Keep it, and watch the first long runs.]
 17. **Last Light reach.** On Last Light a normal (reference) crew first hits the losing line around night 25, early on island 2; only a strong crew climbs to about night 50. Is that the intended top step, or should a normal crew get past island 2? [Keep: Last Light is for strong crews.]
