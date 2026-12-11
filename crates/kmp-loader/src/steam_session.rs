@@ -682,6 +682,9 @@ unsafe fn join_now(rt: &Runtime, lobby: u64) {
         s.prejoin = None;
         s.allow_join = lobby;
     });
+    // The game's JoinLobby set LobbyProcessing before the held call reached us, and it returns
+    // at once while that flag is set: clear it, or the re-run join never reaches Steam.
+    set_lobby_processing(rt, false);
     let r = match platform(rt) {
         Some(pm) => {
             let mut id = lobby;
