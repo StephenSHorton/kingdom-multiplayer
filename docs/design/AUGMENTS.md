@@ -1,0 +1,546 @@
+# AUGMENTS: Coinfall, a draft-a-card mode for Kingdom Two Crowns
+
+Status: design, 2026-12-11. Nothing here is built.
+
+Sources:
+- `research/AUG-MECHANICS.md` (genre mechanics, and the list of Riot things we must not copy);
+- `research/AUG-HOOKS.md` (hook points, build 27314101);
+- `docs/design/AUGMENTS-REQUIREMENTS.md` (Stephen: the mode must stay hard, with tiered difficulty, new enemies, and scaling combined with `rules.rs`);
+- `docs/design/ECOSYSTEM.md` (core loader, mod API, content packs, MCP);
+- three card-pool proposals ("Banner & Edict", "Coinfall", "Writs of the Realm"), merged here.
+
+Hook labels (CONFIRMED / INFERRED) and offsets are as AUG-HOOKS gives them.
+
+**Originality.** We take only the genre's mechanics: draft 1 of N, rarity tiers, rerolls, banish, tag thresholds, curse-then-blessing trades and slot caps. The mod's name, card names, tier names, text, numbers, cadence and art are all our own. AUG-MECHANICS §11 lists what we avoid. This doc does not use:
+- a free once-per-card reroll;
+- the "first two screens can't both be low" rule;
+- 2/3/4 set thresholds;
+- the Silver/Gold/Prismatic tier trio;
+- level-based cadence;
+- any Riot name.
+
+---
+
+## 1. Pitch and name
+
+**Plain English.** Every dawn after the kingdom earns it, each monarch is offered three royal **writs**: cards that bend Kingdom's rules. Examples: archers that loose burning arrows under a blood moon, fields that burst at the start of autumn, vagrants who turn up already holding a tool, a steed whose power comes back twice as fast. You take one, and the crew also chooses one writ for the whole kingdom.
+
+Writs carry **Banners** (Yew, Sheaf, Bastion, Saddle, Bounty, Camp). Hold enough of one Banner and an old god wakes for it. A run builds into an archer realm, a farm empire, a wall fortress or a portal-hunting raid.
+
+Greed watches every writ you take. Each pick makes the nights harder, on top of the player-count scaling, and every writ shows on its face how much harder (its **Tithe**). One system decides all of this: the threat director in [DIFFICULTY.md](DIFFICULTY.md). Some writs, the **Greedmarks**, are deals: take the curse now and get a stronger reward later. The aim is to feel that you are just keeping up, never to feel safe.
+
+**Name candidates (all ours):**
+
+| Name | Card noun | Why | Note |
+|---|---|---|---|
+| **Coinfall** (recommended) | writ | Short. It says what Kingdom is: coins falling from your purse. It also works as the mode toggle ("play with Coinfall"). | Prior use not checked (§7 Q1) |
+| Writs of the Realm | writ | Clear and royal. | Long for a mode name |
+| The Crown's Whim | whim | Playful, and fits the chaos cards. | Weaker on the build-around identity |
+
+**Vocabulary used in the rest of this doc:**
+- **Writ**: a card.
+- **Tiers**: **Copper** (common), **Gem** (rare) and **Crown** (top tier, offered only when its gate is met). **Greedmark** is a trade-off card, offered as an optional extra card on a screen.
+- **Banners**: the archetype tags. **Crew** is the co-op tag, **Meta** marks draft-rule writs, and **Night** marks blood-moon cards.
+- **Greed's Tithe** (Tithe for short): the threat a writ adds, printed on its face as pips. It is the writ's weight in the threat director's power measure (DIFFICULTY §3.4), shown, not a second charge.
+- **Difficulty step**: one rung of the ladder **Dusk, Nightfall, Gloam, Blackwater, Hollow Moon, Last Light** (DIFFICULTY §6, which calls them tiers; config `[director] tier`). In this doc "tier" alone always means a writ's Copper/Gem/Crown tier.
+
+---
+
+## 2. Draft rules
+
+### 2.1 When drafts happen
+Drafts open only at **dawn**: after the host's `Kingdom.OnDayStart`, right after the day banner (`InterfaceOverlay.StartDayCounterShow`). They never open at night or during a blood moon. The triggers are:
+
+| Trigger | Hook | Label |
+|---|---|---|
+| **Landing**: the first dawn on each island (the opening pick, which sets a direction) | `Game.SetCurrentLand`; on island 1, the first `OnDayStart` | CONFIRMED signature |
+| **Blood moon survived** (the dawn after one) | `EnemyManager.OnRedMoonStart` sets a flag; the next `OnDayStart` consumes it | CONFIRMED subscribable |
+| **Portal destroyed** (the next dawn) | post on `Portal.Crumble` | CONFIRMED signature; callers to check |
+| **First dawn of winter** (help before the squeeze) | `Director.OnSeasonChange` | CONFIRMED |
+| **Drought guard**: 5 dawns pass on an island with no draft | `Director.CurrentIslandDays` | CONFIRMED getter |
+
+- Owed drafts **queue**. Only one draft opens per dawn; the rest wait for the next dawn.
+- A draft stays open all day. At dusk an unpicked screen closes and its pick carries to the next dawn. It is never lost.
+- This gives roughly 4-6 drafts per island, depending on how aggressively the crew plays (portals and blood moons speed up drafts).
+
+### 2.2 What one draft gives
+- **Personal screen**: 3 writs per player, drawn from cards with P (personal) or A (area) scope.
+- **Crew screen**: 3 writs of K (kingdom) scope, one screen for the whole crew. Section 2.6 says who picks.
+- **Solo**: you get both screens and make both picks.
+- **Skip** is always offered on a screen. It pays 3 coins, spawned at your feet by the host's `CurrencyManagerExt.SpawnCurrency` (1 coin from Blackwater, nothing at Last Light; §2.7).
+- **Greedmark**: 20% of screens show one Greedmark as an optional 4th card (35% from Blackwater). Never on the opening pick.
+
+**How a screen is built.** Two cards are **pulled**: weighted ×2 toward Banners the player (personal screen) or the kingdom (crew screen) already holds. One card is **wild**: from a Banner not yet held, or a bridge writ you qualify for. A build forms without locking anyone in.
+
+### 2.3 Tier odds that shift over a run
+The tier is rolled **per screen**, and the crew shares one tier roll per draft, so everyone reacts to "a Crown screen!" together. The numbers below are our own starting shape for tuning.
+
+| | Island 1 | Island 2 | Island 3+ |
+|---|---|---|---|
+| Opening pick | Copper | Copper 70 / Gem 30 | Copper 50 / Gem 50 |
+| Later drafts | Copper 70 / Gem 30 | Copper 55 / Gem 45 | Copper 40 / Gem 60 |
+| Crown screen chance (only when at least 3 Crown writs have their gates met for that screen) | 10% | 15% | 20% |
+
+- **Sequence guard**: each island draws its tier order from a small hand-made set of sequences instead of independent rolls. Every sequence has a Gem screen within its first 3 drafts.
+- **Pity**: +10% Gem chance for each Copper screen in a row. It resets when a Gem screen appears. There is no pity at Last Light.
+- **Gates**: a Crown writ shows only when its printed gate is met (a Banner count, a statue activated, a hermit housed, a portal destroyed). Unmet gates are shown greyed in the Banner tracker, so players can chase them.
+- **Bonus Crown screens** come only from quests and Greedmarks.
+
+### 2.4 Rerolls and banish
+- **Reroll**: swap any one card on your screen. Each player gets **1 free reroll per draft** to use on any card. After that, rerolls cost coins: 2, then 3, then 5 (each +1 from Blackwater). The price resets at the next dawn.
+- **Gem gamble**: pay 1 gem to reroll the **whole screen one tier up**. If a Crown screen is not allowed yet (no gates met), it rolls Gem plus one Greedmark instead.
+- **Banish**: pay 1 gem to remove a card from your pool for the reign (on the crew screen, from the kingdom pool). It is how players steer a build.
+
+### 2.5 Stacking, caps and exclusions
+- **No duplicate writs per reign.** The one exception is Borrowed Writ (#55).
+- **Personal hand cap: 7.** When full, taking a new personal writ means retiring one. A retired writ's Banner count drops, and its Tithe leaves the director's power measure at the next dawn, because its power is gone.
+- **Kingdom writs have no slot cap.** Their full Tithe counts instead (section 2.7).
+- **Banner thresholds: 3 = Raised, 5 = Full.**
+  - Your count is the kingdom writs of that Banner plus your own personal ones.
+  - Kingdom-wide threshold bonuses use the kingdom count plus the personal count of the player who holds most of that Banner. Two players holding 2 each do not make 4.
+  - Kingdom writs come at one per draft whatever the crew size, so more players do not reach thresholds faster.
+- **Blessing bonuses** answer `Activated` through a postfix on `CampaignSaveData.GetDeityStatus` (CONFIRMED readers). The vanilla save is never written. Knight and Pike blessings also call `Kingdom.ActivateStatueBuffForCollection`. Every blessing has a **fallback** for when that statue is already active, so a bonus is never dead.
+- **Hard caps from all sources:**
+  - archer cooldown reduction: 35%;
+  - wall bonus HP from writs: +60%;
+  - every coin or gem generator has a per-day, per-night or per-island cap, and that cap is **divided by the player count, rounded up**, where the writ is kingdom-wide.
+- **Exclusions**: the pairs in the table below are never offered together, and the first holds the slot.
+
+| Writ | Excluded with |
+|---|---|
+| Red Sky Embers (#4) | Ashen Vigil (#9) |
+| Crown Guard (#50) | any other crown-loss canceller |
+| Herald's Spurs (#30) | Fresh Legs (#31) |
+
+- **Readability**: at most 3 writs tagged **Loud** in the kingdom at once. Effects fire on events (dawn, hit, recruit, blood moon), not as always-on auras. Each Loud trigger gets one pixel-art flash and one sound.
+
+### 2.6 Co-op: who picks what
+- **Personal writs** affect my monarch, my steed, my wallet, or an area around me. Each player picks their own, **simultaneously**, on their own screen. The tier is the same for everyone.
+- **Kingdom writs**, recommended rule: a **coin vote with a rotating tie-break.**
+  - Each monarch votes by holding pay on an offer. Voting costs 1 coin, which is lost.
+  - Ties go to the **Crown Holder**, a slot that rotates one step each draft.
+  - If nobody has voted by dusk, the Crown Holder's highlighted card wins. If there is none, the first card wins.
+  - A config switch can make the host decide alone (`coinfall.crew_pick = "vote" | "host" | "rotate"`).
+- **The host rolls every offer** with its own seeded RNG (never `UnityEngine.Random`), validates each pick and confirms it to all peers. Clients send only "slot X picked offer k".
+- **Late join**: a joining player gets the reign's pick list in join catch-up, and their owed personal picks at the next dawn.
+- **Solo**: one player makes both picks. Writs marked multiplayer-only are not offered in solo. Every other writ states its solo behaviour in the table.
+
+### 2.7 Difficulty: the threat director owns it
+This is how the mode meets Stephen's requirement: it must stay hard, with tiered difficulty, new enemies, and scaling combined with `rules.rs`. **Coinfall has no difficulty maths of its own.** The threat director in [DIFFICULTY.md](DIFFICULTY.md) is the single owner of threat: it plans each night at dawn from a power measure, the schedule and the difficulty step. Coinfall only feeds it each writ's weight and its Greedmark events. Where this section and DIFFICULTY disagree, DIFFICULTY wins.
+
+**One hook owner.** Coinfall registers nothing on `EnemyManager.AddEnemies`. `rules.rs` keeps its player factor there, and the director has its own hooks beside it (DIFFICULTY §2). There is no Coinfall factor, contributor or blueprint append.
+
+**Each writ's weight is its Tithe.** Every writ carries a `power_weight` in the director's power points (DIFFICULTY §3.4). The director adds it to `P_card`, and that is the only way a writ raises threat.
+
+| Source | `power_weight` (default) |
+|---|---|
+| Copper writ | 3 |
+| Gem writ | 6 |
+| Crown writ | 10 |
+| Writs printed "Tithe +5" (Ashen Vigil #9, Tithe Barn #14, Slow Mend #42) | tier default + 5 |
+| Each Raised Banner (kingdom count, §2.5) | +4, on the kingdom |
+| Each Full Banner | +8, on the kingdom |
+| Greedmark writ | 0: its curse is a director event (below) |
+
+- **Count once.** The weight covers only the part of a writ's effect the director can't already see in units, walls and steeds (DIFFICULTY §3.3). A writ that hands out archers is not weighted for them.
+- **Kingdom and personal.** Kingdom writs count in full. Personal writs count for their holder, clipped by the carry guard (1.5× the crew's mean personal weight). Headcount is handled once, by the director's `e_N`, so there is no crew-average division.
+- **Timing.** A writ works the moment it is picked. It enters the power measure at the next dawn, smoothed (`P_lag`, EMA α 0.5), so the reward is felt before the bill arrives. A retired writ leaves the measure.
+- Per-card weights are overridden in the writ's TOML (§5.3). The numbers are provisional and are refit with the director (DIFFICULTY §9).
+
+**What the card face shows.** Tithe pips = `round(k_up[step] × power_weight / 1.5)`: exactly the share the director passes through to threat at the current step, shown before the pick. At Dusk that is Copper 1, Gem 2, Crown 3 (a Tithe +5 Crown shows 5). At Last Light it is 2, 3 and 5. Next to the pips sits the silhouette of the enemy kind the writ's Banner makes likelier (below). Greedmarks show their event glyph (a Surge mark) instead of pips.
+
+**Banners steer what Greed sends.** A writ's Banner sets its default `threat_tags`, and the director counter-weights its purchases toward the kinds that beat the crew's strongest axis (DIFFICULTY §3.5, §5.2). This replaces the old "counter-enemies against Full Banners" rule and runs at every step, at no more than ×1.75 weight per kind:
+
+| Banner | `threat_tags` | Kinds made likelier |
+|---|---|---|
+| Yew | archer, tower | Shieldbearer, Hookflyer |
+| Sheaf | economy | Pilferer |
+| Bastion | wall | Sapper, Slinger |
+| Saddle | monarch, steed | Dusk Runner |
+| Camp | army | Splitter |
+| Bounty | army | Splitter, Broodmother |
+| Crew, Meta, Night | none of their own; a writ may set tags in its TOML | none |
+
+Until the content pipeline delivers own-look kinds, these are Route A kinds: vanilla Greed with changed numbers and behaviour and a palette recolour (DIFFICULTY §5.1).
+
+**Greedmarks are director events.** A Greedmark's price is a change to the director's night plan, never a raw extra wave. Where the proposals called the game's own `Director.ScheduleWaveToday` (the vanilla wave scheduler, not the threat director), the threat director now forces a **Surge** night instead (DIFFICULTY §4.1): telegraphed on the omen banner, spending the bank like any Surge, and counted once in its stress and log.
+
+| Greedmark | Director event |
+|---|---|
+| Greed's Wager (#61) | Tonight becomes a forced Surge. The pick re-plans tonight once and re-sends the forecast (drafts close at dusk, so this always happens by day). |
+| Many-Crowned Toll (#62) | For the rest of the island, `m_night` is ×1.15 on every night, whatever the crew size. Headcount already enters through the extra Crown writs each player takes, so the curse itself never scales with N. |
+| Mystery Purse (#63) | Tonight and tomorrow night are forced Surges. |
+| Marked Gem (#52) | When the same monarch holds the gem at 2 dawns in a row, that night is a forced Surge. |
+
+A forced Surge overrides a Quiet night (the crew chose it) and does not move the regular Surge timer.
+
+**Stealers are never scaled.** At every step, stealers keep their `rules.rs` factor of 0 and no director purchase targets crowns. Under the any-crown-loss rule, every extra stealer is an extra way to lose the run.
+
+**One ladder.** The difficulty step is chosen with the Coinfall toggle when the campaign is created and is locked for that campaign (§2.8; DIFFICULTY §6). Each step adds one rule; the draft rules ride inside two of them:
+
+| Step | Its one new rule | What it changes in the draft |
+|---|---|---|
+| Dusk (default) | base: Very Hard dials, director on | none |
+| Nightfall | slope | none |
+| Gloam | quality (two-modifier elites) | none |
+| Blackwater | economy squeeze | rerolls +1 coin each; skip pays 1 coin; Greedmarks on 35% of screens |
+| Hollow Moon | behaviour | none |
+| Last Light | endgame | no pity counter; skip pays nothing |
+
+Higher steps also print more Tithe pips per writ, because `k_up` rises.
+
+**One cap story** (DIFFICULTY §7 holds the maths):
+- Headcount: the `rules.rs` factor `Nf` is counted exactly once. It scales vanilla counts in `AddEnemies` and is capped by `max_multiplier` (2.0). The director puts the same `Nf` on its target, so it only tops up.
+- Writs: their threat enters through `follow`, which is clamped by the step's `ceil` (1.35 to 1.5). It is not under the headcount cap, so a 6-player crew still feels its draft pressure.
+- Whole product: `cap_total` (3.0) caps the mod's multiplier on vanilla counts, and `entity_cap` caps live Greed. Credits past either cap become elites, not bodies.
+
+**Pressure valves are all opt-in.** Greedmarks such as Greed's Wager and Many-Crowned Toll trade more pressure for power. Writs that shrink waves were dropped from the pool on purpose; the proposals had Scouts' Report, Portal Hiccups and Divided Night.
+
+**Readout.** Each writ shows its Tithe pips. The draft overlay's header shows the kingdom's total Tithe in the same pips. Tonight's threat is the director's omen banner at the castle (DIFFICULTY §4.4), so there is one readout for the night, not a second meter.
+
+### 2.8 Mode toggle
+- **Opt-in per campaign, not always on.**
+  - The choice is made when a campaign is created. Until a menu option exists, it comes from `[coinfall] enabled` and `[director] tier` (the difficulty step, 0 = Dusk to 5 = Last Light) in kmp.toml.
+  - Both are then stored in the campaign's sidecars (Coinfall's and the director's) and are fixed for that campaign.
+  - A step above Dusk must be unlocked first, by clearing island 3 on the step below (DIFFICULTY §6). Unlocks live in the mod's own profile file; a config key lifts the lock for testing.
+- **In co-op the host's campaign decides.** The setting is tagged `sim` (ECOSYSTEM §2.5.7), so clients take it from the host and it is locked during a session.
+- **Turning Coinfall off** leaves a vanilla-clean save. Every effect is re-derived from the sidecar at load (section 5.5).
+
+---
+
+## 3. Card pool (60 writs)
+
+**Column key**
+- **Diff** (difficulty to build):
+  - S = stat tweak;
+  - B = behaviour hook;
+  - N = new content or new primitives.
+- **Scope**:
+  - P = personal (applied on the owner's machine);
+  - A = area around a monarch (applied on the host);
+  - K = kingdom (applied on the host);
+  - All = must apply the same on every peer.
+- **Set**:
+  - **L** = launch set: only CONFIRMED hooks, stat writes and behaviour hooks; no AUG-HOOKS §14 unknowns; no ScriptableObject writes; no new movement targets; no `Buffable` clones; no new art.
+  - **Later** = needs a live check of an INFERRED hook, co-op plumbing (M7), or content from the ecosystem pipeline.
+- **Reapply**: per-instance field writes are reapplied on the unit's `OnEnable` / `Character.Promote` / `PayableUpgrade.OnPayableUpgraded`, and prefab writes are restored on campaign exit (section 5.4). This is not repeated in every row.
+
+### 3.1 Banner of the Yew (archers, towers)
+
+| # | Name | Tier | Text | Effect | Hooks | Diff | Scope | Solo | Set |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | Fletcher's Due | Copper | Archers draw faster. | `Archer._cooldownReduction` +0.15 (archer cooldown cap group, 35%) | Archer 0x1B0 (C) | S | K | same | **L** |
+| 2 | Tall Watch | Copper | Tower archers see further. | `Archer.towerShootRange` ×1.3 | Archer 0x64 (C); `ArrowAttack.get_Range` may cap real reach (I) | S | K | same | **L** |
+| 3 | Glancing Shafts | Gem | Arrows glance off and strike again. | `Arrow.canBounce` = true in a post on `Arrow.OnEnable` | Arrow 0x2D, `OnEnable` 0x1BF8D70 (C) | S | K | same | **L** (live check: bounce must not hit our own units) |
+| 4 | Red Sky Embers | Gem, Night | Under a blood moon, every arrow burns. | Flag set on `OnRedMoonStart` and cleared on `ClearRedMoon`; while set, `Arrow.OnEnable` post sets `isFireArrow`, `damagePerTick` 1, `damageTicks` 3 | OnRedMoonStart, ClearRedMoon, Arrow 0x2E/0x30/0x34 (C) | B | K | same | **L** (live check: fire vs own farms and forest) |
+| 5 | Steady Hand | Copper | More perfect shots. | `perfectArrowProbability` +0.15, capped at 0.6 | Archer 0x78 (C) | S | K | same | Later: ready, but held as the partner of #6 |
+| 6 | Ember Fletching | Gem | Perfect arrows catch fire. | Perfect shot → fire arrow (as #4) | Arrow (C); telling a perfect shot from the `Archer.Shoot` path (I) | B | K | same | Later |
+| 7 | Murder Holes | Gem, Yew+Bastion | Tower archers shoot as if a knight stood by. | Tower archers' `shootCooldownTime` := `shootCooldownWithKnightTime`; counts toward the 35% cap | Archer 0x4C/0x58 (C); telling a tower archer from others (I) | S | K | same | Later |
+| 8 | Huntsman's Share | Copper, Yew+Sheaf | Game pays better. | `Deer.numCoinsDropped` +1; at most 6 bonus coins a day ÷ N | Deer 0x20 (C); daily counter | S | K | same | Later |
+| 9 | Ashen Vigil | Crown (gate: Yew 3+ or Archer statue) | When the moon bleeds, the towers never break. | During a blood moon: all arrows burn (as #4) and archers' `fleeRange` = 0; Tithe +5 | as #4, Archer 0x60 (C) | B | K | same | Later |
+
+### 3.2 Banner of the Sheaf (farms, economy)
+
+| # | Name | Tier | Text | Effect | Hooks | Diff | Scope | Solo | Set |
+|---|---|---|---|---|---|---|---|---|---|
+| 10 | Deep Furrows | Copper | Fields yield more. | `Farmland.coinYield` +1 on live farmland and on `Holder.farmlandPrefab` | Farmland 0x24 (C) | S | K | same | **L** |
+| 11 | Another Acre | Copper | Each farmhouse tills one more field. | `Farmhouse.maxFarmlands` +1 | Farmhouse 0x24 (C) | S | K | same | **L** |
+| 12 | Keen Sickles | Copper | Farmers work faster. | `Farmer._farmTime`, `_forageTime` ×0.75 | Farmer 0x3C/0x40 (C) | S | K | same | **L** |
+| 13 | Harvest Feast | Gem | The first dawn of autumn, every field bursts. | `Farmland.EmpowerFarmland` on every farmland when the season turns to Autumn | `Director.OnSeasonChange`, `EmpowerFarmland` 0x1A8B2F0 (C) | B | K | same | **L** |
+| 14 | Tithe Barn | Crown (gate: Sheaf 3+ or Farmer statue) | Fields pay the crown at dawn. | At `OnDayStart`, spawn 1 coin by each monarch per 2 working farmlands, at most 6 per player; does not scale with #10; Tithe +5 | OnDayStart, SpawnCurrency 0x19D1250 (C) | B | K | same | **L** |
+| 15 | Winter Larder | Gem | Winter doesn't starve the realm. | `PopulationController.CanSpawnWinterCritters` answers true; berry respawn ×0.5 in winter | OnSeasonChange (C); bush 0x70 (C); whether fields farm in winter (I) | B | K | same | Later |
+| 16 | Hearthkeeper's Writ | Copper | The field you stand on at dawn is blessed. | At dawn, `EmpowerFarmland` on the farmland nearest each holder; farmers within 15 u get `_farmTime` ×0.75 while you are near | OnDayStart, EmpowerFarmland (C); proximity sweep | B | A | same | Later (needs the proximity sweep) |
+
+### 3.3 Banner of the Bastion (walls, builders, pikes, knights)
+
+| # | Name | Tier | Text | Effect | Hooks | Diff | Scope | Solo | Set |
+|---|---|---|---|---|---|---|---|---|---|
+| 17 | Mortared Stone | Copper | Walls are tougher. | `Wall.bonusHitPointsMultiplier` +0.25 on live walls and `Holder.wallPrefabs` / `hornWallPrefabs` (writ cap +60%) | Wall 0x48, upgrade event (C) | S | K | same | **L** |
+| 18 | Quick Mortar | Copper | Builders build and mend faster. | `Worker.workSpeedMultiplier` ×1.3; `Wall.repairRate` ×1.5 | Worker 0x44, Wall 0x40 (C) | S | K | same | **L** |
+| 19 | Muster Horn | Gem | Knights lead more men. | `Knight._numAdditionalChargeFollowers` +2, `_maxArchers` +1 | Knight 0xA0/0xB0 (C) | S | K | same | **L** |
+| 20 | Oath of Spear and Shield | Crown (gate: Bastion 3+ or Knight statue) | The old gods of knight and pike wake. | Knight and Pike blessings through the `GetDeityStatus` postfix plus `ActivateStatueBuffForCollection`; fallback if already active: `Knight._slashCooldown` ×0.8 | 0x1F18A60, 0x1BB8650 (C) | B | All (deity readers) | same | **L** |
+| 21 | Hedge of Pikes | Copper | Each wall holds one more pikeman. | `Kingdom.maxPikemenPerWall` +1 | Kingdom 0x58 (C) | S | K | same | Later: ready; held so the launch set stays small |
+| 22 | Angry Carpenters | Copper, Loud | Builders fight back. | `Worker.canAttack` = true, `attackDamage` raised to the farmer's level; `fleeRange` kept so builders still run from big Greed | Worker 0x12C/0x140/0x3C (C) | S | K | same | Later (live check: builders must not die en masse) |
+| 23 | Grudge Stones | Gem | A wall that survives a night of blows hardens. | At dawn, each wall damaged that night gets `bonusHitPointsMultiplier` +0.1 (up to +0.5); resets on upgrade | OnDayStart, `Damageable.ReceiveDamage` filtered to walls (C) | S+B | K | same | Later |
+| 24 | Warden's Writ | Gem | Walls near you mend themselves at night. | Dusk to dawn: the wall nearest you (within 12 u) gets `repairRate` ×3; builders within 12 u `workSpeedMultiplier` +50%; restored when you leave | Wall, Worker (C); `OnDayPhaseChange`; proximity sweep | B | A | same | Later |
+| 25 | Bellwall | Gem | Rear at a wall: it cannot break for 6 seconds. Once per night. | Owner: a rear near a wall (`Player._rearingTimer`) sends a request; host sets that wall's per-instance `Damageable._isInvulnerable` for 6 s (never the static `InvunerableWalls`) | Player 0x1F0, Damageable 0x100 (C); O→H message | B | P (host side H) | same, no message | Later |
+| 26 | The Unbroken Line | Crown (gate: Bastion 3+) | The first wall to crumble each night snaps back. | The first time a night's wall HP falls under `minimumIntactHitPoints`, restore it to max; knights within 15 u get a 10 s cloned `DamageInvulnerability` buff | ReceiveDamage (C), `Buffable.ActivateBuff` with a clone (one buff per type, I) | B | K | same | Later |
+| 27 | Tantrum Walls | Crown, Loud | A wall that breaks bursts outward. | A wall at 0 HP deals heavy damage to the Greed within 3 u | ReceiveDamage (C); radius-damage helper and a burst effect | N | K | same | Later (content) |
+
+### 3.4 Banner of the Saddle (monarch and steed, mostly personal)
+
+| # | Name | Tier | Text | Effect | Hooks | Diff | Scope | Solo | Set |
+|---|---|---|---|---|---|---|---|---|---|
+| 28 | Long Stride | Copper | Your steed tires slower. | All four stamina rates (walk, run, glide, stand) ×0.7, so which one is read does not matter; reapply on `Player.Ride` | Steed 0x17C-0x188, Ride 0x1DD5CB0 (C) | S | P | same | **L** |
+| 29 | Open Hand | Copper | You pay faster. | `Player.timeBetweenCoins`, `timeBeforeTransaction` ×0.6 | Player 0x40/0x48 (C) | S | P | same | **L** |
+| 30 | Herald's Spurs | Gem | Your steed's power returns twice as fast and costs no stamina. | On every ability of your steed: `SteedAbility._cooldown` ×0.5, `_staminaCost` = 0; a `DropCoins` steed has `_numCoinsDropped` capped at 3 per use | SteedAbility 0x2C/0x20, DropCoins 0x60 (C) | S | P | same | **L** |
+| 31 | Fresh Legs | Copper | Your steed recovers quickly. | `tiredDuration`, `eatDuration` ×0.5 | Steed 0x1C0/0x1B4 (C) | S | P | same | Later (excluded with #30) |
+| 32 | Borrowed Gait | Gem, Loud | Each dawn your steed learns another steed's trick. | At dawn, add one ability from an allow-list of `SteedAbility` subclasses (for example Spit, Wheelie, Glide) to the ridden steed; it replaces yesterday's | `Steed.steedAbilities` 0x400 (C); adding an ability at runtime (I) | N | P | same | Later |
+| 33 | Coin Comet | Gem, Loud | Hold pay while galloping to hurl a coin far ahead. | A long press while galloping throws one coin about 12 u forward; it can recruit a vagrant it hits but never pays a payable; once every 3 s | `UpdatePayState` 0x1DDEFC0 (C); a coin launch (new) | N | P | same | Later |
+| 34 | Courier's Crown | Crown (gate: Saddle 3+ personal) | Your steed rallies the units it passes. | A second ability: `BuffUnitsSteedAbility` with a cloned MovementSpeed buff, added to the steed | Steed abilities (I), Buffable (I) | N | P | same | Later |
+| 35 | Herald's Gallop | Gem | Gallop past a unit carrying coins and it pays its taxes on the spot. | Archers, builders and farmers within 2 u of a galloping monarch call `TryToPayTaxes` | `Wallet.TryToPayTaxes` 0x211E060 (C); how payment reaches the monarch (I) | B | P (host side H) | same | Later |
+
+### 3.5 Banner of the Camp (vagrants, recruitment, population)
+
+| # | Name | Tier | Text | Effect | Hooks | Diff | Scope | Solo | Set |
+|---|---|---|---|---|---|---|---|---|---|
+| 36 | Open Gates | Copper | More wanderers seek your court. | `BeggarCamp.maxBeggars` +1 per camp (+1 more per player beyond 2); `spawnInterval` ×0.75 | BeggarCamp 0x20/0x24 (C) | S | K | +1 | **L** |
+| 37 | Hand-Me-Downs | Gem | Some recruits arrive already holding a tool. | 25% of recruits get `Character.Promote(tool)` again at once with a random tool among bow, hammer and scythe; at most 3 a day ÷ N | post on `Beggar.HandleOnPickupPlayerCurrency` 0x1E2EEE0, `Promote(tool)` 0x2462B30 (C) | B | K | same | **L** |
+| 38 | Self-Hire | Copper | At dawn, one vagrant per camp hires themselves. | At `OnDayStart`, the beggar nearest each camp is promoted to villager | OnDayStart, `Promote(tag)` 0x2462670 (C); which beggar belongs to which camp (nearest, I) | B | K | same | Later |
+| 39 | Chain Gang | Gem | Recruit a vagrant and the one beside them joins too. | After a recruit, the nearest other vagrant within 3 u is promoted too, once per coin | post on `HandleOnPickupPlayerCurrency` (C) | B | K | same | Later |
+| 40 | Press Gang | Gem | Vagrants you call come armed. | A vagrant you recruit is promoted with the nearest stocked shop's tool, and that shop item is used up | HandleOnPickupPlayerCurrency (player argument I); shop item consumption path (I) | B | P (host side H) | same | Later |
+
+### 3.6 Banner of the Bounty (Greed hunting, portals)
+
+| # | Name | Tier | Text | Effect | Hooks | Diff | Scope | Solo | Set |
+|---|---|---|---|---|---|---|---|---|---|
+| 41 | Portal Breakers | Copper | Knights hit portals harder. | `Knight._portalDamage` ×1.5 | Knight 0x58 (C) | S | K | same | **L** |
+| 42 | Slow Mend | Gem | Broken portals take longer to return. | `Portal.rebuildDays` +2, a field write only (never `PortalData.rebuildTimeRemaining`, which is saved); Tithe +5 | Portal 0x80 (C) | S | K | same | **L** |
+| 43 | Gem Hound | Gem | A crumbling portal leaves a gem. | Post on `Portal.Crumble`: the host spawns 1 gem there, once per portal per island (counter kept in the sidecar) | Crumble (C signature), SpawnCurrency (C) | B | K | same | Later (check Crumble's callers) |
+| 44 | Bounty Coin | Copper | Slain Greed sometimes drop coin. | 20% per Greed killed: 1 coin at its death point, at most 8 a night ÷ N | `ReceiveDamage` filtered to Enemy deaths (death detection I) | B | K | same | Later |
+| 45 | Outrider's Mark | Gem, Saddle+Bounty | Ride past a portal by day and its next wave comes slower. | `Portal._spawnInterval` ×2 for that portal until dawn | UpdateActionState (O), Portal 0x13C (C) | B | P (host side H) | same | Later |
+| 46 | Greedbane Vow | Crown (gate: a portal destroyed on this island) | Every portal you break hardens the realm. | Per portal destroyed on this island: arrow `hitDamage` +1 and knight wallet capacity +1 (knight armour is coins, I), up to +3; resets on a new island | Arrow 0x24 (C), Knight wallet (I), Crumble (C signature) | B | K | same | Later |
+| 47 | Sworn Errand | Gem, Quest | Break a portal with two crowns present: the realm is rewarded. | A portal crumbles with 2+ monarchs within 20 u → an immediate Crown screen for everyone | Crumble (C signature); proximity | B | K | you within 10 u | Later |
+
+### 3.7 Crew writs (co-op; most are multiplayer-only)
+
+| # | Name | Tier | Text | Effect | Hooks | Diff | Scope | Solo | Set |
+|---|---|---|---|---|---|---|---|---|---|
+| 48 | Night Watch | Gem | One crown keeps the watch each night. | The host names a rotating Watch each night: archers within 15 u of the Watch get `perfectArrowProbability` +0.2; 3 coins at dawn if no wall fell | Archer 0x78 (C); wall tracking; `InterfaceOverlay.AddNotification` | B | K | you are always the Watch, reward 2 | Later |
+| 49 | Two Flanks | Gem | Hold both flanks and every archer sees further. | At night, with a monarch outside the castle on each side: archer `shootRange`, `towerShootRange` +25%; latched once per night phase | Archer 0x5C/0x64 (C); sweep | S+B | K | the bonus goes to the flank you are not on | Later |
+| 50 | Crown Guard | Crown | Crowns that stand together do not fall. | Once per island, the first crown loss of a monarch who has another monarch within 6 u is cancelled; they are knocked back and immobilized for 2 s | pre-hook on `Player.LoseCrown` with host confirmation; the any-crown-loss rule in `rules.rs` | B | K | once per reign | Later (§7 Q4) |
+| 51 | Shared Charge | Gem | Your steed's call echoes through your companion's. | Activating your steed ability within 12 u of another monarch fires theirs too, at no cost; an echo is never echoed again | post on `SteedAbility.Activate` 0x20171A0 (C); O→O message | B+N | P | multiplayer only | Later |
+| 52 | Marked Gem | Greedmark, Quest | A marked gem must change hands every dawn. | One monarch carries a marked gem; the same holder at 2 dawns in a row → that night is a forced Surge (director event, §2.7); once everyone has held it → a free Crown screen | director forced Surge (DIFFICULTY §4.1); gem tracking (new) | N | K | multiplayer only | Later |
+| 53 | Swap Meet | Copper | At dawn, the richest monarch tosses coins to the poorest. | The host compares the wallet counts clients send; 3 coins come out of the richest wallet (on its owner's machine) and are spawned by the poorest | `SendWalletCurrencyCount`, `RemoveCurrency`, SpawnCurrency (C) | B | K | multiplayer only | Later |
+| 54 | Muster Bell | Gem | When every crown rings the bell, the kingdom rallies. | At dusk, if every monarch is in the castle radius: knights and archers get a 40 s attack-cooldown buff | `Buffable.ActivateBuff` with a clone (I); OnDayPhaseChange | B | K | you at the castle | Later |
+| 55 | Borrowed Writ | Gem | Copy a writ a companion holds. | Duplicates one of a teammate's personal Copper or Gem writs onto you (the only duplicate allowed) | draft state only | B | P | multiplayer only | Later |
+
+### 3.8 Realm writs (statues, hermits, critters, sea)
+
+| # | Name | Tier | Text | Effect | Hooks | Diff | Scope | Solo | Set |
+|---|---|---|---|---|---|---|---|---|---|
+| 56 | Statue Gossip | Gem | Wake one god and its neighbour stirs. | On `Statue.Pay`, one random other deity answers Activated for this island through the postfix | Statue.Pay 0x1FF6520, GetDeityStatus postfix (C); the save-slot UI may show it (cosmetic) | B | All | same | Later |
+| 57 | Hermit's Apprentice | Crown (gate: a hermit housed) | One hermit's craft is yours without the hermit. | Choose one `HermitType` upgrade (Ballista or Fire): it is unlocked | `Payable.IsLocked` / `IsLockedForPassenger` (behaviour I) | B | All | same | Later |
+| 58 | Golden Stag | Gem, Loud | Once per island, a shining stag runs through the woods. | One deer per island is recoloured gold and faster; it drops 8 coins and 1 gem | Deer 0x20/0x24 (C), SetCurrentLand; palette recolour | B+N | K | same | Later (content) |
+| 59 | Bouncing Bullion | Copper, Loud | Coins bounce. | Dropped coins bounce up to 3 times before settling; never into water | pooled `DroppableCurrency` physics (untraced) | N | All | same | Later (content) |
+| 60 | Stowaway Hen | Copper, Loud | A hen boards the boat and lays a coin each dawn. | A critter by the dock spawns 1 coin at dawn until you sail | OnDayStart, SpawnCurrency (C); critter placement | N | K | same | Later (content) |
+
+### 3.9 Greedmarks and Meta (draft-rule writs)
+
+| # | Name | Tier | Text | Effect | Hooks | Diff | Scope | Solo | Set |
+|---|---|---|---|---|---|---|---|---|---|
+| 61 | Greed's Wager | Greedmark | Tonight Greed surges. Lose no wall and a Crown screen waits at dawn. | On pick, the threat director re-plans tonight as a forced Surge and re-sends the forecast (§2.7); at the next dawn, no wall lost → a Crown screen with gates waived once | director forced Surge (DIFFICULTY §4.1), wall `Damageable` tracking (C) | B | K | same | **L** |
+| 62 | Many-Crowned Toll | Greedmark | Greed hungers for a crowded realm. | An immediate extra Crown screen for every player; the director's `m_night` ×1.15 for the rest of the island, the same at every crew size (§2.7) | draft + director night plan | B | K | same | **L** |
+| 63 | Mystery Purse | Greedmark | Two writs, sight unseen. Two hard nights follow. | Grants 2 random writs of the screen's tier (never on a Crown screen); tonight and tomorrow night are forced Surges (§2.7) | director forced Surge (DIFFICULTY §4.1) | B | K | same | Later |
+| 64 | Loaded Bones | Copper, Meta | Fortune favours the prepared. | +1 free reroll at every draft | draft only | S | P | same | Later |
+| 65 | Council at Dawn | Copper, Meta | Gather at the throne and the lots run deep. | If every monarch is in the castle radius when a draft opens, personal screens show 4 writs | draft only | B | K | you at the castle | Later |
+
+There are 65 rows. Cards #61-65 are draft-system writs, so the effect pool is 60, as asked. **The launch set is 22 writs**, marked **L**:
+- Yew 4, Sheaf 5, Bastion 4, Saddle 3, Camp 2, Bounty 2, Greedmark 2.
+- 2 Crown writs (Tithe Barn, Oath of Spear and Shield).
+- 3 personal writs (all Saddle).
+
+### 3.10 Banner thresholds
+
+| Banner | Raised (3) | Full (5) | Launch? |
+|---|---|---|---|
+| Yew | Archer blessing (postfix; read in `Archer.Shoot` / `PlayerShoot`); fallback `coinPickupRange` ×2 | arrow `hitDamage` +1 (post on `Arrow.OnEnable`) | L |
+| Sheaf | Farmer blessing (postfix; read in `Farmhouse.CurrentMaxFarmlands` / `Update` and winter critters); fallback berry bush `coinYield` +1 | monarchs' `overflowCoinsWaterProbability` = 0 | L |
+| Bastion | Worker blessing (postfix; read in `Wall.GetTotalMaxHitPoints`); fallback `repairRateAboveMax` ×2 | `Wall.repairRate` ×2 at night | L |
+| Saddle (personal count) | your steed's walk and run speed ×1.15 by day (`OnDayPhaseChange`) | your steed never tires inside your borders (clamp `set_Stamina`; never the `DebugInfiniteStamina` flag) | Raised L, Full later |
+| Camp | camp `spawnInterval` ×0.75 | one free recruit per dawn (#38's effect) | Raised L, Full later |
+| Bounty | a destroyed portal spawns 3 coins per player at the castle | portal `rebuildDays` +1 more, and a gem per crumble (as #43) | later (needs the Crumble check) |
+
+---
+
+## 4. Card UI and art
+
+### 4.1 Presenting the choice
+**Primary: our own overlay, built from the game's sprites.**
+- Each machine draws only its own player's screens.
+- It opens at dawn when the monarch is inside the kingdom's borders. If the monarch is outside, it opens when they next come back inside. A small pixel-art sigil over the monarch (at the game's pixel scale, animated frame by frame like the game's own prompt icons) says a draft is waiting.
+- While the overlay is open, `Player.Immobilize` holds the monarch.
+- Input comes through hooks on `Player.UpdateActionState` (0x1DDCA00) and `UpdatePayState` (0x1DDEFC0) (CONFIRMED), so Kingdom's own verbs drive it on keyboard and controller alike:
+  - **left / right** moves along a row: card 1, card 2, card 3, an optional Greedmark, Reroll, Gem gamble, Banish, Skip;
+  - **hold pay** commits, with a coin-fill indicator that reuses a `Payable`'s own coin sprites, filling coin by coin (no smooth bar);
+  - the selected card is marked by a palette-colour pixel outline or a whole-pixel nudge, never a glow, a tween or a smooth scale;
+  - **run / sprint** closes the overlay and keeps the draft open until dusk.
+- After the personal pick, the crew screen follows. In co-op the crew screen shows each player's vote as a small crown pip on a card, cut from the game's own crown sprite and recoloured to that player's colour from the game palette.
+- The overlay appears and closes in whole frames (no fades, slides or blur behind it).
+- The game is **never paused**. In co-op a pause would hit everyone, and dawn is already the safe moment.
+- Teammates' picks are announced through `InterfaceOverlay.AddNotification` (two short lines).
+
+**Later: an in-world Writ Stone.** A monument next to the castle where players walk up and pay, which fits Kingdom's wordless style best. It needs a new world object with a net id and registration (`NetworkPostbox.RegisterObject`), plus save-safe removal. That comes from the ecosystem content pipeline, so it arrives after the overlay. The overlay stays as the fallback and the controller path.
+
+**Rejected:**
+- `GenericButtonsModal` / `Menu.ShowGenericDialog`: Haglet coroutine APIs, hard to drive from Rust, and possibly absent from the gameplay scene.
+- A generic uGUI panel: breaks the art rule.
+
+### 4.2 Card art (CLAUDE.md art rule)
+1. **Placeholder text cards first.** Frames are pixel art at the game's own pixel scale. Text is in the game's pixel font (or a matching one) at integer sizes, with point filtering and positions snapped to the pixel grid. The tier shows as a palette colour taken from the game: Copper is coin copper, Gem is the gem colour, Crown is crown gold, and Greedmark uses colours sampled from Greed's own sprites. A Banner pip is cut from the game's own unit sprites at runtime: the archer, farmer, builder, steed, vagrant and portal icons.
+   - **Tithe pips** are a tiny one- or two-colour pixel glyph (a Greed mask shape, cut from or drawn to match the game's Greed sprites) in a row on the card face, at the game's pixel scale. More than 5 pips show as 5 plus a number in the pixel font. The Greedmark's Surge mark is a glyph of the same size.
+   - The **counter-kind silhouette** next to the pips is the kind's own idle sprite frame filled with one dark palette colour, not a drawn or smoothed outline.
+2. **Pixel-art frames.** One frame per tier, built by recolouring game UI parts at runtime where possible. No rounded panels, shadows, gradients or transparency ramps.
+3. **Per-card icons.** These are later work. Most cards reuse a unit or building sprite with a small overlay glyph, drawn frame by frame.
+
+**Dependencies:**
+- `docs/design/ART.md`, which records the measured pixel scale and does not exist yet;
+- the ecosystem overlay primitives;
+- a `kmp-rig shot` 1:1 check before any visual is called done.
+
+---
+
+## 5. Architecture
+
+### 5.1 A mod on the ecosystem API
+Coinfall is a **compiled-in Rust mod** (`kmp-mod-coinfall`, id `coinfall`), as ECOSYSTEM §2.1 specifies. It gets one context: `log`, `config`, `events`, `commands`, `net`, `overlay`, `sidecar`, `world`, `players`. Everything it registers is owned by the mod, so a failure strips the mod alone.
+
+### 5.2 Shared services it needs from core
+These belong in core, not in Coinfall, because other mods will need them too:
+- **Hook multiplexer**, so `rules` (player factor on the `AddEnemies` prefix) and the threat director (its `AddEnemies` product, `GetEnemies` postfix and `Instantiate` postfix, DIFFICULTY §2) share targets through one detour each. Coinfall registers no wave hook: it hands the director each writ's `power_weight`, `scope` and `threat_tags`, and its Greedmark events (§2.7).
+- **Deity override service**: one `GetDeityStatus` postfix that answers from a registry of "deity X is active because of mod Y". It handles out-of-line copies and the `ActivateStatueBuffForCollection` refresh.
+- **Reapply service**: "write field F on class C with value V; reapply on `OnEnable` / `Promote` / `OnPayableUpgraded` / `Ride`". It keeps an undo list for prefab writes and restores them on campaign exit and before the process leaves the campaign.
+- **Events used**:
+  - `OnDayStart`, `OnDayPhaseChange`, `OnSeasonChange`;
+  - `OnRedMoonStart` / `ClearRedMoon`;
+  - `Portal.Crumble`;
+  - `Game.SetCurrentLand` / `SailAway`;
+  - `Statue.Pay`;
+  - `PayableUpgrade.OnPayableUpgraded`;
+  - `Beggar.HandleOnPickupPlayerCurrency`;
+  - `Arrow.OnEnable`;
+  - wall `ReceiveDamage`, filtered.
+- **Monarch proximity sweep** (host, about 4 Hz, from replicated positions) for A-scope and Crew writs.
+
+### 5.3 Data-driven cards
+Cards live in `mods/coinfall/cards/*.toml`. Each writ composes **effect verbs** implemented once in Rust:
+
+| Verb | What it does |
+|---|---|
+| `field_add`, `field_mul`, `field_set` | class, field, value, cap group, reapply triggers |
+| `window` | apply an effect only between two events (blood moon start and clear, dusk and dawn) |
+| `on_event` | an event plus an action: `spawn_currency` (with cap and ÷N flag), `promote`, `empower_farmland`, `schedule_wave`, `open_screen` |
+| `deity` | deity plus fallback |
+| `director_event` | a Greedmark price: `forced_surge` (tonight, or a number of nights) or `night_mult` (with a duration) |
+| `draft_rule` | free rerolls, screen size |
+
+A new writ built from existing verbs needs **no code**: only a TOML file and an icon. A writ that needs new behaviour gets a new verb once, after review, which every later card can reuse (the same rule ECOSYSTEM uses for ability kinds).
+
+The own TOML parser has **no inline tables**, so only `[section]` tables are used:
+
+```toml
+[card]
+id = "red_sky_embers"
+name = "Red Sky Embers"
+tier = "gem"
+scope = "kingdom"
+banner = "yew"
+tags = "night"
+text = "Under a blood moon, every arrow burns."
+
+[effect_1]
+verb = "window"
+open = "red_moon_start"
+close = "red_moon_clear"
+
+[effect_1_inner]
+verb = "field_set"
+class = "Arrow"
+field = "isFireArrow"
+value = true
+reapply = "Arrow.OnEnable"
+```
+
+The validator (shared with the ecosystem pack validator) checks:
+- every class and field name against the contract list;
+- cap groups exist;
+- scope matches the verbs' sides;
+- tier and gate syntax are valid.
+
+### 5.4 Co-op sync
+The mod uses `MOD_RELIABLE` (ECOSYSTEM §2.5.6), which arrives with M7. Messages:
+
+| Message | Direction | Carries |
+|---|---|---|
+| `OFFER` | host → slot | screen id, tier, card ids, reroll prices |
+| `ACT` | slot → host | pick k / reroll k / gamble / banish / skip / vote k |
+| `CONFIRM` | host → all | slot, card, scope; peers apply P cards on the owner and All cards everywhere |
+| `STATE` | host → joiner | full pick list, banner counts, caps, RNG position (the director's own state and forecast go in its catch-up, DIFFICULTY §4.4); sent in join catch-up before world load |
+
+Clients never roll and never apply a K card themselves.
+
+### 5.5 Saves
+- **The sidecar holds Coinfall's own state:**
+  - picks per slot;
+  - kingdom writs;
+  - banner counts;
+  - cap counters;
+  - quest state;
+  - RNG seed and position;
+  - sequence position;
+  - the mode toggle. (The difficulty step, bank and the rest of the director's state live in the director's sidecar, DIFFICULTY §5.5 and §10.)
+- **Key**: campaign index + `realStartDateTime` + `reign`.
+- **When it is written**: after the game's own save succeeds (`Filer.OnFileSaved`). Writes are atomic, host only, and go through the safe-write path. The sidecar is deleted with the campaign.
+- **Nothing is written into vanilla-saved fields.** That covers `_stashedCoins`, `PortalData`, `deityStatuses`, `carryForward` and `ChestData`. Every effect is re-derived from the sidecar after load.
+- **Location conflict (§7 Q6; it applies to the director's sidecar too).** ECOSYSTEM §2.6 puts sidecars at `<save dir>/kmp/<mod>/`. AUG-HOOKS §11 warns that `Release/` is Steam Auto-Cloud synced, and suggests `%LOCALAPPDATA%/kingdom-multiplayer/` keyed as above.
+
+### 5.6 Commands for testing (ctl, and MCP through `kmp-rig mcp`)
+All commands are namespaced and use the pitt result shape `{ok, value, error, code}`.
+
+| Command | Flags |
+|---|---|
+| `coinfall.grant <card> [slot]` / `coinfall.revoke <card> [slot]` | cheat, host_only |
+| `coinfall.draft [tier] [slot\|crew]`: force a screen now (ignores dawn) | cheat, host_only |
+| `coinfall.act <slot> <pick\|reroll\|gamble\|banish\|skip\|vote> [k]`: drive a screen without input | test_only |
+| `coinfall.state`: cards, banners, thresholds, open screens, caps used | none |
+| `coinfall.tithe`: each held writ's `power_weight`, Tithe pips and tags, and the kingdom total; the night plan itself is `director state` (DIFFICULTY §9.3) | none |
+| `coinfall.seed <n>`: deterministic offers for repeatable runs | test_only |
+| `coinfall.sim <drafts>`: pure offline simulation of tier and offer distributions | none (no game needed) |
+
+The MCP tool list is generated from the command table, so these appear in `kmp-rig mcp` automatically.
+
+---
+
+## 6. Build order
+
+### 6.1 Build order (named work and dependencies, no durations)
+
+| Step | Work | Depends on | Proof |
+|---|---|---|---|
+| C0 | **Dump checks** (no game): callers of `Portal.Crumble`; how a tower archer is identified; out-of-line copies of `GetDeityStatus`; the `SetCurrentLand` / first-dawn edge | dump only | notes in `research/AUG-HOOKS.md` |
+| C1 | **Card schema + validator**: verbs, caps, gates; the 22 launch cards as TOML | ECOSYSTEM pack validator (3b), or a local version moved into it later | unit tests; validator run over `cards/` |
+| C2 | **Draft engine (pure Rust)**: seeded RNG, sequence tables, pity, gates, pulled/wild slots, rerolls, gamble, banish, hand cap, exclusions, banner counting, Tithe pip maths | C1 | unit tests; `coinfall.sim` distributions over many simulated runs |
+| C3 | **Director card interface** (DIFFICULTY D9): each writ's `power_weight`, `scope`, `threat_tags` and Greedmark events handed to the director; the director runs whenever a Coinfall campaign is live, solo included | DIFFICULTY D2 (pure planning) and D5 (hook glue); C1 | unit tests: weights and carry guard into `P_card`, a forced Surge in the plan; `director.jsonl` in a rig run |
+| C4 | **Core services**: reapply service with undo list; deity override; event bus entries listed in 5.2 | ECOSYSTEM R3-R6 | one launch card of each verb proven live in a solo rig run |
+| C5 | **Commands** `coinfall.*` (works through MCP for free) | ECOSYSTEM 1b (namespacing); C2 | loopback ctl tests; rig recipes |
+| C6 | **Launch set live, solo**: the 22 L writs and the L thresholds, each with a `coinfall.grant` plus a state readout or screenshot; the live checks named in the table (bounce friendly fire, fire vs own farms, the tower range cap) | C3-C5 | rig single instance (when the game is free) |
+| C7 | **Placeholder overlay**: text cards with Tithe pips, input hooks, immobilize, kingdom Tithe total in the header | ECOSYSTEM overlay primitives; `docs/design/ART.md` pixel scale | `kmp-rig shot` checked at 1:1 |
+| C8 | **Sidecar**: save, load, re-derive, campaign delete; location decided | ECOSYSTEM save sidecar; §7 Q6 | save, quit and reload in a test profile; vanilla save hashes unchanged |
+| C9 | **Co-op**: OFFER / ACT / CONFIRM / STATE, simultaneous personal screens, crew vote, late join; Crew writs that need no content | M7 (`MOD_RELIABLE`, mods hash), C2-C8 | 3+ instance rig run |
+| C10 | **Pixel-art frames and icons** | C7, ART.md | 1:1 shots |
+| C11 | **Later writs in dependency groups**: (a) INFERRED-hook cards after each live check; (b) proximity-sweep cards; (c) `Buffable` clone cards after the one-buff-per-type check; (d) content cards (Golden Stag, Bouncing Bullion, Stowaway Hen, Tantrum Walls, Borrowed Gait, Coin Comet) after the content pipeline; (e) own-look counter kinds come from the director (DIFFICULTY D13), not from Coinfall | each group's dependency | per card, as C6 |
+| C12 | **Balance soak**, run together with DIFFICULTY D15: scripted runs through MCP with `coinfall.seed`; tune writ weights, odds and caps until runs are "keeping up but hard" at Dusk | C6, C9, DIFFICULTY D12 | `director.jsonl` and run logs: nights survived, walls lost, pressure curve |
+
+C0-C2 can start now, and so can C3's unit tests against the director's pure planning (DIFFICULTY D2). None of them needs the game or the M5/M6 re-proof. C3's live wiring waits for DIFFICULTY D5; C4 onward wait for the ecosystem core steps named above. C9 waits for M7.
+
+### 6.2 Open questions
+They are merged with DIFFICULTY's into one list in §7.
+
+---
+
+## 7. Open questions for Stephen (merged with DIFFICULTY.md)
+One list for both docs. Recommendations are in brackets.
+1. **Name.** Coinfall, Writs of the Realm or The Crown's Whim? A card is a **writ** either way, and "augment" stays an internal word. [Coinfall; none checked yet for prior use by another game or mod.]
+2. **Toggle.** Opt-in per campaign, or a global setting? [Per campaign.]
+3. **Kingdom pick in co-op.** Coin vote with a rotating tie-break, the host decides, or a pure rotation? [Coin vote.]
+4. **Crown-loss cancellers.** May a Crown writ (Crown Guard, once per island) soften your any-crown-loss rule, or does the pool never touch it? [Allowed, at most one per run, never in the launch set.]
+5. **Islands.** Do writs carry across islands for the whole reign, or reset on each island? [Carry, like carryForward.]
+6. **Sidecar location** (Coinfall and the director). `<save dir>/kmp/<mod>/`, which sits in Steam-cloud-synced `Release/`, or `%LOCALAPPDATA%/kingdom-multiplayer/` keyed by campaign? [`%LOCALAPPDATA%`.]
+7. **How hard is the base step?** Dusk on the game's Very Hard dials, tuned so a reference crew loses a wall on about half of all Surges and loses the run on 20-35% of islands (DIFFICULTY §9.5)? Or a gentler Dusk on Hard dials, with the really-hard feel starting at Nightfall? [Very Hard Dusk.]
+8. **Rubber band.** Should the director answer a lucky build with 50-80% of its extra power, or less, so high rolls feel more like a reward? This also sets how many Tithe pips a writ prints. [50-80%, rising by step.]
+9. **Fixed ladder or free stack?** Only the six steps, or also let players stack single hardships (more enemies, shorter days, leaner harvest, tougher hides) on top of a step? [Fixed ladder for now.]
+10. **Unlocking and rewards.** Must each step be unlocked by clearing island 3 on the one below, and is the reward cosmetic only (a banner marker), or should higher steps also nudge writ odds up a little? [Unlock-gated; cosmetic only.]
+11. **Both-sides Surges.** Keep them in Hollow Moon, or move them later? They are the step most likely to feel unfair in two-player co-op. [Keep in Hollow Moon.]
+12. **Knight and Archer scaling.** Should Greed knights and archers scale with players at the regular rate (`rules.rs` today) or the boss rate (what the game uses)?
+13. **Roles.** Add a later layer of exclusive per-player **Role** writs (Warden, Hearthkeeper, Marshal, Huntmaster), with a Crown that wakes every held role's god?
+14. **Writ Stone.** The overlay opens automatically at dawn for launch. Do you also want the walk-up Writ Stone monument later?

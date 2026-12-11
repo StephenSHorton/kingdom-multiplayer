@@ -4,9 +4,9 @@ At the left and right screen edges, show a small image of each player who is off
 
 ## Keep it uncluttered (Stephen's rule)
 - **When markers show:** only for players who are off screen. Nothing when everyone is in view.
-- **How they look:** a small pixel portrait of that player's monarch and skin, or the steed as the player rides it, hugging the edge. Low opacity at rest.
-- **How they're placed:** stacked by distance. The nearest sits at the edge and farther ones sit slightly inward and smaller. Markers within a short distance of each other merge into one group with a count.
-- **Distance:** a short hint such as "40 m" in the game's pixel font, or a fading arrow length. One or the other, never both. Hidden entirely within a near threshold.
+- **How they look:** a small pixel portrait of that player's monarch and skin, or the steed as the player rides it, hugging the edge. Low opacity at rest, as one flat alpha step (no fades or glow). Pixel art at the game's own pixel scale, point-filtered and snapped to the pixel grid (CLAUDE.md).
+- **How they're placed:** stacked by distance. The nearest sits at the edge and farther ones sit a few whole pixels inward and use a smaller portrait drawn at the same pixel scale (never a downscaled sprite, which would mix pixel sizes). Markers within a short distance of each other merge into one group with a count.
+- **Distance:** a short hint such as "40 m" in the game's pixel font, or an arrow whose length steps in whole pixels. One or the other, never both. Hidden entirely within a near threshold.
 - **Settings:** off/on, distance text on/off, and opacity, in `kmp.toml`.
 
 ## Tech notes
