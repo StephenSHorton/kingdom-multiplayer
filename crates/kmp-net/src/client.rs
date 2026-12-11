@@ -43,7 +43,14 @@ pub struct ClientSession<T: Transport> {
     seq_out: SeqOut,
     strikes: u32,
     events: Vec<ClientEvent>,
+    /// Reliable non-CONTROL messages that overtook WELCOME (ordering is per channel).
+    early: Vec<(u8, Vec<u8>)>,
+    early_bytes: usize,
 }
+
+/// Bound on messages held before WELCOME.
+const EARLY_MAX_MSGS: usize = 256;
+const EARLY_MAX_BYTES: usize = 4 * crate::limits::MAX_MESSAGE;
 
 impl<T: Transport> ClientSession<T> {
     /// Connects and queues the HELLO at once.
@@ -70,6 +77,8 @@ impl<T: Transport> ClientSession<T> {
             seq_out,
             strikes: 0,
             events: Vec::new(),
+            early: Vec::new(),
+            early_bytes: 0,
         })
     }
 
@@ -145,6 +154,19 @@ impl<T: Transport> ClientSession<T> {
                 return self.fail(LeaveReason::Violation);
             }
         };
+        if self.state == ClientState::Handshaking && ch != channel::CONTROL {
+            // Sent by the host after WELCOME but overtook it on another channel.
+            if rel == Reliability::ReliableOrdered {
+                self.early_bytes += data.len();
+                self.early.push((ch, data.to_vec()));
+                if self.early.len() > EARLY_MAX_MSGS || self.early_bytes > EARLY_MAX_BYTES {
+                    self.events.push(ClientEvent::Violation(Violation::Malformed));
+                    self.fail(LeaveReason::Violation);
+                }
+            }
+            // Unreliable before WELCOME: dropped quietly.
+            return;
+        }
         if self.state == ClientState::Handshaking {
             let ok_frame = ch == channel::CONTROL && rel == Reliability::ReliableOrdered && env.seq == 0;
             match env.kind {
@@ -157,6 +179,14 @@ impl<T: Transport> ClientSession<T> {
                         // WELCOME consumed seq 0 on CONTROL.
                         self.val.accept_hello();
                         self.events.push(ClientEvent::Welcomed { peer: w.peer, session: w.session, max_peers: w.max_peers, peers: w.peers });
+                        // Replay what overtook WELCOME, in arrival order (per channel order holds).
+                        let early = std::mem::take(&mut self.early);
+                        self.early_bytes = 0;
+                        for (ch, d) in early {
+                            if self.state == ClientState::Joined {
+                                self.on_message(ch, Reliability::ReliableOrdered, &d);
+                            }
+                        }
                     }
                     _ => {
                         self.events.push(ClientEvent::Violation(Violation::Malformed));

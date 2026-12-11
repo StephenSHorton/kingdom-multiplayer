@@ -18,6 +18,8 @@ pub enum LeaveReason {
     Violation,
     /// We closed it locally.
     Closed,
+    /// A reliable send to this peer failed in the backend; its stream is broken.
+    SendFailed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

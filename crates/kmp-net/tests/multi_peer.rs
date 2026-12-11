@@ -26,6 +26,8 @@ struct Net {
     client_events: Vec<Vec<ClientEvent>>,
     /// Host relays every app message from a client to the other caught-up clients.
     relay: bool,
+    /// Host greets each new peer in the same tick it joins (GAME + BULK + STATE).
+    greet: bool,
 }
 
 impl Net {
@@ -44,6 +46,7 @@ impl Net {
             host_events: Vec::new(),
             client_events: Vec::new(),
             relay: true,
+            greet: false,
         }
     }
 
@@ -62,6 +65,11 @@ impl Net {
             for e in &evs {
                 if let (true, HostEvent::Message { from, kind, payload }) = (self.relay, e) {
                     self.host.relay(*from, Target::CaughtUpExcept(*from), *kind, payload).unwrap();
+                }
+                if let (true, HostEvent::PeerJoined { peer, .. }) = (self.greet, e) {
+                    self.host.send(Target::One(*peer), kind::GAME, b"greet").unwrap();
+                    self.host.send(Target::One(*peer), kind::BULK, &[7; 100_000]).unwrap();
+                    self.host.send(Target::One(*peer), kind::STATE, b"pos").unwrap();
                 }
             }
             self.host_events.extend(evs);
@@ -351,4 +359,95 @@ fn garbage_before_hello_is_rejected() {
     net.run(1000);
     assert!(net.host_events.iter().any(|e| matches!(e, HostEvent::HandshakeRejected { reason: RejectReason::Malformed, .. })));
     assert!(net.host.peers().is_empty());
+}
+
+#[test]
+fn messages_sent_right_after_welcome_do_not_break_the_join() {
+    // Reliable order is per channel, so GAME/BULK sent in the same tick as WELCOME can
+    // overtake it. The client must hold them until WELCOME, not fail the join.
+    for seed in 0..20 {
+        let mut net = Net::new(seed, Faults { latency_ms: 5, jitter_ms: 40, loss: 0.0, duplicate: 0.0 }, 9);
+        net.greet = true;
+        for i in 0..4 {
+            net.add_client(cfg(&format!("p{i}")));
+        }
+        net.run(500);
+        for (i, c) in net.clients.iter().enumerate() {
+            assert_eq!(c.state(), ClientState::Joined, "seed {seed} client {i}: {:?}", net.client_events[i]);
+            let evs = &net.client_events[i];
+            assert!(matches!(evs[0], ClientEvent::Welcomed { .. }), "welcome first");
+            assert_eq!(messages(evs, kind::GAME), vec![(HOST_PEER, b"greet".to_vec())]);
+            assert_eq!(messages(evs, kind::BULK).len(), 1);
+            assert!(!evs.iter().any(|e| matches!(e, ClientEvent::Violation(_))));
+        }
+    }
+}
+
+/// Loopback wrapper whose sends to one connection fail once `fail_conn` is set.
+struct Flaky {
+    inner: LoopbackTransport,
+    fail_conn: Option<ConnId>,
+}
+
+impl Transport for Flaky {
+    type Addr = u32;
+    fn connect(&mut self, addr: u32, now_ms: u64) -> Result<ConnId, SendError> {
+        self.inner.connect(addr, now_ms)
+    }
+    fn send(&mut self, conn: ConnId, channel: u8, reliability: Reliability, data: &[u8]) -> Result<(), SendError> {
+        if Some(conn) == self.fail_conn {
+            return Err(SendError::Backend("injected".into()));
+        }
+        self.inner.send(conn, channel, reliability, data)
+    }
+    fn disconnect(&mut self, conn: ConnId) {
+        self.inner.disconnect(conn)
+    }
+    fn poll(&mut self, now_ms: u64, out: &mut Vec<TransportEvent>) {
+        self.inner.poll(now_ms, out)
+    }
+}
+
+#[test]
+fn fan_out_survives_one_failing_peer() {
+    let hub = Hub::new(8);
+    hub.set_default_faults(Faults { latency_ms: 2, ..Default::default() });
+    let ht = hub.endpoint(true);
+    let hid = ht.id();
+    let mut host = HostSession::new(Flaky { inner: ht, fail_conn: None }, cfg("host"), 8, 0);
+    let mut clients: Vec<_> = (0..3).map(|i| ClientSession::connect(hub.endpoint(false), hid, cfg(&format!("c{i}")), 0).unwrap()).collect();
+    let mut cev: Vec<Vec<ClientEvent>> = vec![Vec::new(); 3];
+    let mut hev = Vec::new();
+    let mut now = 0;
+    let mut run = |host: &mut HostSession<Flaky>, clients: &mut Vec<ClientSession<LoopbackTransport>>, cev: &mut Vec<Vec<ClientEvent>>, hev: &mut Vec<HostEvent>, ms: u64| {
+        for _ in 0..ms {
+            now += 1;
+            hev.extend(host.tick(now));
+            for (i, c) in clients.iter_mut().enumerate() {
+                cev[i].extend(c.tick(now));
+            }
+        }
+    };
+    run(&mut host, &mut clients, &mut cev, &mut hev, 100);
+    assert_eq!(host.peers().len(), 3);
+    // Host-side conn ids are 1..=3 in connect order; break the middle one.
+    let victim = clients[1].peer_id();
+    let victim_conn = hev
+        .iter()
+        .filter_map(|e| match e {
+            HostEvent::PeerJoined { peer, .. } => Some(*peer),
+            _ => None,
+        })
+        .position(|p| p == victim)
+        .unwrap() as ConnId
+        + 1;
+    host.transport_mut().fail_conn = Some(victim_conn);
+    assert_eq!(host.send(Target::Joined, kind::GAME, b"x").unwrap(), 2);
+    run(&mut host, &mut clients, &mut cev, &mut hev, 50);
+    assert!(hev.contains(&HostEvent::PeerLeft { peer: victim, reason: LeaveReason::SendFailed }));
+    for i in [0, 2] {
+        assert_eq!(messages(&cev[i], kind::GAME), vec![(HOST_PEER, b"x".to_vec())]);
+        assert!(cev[i].contains(&ClientEvent::PeerLeft(victim)));
+    }
+    assert_eq!(host.peers().len(), 2);
 }

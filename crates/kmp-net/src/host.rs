@@ -127,7 +127,9 @@ impl<T: Transport> HostSession<T> {
         Ok(())
     }
 
-    /// Sends from the host itself (origin = host).
+    /// Sends from the host itself (origin = host). Returns how many peers it went to.
+    /// A peer whose reliable send fails is dropped (`PeerLeft { reason: SendFailed }`
+    /// on the next tick) and not counted; the other targets still get the message.
     pub fn send(&mut self, target: Target, kind: u8, payload: &[u8]) -> Result<usize, SessionError> {
         self.send_as(HOST_PEER, target, kind, payload)
     }
@@ -177,12 +179,26 @@ impl<T: Transport> HostSession<T> {
         let conns = self.targets(target)?;
         let mut buf = wire::encode(kind, origin, self.session, 0, payload);
         let mut n = 0;
+        let mut broken = Vec::new();
+        // Every target is attempted; one failing peer never stops the fan-out.
         for c in conns {
             let p = self.peers.get_mut(&c).unwrap();
             let seq = p.seq_out.next(rule.channel, rule.reliability);
             buf[12..16].copy_from_slice(&seq.to_le_bytes());
-            self.t.send(c, rule.channel, rule.reliability, &buf)?;
-            n += 1;
+            match self.t.send(c, rule.channel, rule.reliability, &buf) {
+                Ok(()) => n += 1,
+                // A lost reliable message breaks that peer's stream (its seq is spent).
+                Err(_) if rule.reliability == Reliability::ReliableOrdered => broken.push(c),
+                Err(_) => {}
+            }
+        }
+        for c in broken {
+            if let Some(p) = self.peers.remove(&c) {
+                self.t.disconnect(c);
+                if p.state == State::Joined {
+                    self.left(c, p.id, LeaveReason::SendFailed);
+                }
+            }
         }
         Ok(n)
     }

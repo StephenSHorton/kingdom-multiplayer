@@ -102,7 +102,10 @@ client                                   host
   5. Whether it is accepting joins (`set_accepting(false)` during transitions).
   6. Capacity: `max_peers` counts the host.
 - **Before WELCOME:** anything other than a valid HELLO gets REJECT Malformed. No HELLO within `handshake_timeout_ms` closes the connection.
-- **On the client, before WELCOME:** only WELCOME or REJECT, at seq 0 on CONTROL, is accepted. Anything else closes the connection.
+- **On the client, before WELCOME:**
+  - On CONTROL, only WELCOME or REJECT at seq 0 is accepted; anything else closes the connection.
+  - Reliable order holds per channel only, so a GAME or BULK message the host sent right after WELCOME can arrive first. The client holds such messages (at most 256 messages and 4 x 524288 bytes; past that it closes) and replays them in arrival order after WELCOME.
+  - Unreliable messages that arrive before WELCOME are dropped quietly.
 
 ## 4. Kinds and validation
 
@@ -123,6 +126,7 @@ Whitelist (`validate::Rules::default`). Each kind is bound to one channel, one r
 
 - Kinds below 32 are session-internal and fixed. Application kinds (32 and up) can be added or tuned with `Rules::set`.
 - The defaults are generous on purpose: real rates are unknown until the M3 traffic capture, and a world sync must never trip a limit.
+- Rate limits are counted when a message arrives, not when it was sent. After a stall (a receiver that stops polling, or a held link), a sender that stayed within its rate can land a whole backlog in one tick. Size each burst for the longest stall tolerated (up to `timeout_ms`), or a reliable-channel kick follows. Size the M3 numbers with this in mind.
 
 ### Failure policy
 
@@ -144,6 +148,8 @@ Whitelist (`validate::Rules::default`). Each kind is bound to one channel, one r
 ## 6. Host relay helpers
 
 `HostSession::send(target, kind, payload)` sends with origin = host. `HostSession::relay(origin, target, kind, payload)` forwards a peer's message with that peer as origin.
+
+Both return the number of peers the message went to. Every target is attempted. A peer whose reliable send fails in the backend has a broken stream (its seq is spent), so the host drops it and reports `PeerLeft { reason: SendFailed }`; the other targets still get the message.
 
 | Target | Recipients |
 |---|---|
@@ -179,6 +185,8 @@ Whitelist (`validate::Rules::default`). Each kind is bound to one channel, one r
   - a silent peer times out;
   - a reliable violation kicks, while unreliable violations only add strikes;
   - a connection that never sends HELLO is dropped; garbage before HELLO is rejected.
+  - GAME, BULK and STATE sent to a peer in the same tick it joins (20 seeds, jitter 40 ms) never break the join;
+  - a fan-out where one peer's backend send fails still reaches the others, and drops that peer.
 - **`tests/udp_localhost.rs`** (real sockets on 127.0.0.1, real clock):
   - a full 524288-byte message, a zero-length message, and the size and channel caps, with 5% emulated loss (resends checked);
   - a connect to a dead port fails;
