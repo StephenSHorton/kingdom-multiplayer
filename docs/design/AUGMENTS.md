@@ -122,10 +122,10 @@ The tier is rolled **per screen**, and the crew shares one tier roll per draft, 
   - Crowns (they are the capstones);
   - Greedmarks, which repeat by their own rule (below).
 - **Greedmarks repeat once per island.** Their reward is one-shot and their weight is 0 (§2.9), so taking one again is safe. Each Greedmark may be taken at most once per island, and it returns on the next island. Greed's deals never run out over an endless reign.
-- **Never a dead seal.** The engine offers a seal only while its last seal is not reached and at least one of its cap groups still has room for the holder. A group's total is the kingdom's writs plus, for a personal group, that monarch's own.
+- **Never a dead seal.** The engine offers a seal only while its last seal is not reached and at least one of its cap groups still has room for the holder. A group's total is the kingdom's writs plus, for a personal group, that monarch's own. A kingdom or all-scope seal on a personal group (Smooth Roads on steed stamina) stays live while any one monarch's total still has room.
 - **Never an empty screen** (by rule, not by pool size):
   - a standing writ's cap groups must never bind: the pack validator checks that every writ on such a group, each at its top seal (a standing writ at its limit), fits the bound together;
-  - a standing writ has no exclusions, no Loud tag, no multiplayer-only flag, and cannot be banished;
+  - a standing writ has no exclusions, no Loud tag, no multiplayer-only flag, and cannot be banished; no other writ may exclude it (pack check);
   - the drafted set holds at least 3 Copper or Gem standing writs for the personal screens and 3 for the crew screen.
   - So once the unique and sealed pool is spent, every slot still fills, and a Crown screen's Gem/Copper fill fills too. The launch set has 8 standing personal and area writs and 10 standing kingdom writs.
 - **Kingdom writs have no slot cap.** Their full Tithe counts instead (section 2.7), every seal included.

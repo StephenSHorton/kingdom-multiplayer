@@ -670,9 +670,22 @@ impl Reign {
         if writes.is_empty() {
             return true;
         }
+        match holder {
+            Owner::Player(p) => self.seal_room(c, &writes, Some(p)),
+            // A kingdom or all-scope writ reaches every monarch: an all-scope writ on a steed
+            // group (Smooth Roads) shares that group with each player's own writs. Its seal is
+            // live while any one player's view of a group still has room.
+            Owner::Crew => (0..self.players.len()).any(|p| self.seal_room(c, &writes, Some(p))),
+        }
+    }
+
+    /// Whether one more seal of `c` moves any of its cap groups, counting the kingdom's writs
+    /// plus `player`'s own.
+    fn seal_room(&self, c: CardIx, writes: &[(&'static crate::card::CapGroup, &crate::card::FieldWrite)], player: Option<usize>) -> bool {
+        let card = &self.cards[c];
         let mut held: Vec<(CardIx, u32)> = self.kingdom.iter().map(|k| (*k, self.seals(Owner::Crew, *k))).collect();
-        if let Owner::Player(p) = holder {
-            held.extend(self.players[p].hand.iter().map(|h| (*h, self.seals(holder, *h))));
+        if let Some(p) = player {
+            held.extend(self.players[p].hand.iter().map(|h| (*h, self.seals(Owner::Player(p), *h))));
         }
         writes.iter().any(|(g, _)| {
             let total = |extra: u32| -> f64 {
@@ -725,7 +738,9 @@ impl Reign {
         } else if !self.seal_live(self.holder(owner, c), c) {
             return false;
         }
-        let already = self.all_held().any(|h| h == c);
+        // A seal on the holder's own copy adds no Loud writ; another monarch's first copy of a
+        // personal writ does.
+        let already = self.seals(self.holder(owner, c), c) > 0;
         // A crew banish removes the writ from the kingdom pool, so a kingdom or all-scope
         // writ it banished is gone from players' Crown screens too.
         let kingdom_writ = matches!(card.scope, Scope::Kingdom | Scope::All);
@@ -1362,6 +1377,43 @@ mod tests {
         assert!(!r.seal_live(Owner::Player(0), a));
         assert!(r.seal_live(Owner::Player(1), a), "seals are per holder: player 1 may still draw it");
         assert_eq!(take(&mut r, Owner::Player(1), "a").seals, 1);
+    }
+
+    #[test]
+    fn an_all_scope_seal_counts_each_players_own_writs() {
+        // Smooth Roads' shape: an all-scope writ, held by the kingdom, on a steed group that each
+        // player's personal writs also fill. Its seal is dead only when every player is full.
+        let build = |players: usize| {
+            let mut cards = wide_pool();
+            cards.push(mk_capped("rein", Scope::Personal, Banner::Saddle, "Steed", "rearingCooldown", FieldOp::Mul, 0.5, "steed_rearing_cooldown", Seals::Max(2)));
+            cards.push(mk_capped("road", Scope::All, Banner::Saddle, "Steed", "rearingCooldown", FieldOp::Mul, 0.8, "steed_rearing_cooldown", Seals::Max(3)));
+            let mut r = Reign::new(cards, players, Step::Dusk, 3, Rules::default());
+            let rein = r.index_of("rein").unwrap();
+            r.players[0].hand = vec![rein];
+            r.players[0].seals = [(rein, 2)].into_iter().collect();
+            r
+        };
+        let r = build(1);
+        let road = r.index_of("road").unwrap();
+        assert!(!r.seal_live(Owner::Crew, road), "the only monarch's group is full (0.5^2 = 0.25)");
+        assert!(!r.offerable(Owner::Crew, road));
+        let r = build(2);
+        assert!(r.seal_live(Owner::Crew, road), "player 1 still has room");
+    }
+
+    #[test]
+    fn a_loud_personal_writ_counts_each_monarchs_copy() {
+        let mut cards = wide_pool();
+        let mut horn = mk("horn", Tier::Copper, Scope::Personal, &[Banner::Saddle]);
+        horn.tags = vec![Tag::Loud];
+        horn.seals = Seals::Max(2);
+        cards.push(horn);
+        let mut r = Reign::new(cards, 2, Step::Dusk, 3, Rules { loud_cap: 1, ..Rules::default() });
+        let h = r.index_of("horn").unwrap();
+        r.players[0].hand = vec![h];
+        r.players[0].seals = [(h, 1)].into_iter().collect();
+        assert!(r.offerable(Owner::Player(0), h), "a second seal adds no Loud writ");
+        assert!(!r.offerable(Owner::Player(1), h), "a second monarch's copy is a second Loud writ");
     }
 
     #[test]

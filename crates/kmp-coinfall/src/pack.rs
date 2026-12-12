@@ -95,8 +95,18 @@ pub fn load_texts(files: &[(String, String)], fields: &FieldTable) -> Pack {
     }
     pack.cards.sort_by(|a, b| a.id.cmp(&b.id));
     let ids: BTreeSet<&str> = pack.cards.iter().map(|c| c.id.as_str()).collect();
+    let standing: BTreeSet<&str> = pack.cards.iter().filter(|c| c.seals.is_endless()).map(|c| c.id.as_str()).collect();
     for c in &pack.cards {
         for x in &c.excludes {
+            // Exclusions work both ways: a writ that excludes a standing writ would hide it once
+            // held, and "never an empty screen" rests on standing writs always being offerable.
+            if standing.contains(x.as_str()) {
+                pack.errors.push(PackIssue {
+                    file: file_of[&c.id].clone(),
+                    line: 1,
+                    msg: format!("excludes standing writ '{x}': a standing writ must always be offerable (AUGMENTS §2.5)"),
+                });
+            }
             if !ids.contains(x.as_str()) {
                 pack.warnings.push(PackIssue {
                     file: file_of[&c.id].clone(),
@@ -236,6 +246,17 @@ mod tests {
         // A unique 1.05 still fits (1.58 × 1.05 = 1.66).
         let small = ("b.toml".to_string(), walker("b", "kingdom", 1.05, ""));
         assert!(load_texts(&[st, small], &ft).is_ok());
+    }
+
+    #[test]
+    fn no_writ_may_exclude_a_standing_writ() {
+        let ft = FieldTable::builtin();
+        let st = ("a.toml".to_string(), walker("a", "kingdom", 1.1, "seals = \"endless\"\nfade = 0.3"));
+        let ex = ("b.toml".to_string(), walker("b", "personal", 1.1, "excludes = [\"a\"]"));
+        let p = load_texts(&[st.clone(), ex], &ft);
+        assert!(p.errors.iter().any(|e| e.file == "b.toml" && e.msg.contains("excludes standing writ 'a'")), "{:?}", p.errors);
+        let ok = ("b.toml".to_string(), walker("b", "personal", 1.1, ""));
+        assert!(load_texts(&[st, ok], &ft).is_ok());
     }
 
     #[test]
