@@ -400,3 +400,30 @@ method opt Assembly-CSharp.dll - Kingdom get_Towers 0
 class  opt Assembly-CSharp.dll - SteedType
 # SteedType.Total and the member names are enum constants (the checker reads no enum members)
 class  opt Assembly-CSharp.dll - CurrencyType
+# --- off-screen player markers (offscreen.rs) and the overlay's snapshot / picture primitives
+field  opt Assembly-CSharp.dll - Player _crownSprite
+field  opt Assembly-CSharp.dll - Player _riderFx
+field  opt Assembly-CSharp.dll - BaseSpriteFX SPAmbientResponse
+method opt Assembly-CSharp.dll - SpriteRendererFX get_recolorA 0
+method opt Assembly-CSharp.dll - SpriteRendererFX get_recolorB 0
+method opt Assembly-CSharp.dll - SpriteRendererFX get_recolorC 0
+method opt Assembly-CSharp.dll - SpriteRendererFX get_ambientResponse 0
+method opt UnityEngine.CoreModule.dll UnityEngine Renderer get_enabled 0
+method opt UnityEngine.CoreModule.dll UnityEngine SpriteRenderer get_flipX 0
+method opt UnityEngine.CoreModule.dll UnityEngine SpriteRenderer get_color 0
+method opt UnityEngine.CoreModule.dll UnityEngine Material get_shader 0
+method opt UnityEngine.CoreModule.dll UnityEngine Object get_name 0
+method opt UnityEngine.CoreModule.dll UnityEngine Object set_name 1
+method opt UnityEngine.CoreModule.dll UnityEngine GameObject get_activeInHierarchy 0
+method opt UnityEngine.CoreModule.dll UnityEngine Camera get_aspect 0
+class  opt UnityEngine.CoreModule.dll UnityEngine.Rendering CommandBuffer
+method opt UnityEngine.CoreModule.dll UnityEngine.Rendering CommandBuffer SetRenderTarget 1
+method opt UnityEngine.CoreModule.dll UnityEngine.Rendering CommandBuffer ClearRenderTarget 3
+method opt UnityEngine.CoreModule.dll UnityEngine.Rendering CommandBuffer SetViewProjectionMatrices 2
+method opt UnityEngine.CoreModule.dll UnityEngine.Rendering CommandBuffer DrawRenderer 4
+method opt UnityEngine.CoreModule.dll UnityEngine.Rendering CommandBuffer SetViewport 1
+method opt UnityEngine.CoreModule.dll UnityEngine.Rendering RenderTargetIdentifier op_Implicit 1
+method opt UnityEngine.CoreModule.dll UnityEngine.Rendering CommandBuffer Dispose 0
+class  opt UnityEngine.CoreModule.dll UnityEngine.Rendering RenderTargetIdentifier
+method opt UnityEngine.CoreModule.dll UnityEngine Graphics ExecuteCommandBuffer 1
+method opt UnityEngine.CoreModule.dll UnityEngine Matrix4x4 Ortho 6

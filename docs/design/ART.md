@@ -50,3 +50,10 @@ The rules are in `CLAUDE.md`. This file records what was measured in the game.
 - Checked 1:1 and at 8-10x nearest-neighbour against the game's own sprites in rig shots
   (run-1797059507 solo, run-1797060349 host): no smoothing, every icon and digit edge on the
   1-px grid.
+
+## Off-screen player markers (`offscreen.rs`; 2026-12-12, build 27314101)
+- Portraits are the game's own drawing of each monarch: its live sprite renderers drawn with their own materials into a 96x128 render texture at **32 texels per world unit** (one texel = one game pixel = one screen pixel at 960x540), point filtered, alpha cut at 0.5. Monarch sprites: 64x64 frames, 32 ppu, on one 2048x2048 point-filtered atlas; crown `crowns_1`/`crowns_2` 6x6, about 1.28 units above the steed root.
+- Crop: around the crown's opaque box (head + crown), 14x14 for the nearest tier and 9x9 for farther tiers, both at the same pixel scale (a smaller window on the same pixels, never a scaled sprite). Facing inward.
+- Dim: `palette` maps every colour to the picture's own colour nearest to half its brightness (no new colours); `dither` is a 50% checkerboard of the picture's darkest colour on whole pixels; no alpha anywhere.
+- Placement: 2 px from the screen edge; farther tiers step inward by the widest portrait + 3 px; count digits 1 px above the portrait, distance digits (the counter's 3x5 digits, game text colours) or the stepped arrow (outline + fill, 2 px + 2 per 20 units, max 16 px) under it.
+- Checked 1:1 and at 6x nearest in run-1797075796 (`shot-i0/i1/i2-1797075942.bmp`, `-1797075978`, `-1797075994`): all edges on the 1-px grid next to the game's sprites.

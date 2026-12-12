@@ -102,6 +102,17 @@ pub struct PlayerSlot {
     pub monarch: Option<usize>,
 }
 
+/// A monarch this game instance shows (on a co-op client too, unlike the counted list).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeenPlayer {
+    /// Global slot, as in [`PlayerSlot`].
+    pub slot: u8,
+    /// The `Player` object.
+    pub monarch: usize,
+    /// This instance's own monarch.
+    pub local: bool,
+}
+
 /// Who feeds the count: a mod's functions (called without any service lock held).
 #[derive(Clone, Copy)]
 pub struct Source {
@@ -109,6 +120,8 @@ pub struct Source {
     pub count: fn() -> usize,
     /// Main thread only.
     pub list: unsafe fn(&Runtime) -> Vec<PlayerSlot>,
+    /// Main thread only: every monarch this instance shows (host and clients alike).
+    pub seen: unsafe fn(&Runtime) -> Vec<SeenPlayer>,
 }
 
 pub type CountChanged = fn(old: usize, new: usize);
@@ -154,6 +167,15 @@ impl Players {
         match self.source() {
             Some(s) => (s.list)(rt),
             None => vec![PlayerSlot { slot: 0, monarch: crate::coop::player(rt, false).map(|p: Ptr| p as usize) }],
+        }
+    }
+
+    /// Every monarch this instance shows, its own marked `local`. Main thread only. Without a
+    /// source: the solo player.
+    pub unsafe fn seen(&self, rt: &Runtime) -> Vec<SeenPlayer> {
+        match self.source() {
+            Some(s) => (s.seen)(rt),
+            None => crate::coop::player(rt, false).map(|p: Ptr| vec![SeenPlayer { slot: 0, monarch: p as usize, local: true }]).unwrap_or_default(),
         }
     }
 
@@ -263,6 +285,9 @@ mod tests {
     unsafe fn fake_list(_: &Runtime) -> Vec<PlayerSlot> {
         (0..fake_count() as u8).map(|slot| PlayerSlot { slot, monarch: None }).collect()
     }
+    unsafe fn fake_seen(_: &Runtime) -> Vec<SeenPlayer> {
+        Vec::new()
+    }
 
     #[test]
     fn solo_without_a_source_is_one_player() {
@@ -285,7 +310,7 @@ mod tests {
     fn count_follows_a_fake_source_and_fires_count_changed() {
         let p = Players::new();
         p.on_count_changed(record);
-        p.set_source(Source { owner: "fake", count: fake_count, list: fake_list });
+        p.set_source(Source { owner: "fake", count: fake_count, list: fake_list, seen: fake_seen });
         assert_eq!(p.source_owner(), Some("fake"));
         assert_eq!(p.poll(), None);
         assert_eq!(p.count(), 1);

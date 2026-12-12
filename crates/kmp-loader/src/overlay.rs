@@ -520,57 +520,80 @@ pub fn opaque_box(w: i32, h: i32, alpha: impl Fn(i32, i32) -> f32) -> Option<[i3
     (x1 >= 0).then(|| [x0, y0, x1 - x0 + 1, y1 - y0 + 1])
 }
 
-/// Alpha of every texel of `rect` (x, y, w, h in texture texels) of `tex`. The game's atlases
-/// are not CPU-readable: the rect is copied on the GPU into a render texture and read back once.
+/// Alpha of every texel of `rect` (x, y, w, h in texture texels) of `tex`.
 unsafe fn read_alpha(rt: &Runtime, tex: Ptr, rect: [i32; 4]) -> Result<Vec<f32>, String> {
-    let [sx, sy, w, h] = rect;
+    Ok(read_rgba(rt, tex, rect)?.into_iter().map(|c| c[3]).collect())
+}
+
+/// Reads every texel of a `w` x `h` texture through `GetPixelBilinear` at texel centres (exact
+/// texel values; rows bottom first). `(ox, oy)` is the first texel, `sw` x `sh` the texture.
+unsafe fn sample_rgba(rt: &Runtime, src: Ptr, sw: i32, sh: i32, ox: i32, oy: i32, w: i32, h: i32) -> Result<Vec<[f32; 4]>, String> {
     let t2k = rt.class(CORE, "UnityEngine", "Texture2D").ok_or("Texture2D class")?;
     let bil = rt.methods_named(t2k, "GetPixelBilinear", 2).into_iter().next().ok_or("GetPixelBilinear")?;
-    let sample = |src: Ptr, sw: i32, sh: i32, ox: i32, oy: i32| -> Result<Vec<f32>, String> {
-        let mut out = Vec::with_capacity((w * h) as usize);
-        for y in 0..h {
-            for x in 0..w {
-                let mut u = (ox + x) as f32 / sw as f32 + 0.5 / sw as f32;
-                let mut v = (oy + y) as f32 / sh as f32 + 0.5 / sh as f32;
-                let c = rt.invoke(bil, src, &mut [&mut u as *mut f32 as *mut c_void, &mut v as *mut f32 as *mut c_void])?;
-                out.push(rt.unbox::<[f32; 4]>(c).map(|c| c[3]).unwrap_or(0.0));
-            }
+    let mut out = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let mut u = (ox + x) as f32 / sw as f32 + 0.5 / sw as f32;
+            let mut v = (oy + y) as f32 / sh as f32 + 0.5 / sh as f32;
+            let c = rt.invoke(bil, src, &mut [&mut u as *mut f32 as *mut c_void, &mut v as *mut f32 as *mut c_void])?;
+            out.push(rt.unbox::<[f32; 4]>(c).unwrap_or([0.0; 4]));
         }
-        Ok(out)
-    };
-    if get::<u8>(rt, tex, "get_isReadable") == Some(1) {
-        let (tw, th) = (get::<i32>(rt, tex, "get_width").unwrap_or(1), get::<i32>(rt, tex, "get_height").unwrap_or(1));
-        return sample(tex, tw, th, sx, sy);
     }
+    Ok(out)
+}
+
+/// Reads the whole of render texture `rtex` (`w` x `h`) back to the CPU (rows bottom first).
+unsafe fn read_render_texture(rt: &Runtime, rtex: Ptr, w: i32, h: i32) -> Result<Vec<[f32; 4]>, String> {
+    let t2k = rt.class(CORE, "UnityEngine", "Texture2D").ok_or("Texture2D class")?;
+    let rtk = rt.class(CORE, "UnityEngine", "RenderTexture").ok_or("RenderTexture class")?;
+    let prev = rt.call_static(CORE, "UnityEngine", "RenderTexture", "get_active", &mut []).unwrap_or(std::ptr::null_mut());
+    let set_active = rt.method(rtk, "set_active", 1).ok_or("RenderTexture.set_active")?;
+    rt.invoke(set_active, std::ptr::null_mut(), &mut [rtex])?;
+    let ctor = rt.methods_named(t2k, ".ctor", 4).into_iter().find(|m| rt.param_type_name(*m, 2) == "UnityEngine.TextureFormat").ok_or("Texture2D ctor")?;
+    let rd = (rt.api.il2cpp_object_new)(t2k);
+    let (mut a, mut b, mut f, mut mip) = (w, h, 4i32, 0u8);
+    let read = (|| -> Result<Vec<[f32; 4]>, String> {
+        rt.invoke(ctor, rd, &mut [&mut a as *mut i32 as *mut c_void, &mut b as *mut i32 as *mut c_void, &mut f as *mut i32 as *mut c_void, &mut mip as *mut u8 as *mut c_void])?;
+        let rp = rt.methods_named(t2k, "ReadPixels", 3).into_iter().next().ok_or("ReadPixels/3")?;
+        let mut rect = [0.0f32, 0.0, w as f32, h as f32];
+        let (mut dx, mut dy) = (0i32, 0i32);
+        rt.invoke(rp, rd, &mut [rect.as_mut_ptr() as *mut c_void, &mut dx as *mut i32 as *mut c_void, &mut dy as *mut i32 as *mut c_void])?;
+        invoke_inst(rt, rd, "Apply", &mut [])?;
+        sample_rgba(rt, rd, w, h, 0, 0, w, h)
+    })();
+    let _ = rt.invoke(set_active, std::ptr::null_mut(), &mut [prev]);
+    destroy(rt, rd);
+    read
+}
+
+/// A new `w` x `h` ARGB32 render texture with point filtering.
+unsafe fn new_render_texture(rt: &Runtime, w: i32, h: i32) -> Result<Ptr, String> {
     let rtk = rt.class(CORE, "UnityEngine", "RenderTexture").ok_or("RenderTexture class")?;
     let rctor = rt.methods_named(rtk, ".ctor", 4).into_iter().find(|m| rt.param_type_name(*m, 3) == "UnityEngine.RenderTextureFormat").ok_or("RenderTexture(int,int,int,RenderTextureFormat)")?;
     let rtex = (rt.api.il2cpp_object_new)(rtk);
     let (mut a, mut b, mut depth, mut fmt) = (w, h, 0i32, 0i32 /* ARGB32 */);
     rt.invoke(rctor, rtex, &mut [&mut a as *mut i32 as *mut c_void, &mut b as *mut i32 as *mut c_void, &mut depth as *mut i32 as *mut c_void, &mut fmt as *mut i32 as *mut c_void])?;
+    set_i32(rt, rtex, "set_filterMode", 0);
+    Ok(rtex)
+}
+
+/// Every texel (RGBA) of `rect` (x, y, w, h in texture texels) of `tex`, rows bottom first. The
+/// game's atlases are not CPU-readable: the rect is copied on the GPU into a render texture and
+/// read back once.
+pub unsafe fn read_rgba(rt: &Runtime, tex: Ptr, rect: [i32; 4]) -> Result<Vec<[f32; 4]>, String> {
+    let [sx, sy, w, h] = rect;
+    if get::<u8>(rt, tex, "get_isReadable") == Some(1) {
+        let (tw, th) = (get::<i32>(rt, tex, "get_width").unwrap_or(1), get::<i32>(rt, tex, "get_height").unwrap_or(1));
+        return sample_rgba(rt, tex, tw, th, sx, sy, w, h);
+    }
+    let rtex = new_render_texture(rt, w, h)?;
     let gk = rt.class(CORE, "UnityEngine", "Graphics").ok_or("Graphics class")?;
     let copy = rt.methods_named(gk, "CopyTexture", 12).into_iter().find(|m| rt.method_name(*m) == "CopyTexture").ok_or("Graphics.CopyTexture/12")?;
     let mut z = [0i32; 8];
     let (mut csx, mut csy, mut cw, mut ch) = (sx, sy, w, h);
-    let r = (|| -> Result<Vec<f32>, String> {
+    let r = (|| -> Result<Vec<[f32; 4]>, String> {
         rt.invoke(copy, std::ptr::null_mut(), &mut [tex, &mut z[0] as *mut i32 as *mut c_void, &mut z[1] as *mut i32 as *mut c_void, &mut csx as *mut i32 as *mut c_void, &mut csy as *mut i32 as *mut c_void, &mut cw as *mut i32 as *mut c_void, &mut ch as *mut i32 as *mut c_void, rtex, &mut z[2] as *mut i32 as *mut c_void, &mut z[3] as *mut i32 as *mut c_void, &mut z[4] as *mut i32 as *mut c_void, &mut z[5] as *mut i32 as *mut c_void])?;
-        let prev = rt.call_static(CORE, "UnityEngine", "RenderTexture", "get_active", &mut []).unwrap_or(std::ptr::null_mut());
-        let set_active = rt.method(rtk, "set_active", 1).ok_or("RenderTexture.set_active")?;
-        rt.invoke(set_active, std::ptr::null_mut(), &mut [rtex])?;
-        let ctor = rt.methods_named(t2k, ".ctor", 4).into_iter().find(|m| rt.param_type_name(*m, 2) == "UnityEngine.TextureFormat").ok_or("Texture2D ctor")?;
-        let rd = (rt.api.il2cpp_object_new)(t2k);
-        let (mut a, mut b, mut f, mut mip) = (w, h, 4i32, 0u8);
-        let read = (|| -> Result<Vec<f32>, String> {
-            rt.invoke(ctor, rd, &mut [&mut a as *mut i32 as *mut c_void, &mut b as *mut i32 as *mut c_void, &mut f as *mut i32 as *mut c_void, &mut mip as *mut u8 as *mut c_void])?;
-            let rp = rt.methods_named(t2k, "ReadPixels", 3).into_iter().next().ok_or("ReadPixels/3")?;
-            let mut rect = [0.0f32, 0.0, w as f32, h as f32];
-            let (mut dx, mut dy) = (0i32, 0i32);
-            rt.invoke(rp, rd, &mut [rect.as_mut_ptr() as *mut c_void, &mut dx as *mut i32 as *mut c_void, &mut dy as *mut i32 as *mut c_void])?;
-            invoke_inst(rt, rd, "Apply", &mut [])?;
-            sample(rd, w, h, 0, 0)
-        })();
-        let _ = rt.invoke(set_active, std::ptr::null_mut(), &mut [prev]);
-        destroy(rt, rd);
-        read
+        read_render_texture(rt, rtex, w, h)
     })();
     destroy(rt, rtex);
     r
@@ -607,6 +630,11 @@ pub unsafe fn crop_to_pixels(rt: &Runtime, sprite: Ptr, max_h: i32) -> Result<(P
 }
 
 // ------------------------------------------------------------------ digits
+
+/// The game's two interface text colours (fill, outline), fully opaque: the digits' palette.
+pub unsafe fn text_palette(rt: &Runtime) -> ([f32; 4], [f32; 4]) {
+    text_colors(rt)
+}
 
 unsafe fn text_colors(rt: &Runtime) -> ([f32; 4], [f32; 4]) {
     let read = || -> Option<([f32; 4], [f32; 4])> {
@@ -807,8 +835,9 @@ pub unsafe fn icon(rt: &Runtime, owner: &'static str, key: &str, sprite: Ptr, an
 }
 
 /// Icons are stored by a weak lookup: a GC handle per distinct sprite, reused.
+static H: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+
 unsafe fn h_for(rt: &Runtime, sprite: usize) -> usize {
-    static H: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
     let mut v = lock(&H);
     if let Some(e) = v.iter().find(|e| e.0 == sprite) {
         return e.1;
@@ -879,6 +908,199 @@ pub unsafe fn set_visible(rt: &Runtime, owner: &str, on: bool) {
             e.2 = on;
         }
     }
+}
+
+// ------------------------------------------------------------------ pictures made at runtime
+
+/// A sprite from our own pixels (`w` x `h`, rows top first, every pixel fully opaque or fully
+/// clear): RGBA32 texture, point filtering, no mipmaps, the game's 32 pixels per unit, so
+/// [`icon`] draws one texel per game pixel. The caller owns it (keep a GC handle, free it with
+/// [`free_sprite`]).
+pub unsafe fn sprite_from_pixels(rt: &Runtime, name: &str, w: i32, h: i32, px: &[[u8; 4]]) -> Result<Ptr, String> {
+    if w <= 0 || h <= 0 || px.len() != (w * h) as usize {
+        return Err(format!("bad picture {w}x{h} with {} pixels", px.len()));
+    }
+    let tk = rt.class(CORE, "UnityEngine", "Texture2D").ok_or("Texture2D class")?;
+    let ctor = rt.methods_named(tk, ".ctor", 4).into_iter().find(|m| rt.param_type_name(*m, 2) == "UnityEngine.TextureFormat").ok_or("Texture2D(int,int,TextureFormat,bool)")?;
+    let tex = (rt.api.il2cpp_object_new)(tk);
+    let (mut a, mut b, mut fmt, mut mip) = (w, h, 4i32 /* RGBA32 */, 0u8);
+    rt.invoke(ctor, tex, &mut [&mut a as *mut i32 as *mut c_void, &mut b as *mut i32 as *mut c_void, &mut fmt as *mut i32 as *mut c_void, &mut mip as *mut u8 as *mut c_void])?;
+    set_i32(rt, tex, "set_filterMode", 0);
+    set_i32(rt, tex, "set_wrapMode", 1);
+    set_i32(rt, tex, "set_hideFlags", 32);
+    if let Some(n) = Some(rt.new_string(name)) {
+        let _ = invoke_inst(rt, tex, "set_name", &mut [n]);
+    }
+    let set_px = rt.methods_named(tk, "SetPixel", 3).into_iter().next().ok_or("SetPixel")?;
+    for row in 0..h {
+        for col in 0..w {
+            let p = px[(row * w + col) as usize];
+            let mut c = if p[3] >= 128 { [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0, 1.0] } else { [0.0; 4] };
+            let (mut x, mut y) = (col, h - 1 - row);
+            rt.invoke(set_px, tex, &mut [&mut x as *mut i32 as *mut c_void, &mut y as *mut i32 as *mut c_void, c.as_mut_ptr() as *mut c_void])?;
+        }
+    }
+    invoke_inst(rt, tex, "Apply", &mut [])?;
+    let sk = rt.class(CORE, "UnityEngine", "Sprite").ok_or("Sprite class")?;
+    let create = rt.methods_named(sk, "Create", 6).into_iter().next().ok_or("Sprite.Create/6")?;
+    let mut rect = [0.0f32, 0.0, w as f32, h as f32];
+    let (mut pivot, mut ppu, mut extrude, mut mesh) = ([0.0f32, 0.0], SPRITE_PPU, 0u32, 0i32 /* FullRect */);
+    let s = rt.invoke(create, std::ptr::null_mut(), &mut [tex, rect.as_mut_ptr() as *mut c_void, pivot.as_mut_ptr() as *mut c_void, &mut ppu as *mut f32 as *mut c_void, &mut extrude as *mut u32 as *mut c_void, &mut mesh as *mut i32 as *mut c_void])?;
+    if s.is_null() {
+        destroy(rt, tex);
+        return Err("Sprite.Create returned null".into());
+    }
+    set_i32(rt, s, "set_hideFlags", 32);
+    Ok(s)
+}
+
+/// Destroys a sprite made by [`sprite_from_pixels`] and its texture, and drops the overlay's
+/// handle on it. Remove or replace the items showing it first.
+pub unsafe fn free_sprite(rt: &Runtime, sprite: Ptr) {
+    if sprite.is_null() {
+        return;
+    }
+    let gone: Vec<usize> = {
+        let mut v = lock(&H);
+        let g = v.iter().filter(|e| e.0 == sprite as usize).map(|e| e.1).collect();
+        v.retain(|e| e.0 != sprite as usize);
+        g
+    };
+    let tex = if alive(rt, sprite) { get_obj(rt, sprite, "get_texture") } else { None };
+    destroy(rt, sprite);
+    if let Some(t) = tex {
+        destroy(rt, t);
+    }
+    for h in gone {
+        free(rt, h);
+    }
+}
+
+/// The world camera's visible rectangle: centre and half extents in world units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldView {
+    pub x: f32,
+    pub y: f32,
+    pub half_w: f32,
+    pub half_h: f32,
+}
+
+/// The main world camera (`CameraMarshaller.GetCamera(0)`): where it looks now.
+pub unsafe fn world_view(rt: &Runtime) -> Option<WorldView> {
+    let cm = coop::singleton(rt, "CameraMarshaller")?;
+    let mut id = 0i32;
+    let mc = invoke_inst(rt, cm, "GetCamera", &mut [&mut id as *mut i32 as *mut c_void]).ok().filter(|p| !p.is_null())?;
+    let cam = get_obj(rt, mc, "get__camera").filter(|c| alive(rt, *c))?;
+    let ortho = get::<f32>(rt, cam, "get_orthographicSize").filter(|o| *o > 0.0)?;
+    let aspect = get::<f32>(rt, cam, "get_aspect").filter(|a| *a > 0.0)?;
+    let tr = get_obj(rt, cam, "get_transform")?;
+    let p = get::<[f32; 3]>(rt, tr, "get_position")?;
+    Some(WorldView { x: p[0], y: p[1], half_w: ortho * aspect, half_h: ortho })
+}
+
+/// What the game draws for some of its sprite renderers, read back once as pixels. The game's own
+/// renderers are drawn as they are (sprite, material and property block, so the game's recolour
+/// shader paints them; flips, colour), farther ones first, by a one-shot command buffer into a
+/// `w` x `h` render texture at one texel per game pixel (32 per world unit), the way the game's
+/// own pipeline (`KingdomRenderPipeline`) targets its textures. Nothing of the game's is changed.
+/// `origin` is the world point that lands on pixel (`ox`, `oy`) from the lower left. Returns rows
+/// top first, every pixel fully opaque or fully clear.
+pub unsafe fn snapshot(rt: &Runtime, parts: &[Ptr], origin: [f32; 3], w: i32, h: i32, ox: i32, oy: i32) -> Result<Vec<[u8; 4]>, String> {
+    snapshot_with(rt, parts, origin, w, h, ox, oy, 0, [0.0; 4])
+}
+
+/// [`snapshot`] with the shader pass (-1 = all) and a clear colour (bring-up checks).
+pub unsafe fn snapshot_with(rt: &Runtime, parts: &[Ptr], origin: [f32; 3], w: i32, h: i32, ox: i32, oy: i32, pass: i32, clear_to: [f32; 4]) -> Result<Vec<[u8; 4]>, String> {
+    if w <= 0 || h <= 0 || w > 256 || h > 256 {
+        return Err("bad snapshot size".into());
+    }
+    let cbk = rt.class(CORE, "UnityEngine.Rendering", "CommandBuffer").ok_or("CommandBuffer class")?;
+    let rtik = rt.class(CORE, "UnityEngine.Rendering", "RenderTargetIdentifier").ok_or("RenderTargetIdentifier class")?;
+    let to_id = rt.methods_named(rtik, "op_Implicit", 1).into_iter().find(|m| rt.param_type_name(*m, 0) == "UnityEngine.Texture").ok_or("RenderTargetIdentifier.op_Implicit(Texture)")?;
+    let set_rt = rt.methods_named(cbk, "SetRenderTarget", 1).into_iter().find(|m| rt.param_type_name(*m, 0) == "UnityEngine.Rendering.RenderTargetIdentifier").ok_or("CommandBuffer.SetRenderTarget(RenderTargetIdentifier)")?;
+    let clear = rt.methods_named(cbk, "ClearRenderTarget", 3).into_iter().find(|m| rt.param_type_name(*m, 0) == "System.Boolean").ok_or("CommandBuffer.ClearRenderTarget(bool,bool,Color)")?;
+    let viewport = rt.method(cbk, "SetViewport", 1).ok_or("CommandBuffer.SetViewport")?;
+    let set_vp = rt.method(cbk, "SetViewProjectionMatrices", 2).ok_or("CommandBuffer.SetViewProjectionMatrices")?;
+    let draw = rt.method(cbk, "DrawRenderer", 4).ok_or("CommandBuffer.DrawRenderer(Renderer, Material, int, int)")?;
+    let gk = rt.class(CORE, "UnityEngine", "Graphics").ok_or("Graphics class")?;
+    let exec = rt.method(gk, "ExecuteCommandBuffer", 1).ok_or("Graphics.ExecuteCommandBuffer")?;
+    let mk = rt.class(CORE, "UnityEngine", "Matrix4x4").ok_or("Matrix4x4 class")?;
+    let ortho = rt.method(mk, "Ortho", 6).ok_or("Matrix4x4.Ortho")?;
+    // Draw order as the game's: sorting layer, sorting order, then farther (larger z) first.
+    let mut list: Vec<(i32, i32, f32, Ptr, Ptr)> = Vec::new();
+    for &r in parts {
+        if !alive(rt, r) || get_obj(rt, r, "get_sprite").filter(|s| alive(rt, *s)).is_none() {
+            continue;
+        }
+        let Some(mat) = get_obj(rt, r, "get_sharedMaterial").filter(|m| alive(rt, *m)) else { continue };
+        let z = get_obj(rt, r, "get_transform").and_then(|t| get::<[f32; 3]>(rt, t, "get_position")).map_or(0.0, |p| p[2]);
+        list.push((get::<i32>(rt, r, "get_sortingLayerID").unwrap_or(0), get::<i32>(rt, r, "get_sortingOrder").unwrap_or(0), z, r, mat));
+    }
+    list.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal)));
+    let rtex = new_render_texture(rt, w, h)?;
+    // The command buffer's render target outlives the execute: put the active one back after the
+    // read, before our texture goes.
+    let prev_active = rt.call_static(CORE, "UnityEngine", "RenderTexture", "get_active", &mut []).unwrap_or(std::ptr::null_mut());
+    let set_active = rt.class(CORE, "UnityEngine", "RenderTexture").and_then(|k| rt.method(k, "set_active", 1));
+    let cb = match rt.new_object(cbk) {
+        Ok(cb) => cb,
+        Err(e) => {
+            destroy(rt, rtex);
+            return Err(e);
+        }
+    };
+    let r = (|| -> Result<Vec<[f32; 4]>, String> {
+        let id = rt.invoke(to_id, std::ptr::null_mut(), &mut [rtex])?;
+        if id.is_null() {
+            return Err("RenderTargetIdentifier".into());
+        }
+        rt.invoke(set_rt, cb, &mut [(id as usize + 0x10) as *mut c_void])?;
+        let mut rect = [0.0f32, 0.0, w as f32, h as f32];
+        rt.invoke(viewport, cb, &mut [rect.as_mut_ptr() as *mut c_void])?;
+        let (mut cd, mut cc, mut bg) = (1u8, 1u8, clear_to);
+        rt.invoke(clear, cb, &mut [&mut cd as *mut u8 as *mut c_void, &mut cc as *mut u8 as *mut c_void, bg.as_mut_ptr() as *mut c_void])?;
+        // View: world -> camera (camera looks down -z in view space), 10 units in front.
+        let ppu = SPRITE_PPU;
+        let cx = origin[0] + (w as f32 / 2.0 - ox as f32) / ppu;
+        let cy = origin[1] + (h as f32 / 2.0 - oy as f32) / ppu;
+        let cz = origin[2] - 10.0;
+        // Column-major m00 m10 m20 m30, m01 ...
+        let mut view: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, -cx, -cy, cz, 1.0];
+        let (hw, hh) = (w as f32 / 2.0 / ppu, h as f32 / 2.0 / ppu);
+        // Depth range around the sprites: inside the clip range under either depth convention.
+        let (mut l, mut rr, mut b, mut t, mut n, mut f) = (-hw, hw, -hh, hh, 0.01f32, 50.0f32);
+        let pm = rt.invoke(ortho, std::ptr::null_mut(), &mut [&mut l as *mut f32 as *mut c_void, &mut rr as *mut f32 as *mut c_void, &mut b as *mut f32 as *mut c_void, &mut t as *mut f32 as *mut c_void, &mut n as *mut f32 as *mut c_void, &mut f as *mut f32 as *mut c_void])?;
+        let mut proj = rt.unbox::<[f32; 16]>(pm).ok_or("Ortho result")?;
+        rt.invoke(set_vp, cb, &mut [view.as_mut_ptr() as *mut c_void, proj.as_mut_ptr() as *mut c_void])?;
+        for (_, _, _, r, mat) in &list {
+            let (mut sub, mut ps) = (0i32, pass);
+            rt.invoke(draw, cb, &mut [*r, *mat, &mut sub as *mut i32 as *mut c_void, &mut ps as *mut i32 as *mut c_void])?;
+        }
+        rt.invoke(exec, std::ptr::null_mut(), &mut [cb])?;
+        read_render_texture(rt, rtex, w, h)
+    })();
+    let _ = invoke_inst(rt, cb, "Dispose", &mut []);
+    if let Some(m) = set_active {
+        let _ = rt.invoke(m, std::ptr::null_mut(), &mut [prev_active]);
+    }
+    destroy(rt, rtex);
+    let px = r?;
+    // Rows bottom first -> top first; alpha to 0 or 1 (pixel art: the edge texels are whole).
+    let mut v = Vec::with_capacity((w * h) as usize);
+    for row in (0..h).rev() {
+        for col in 0..w {
+            let c = px[(row * w + col) as usize];
+            v.push(if c[3] >= 0.5 { [(c[0].clamp(0.0, 1.0) * 255.0).round() as u8, (c[1].clamp(0.0, 1.0) * 255.0).round() as u8, (c[2].clamp(0.0, 1.0) * 255.0).round() as u8, 255] } else { [0; 4] });
+        }
+    }
+    Ok(v)
+}
+
+/// Whether a renderer draws mirrored (flipX against a negative x scale).
+pub unsafe fn mirrored(rt: &Runtime, r: Ptr) -> bool {
+    let flip = get::<u8>(rt, r, "get_flipX").unwrap_or(0) != 0;
+    let neg = get_obj(rt, r, "get_transform").and_then(|t| get::<[f32; 3]>(rt, t, "get_lossyScale")).is_some_and(|s| s[0] < 0.0);
+    flip != neg
 }
 
 // ------------------------------------------------------------------ JSON

@@ -734,6 +734,47 @@ pub fn pk_list() -> Vec<(u8, Ptr)> {
     lock(&PK).iter().map(|x| (x.0, x.1 as Ptr)).collect()
 }
 
+/// Every monarch this instance shows, by global slot, with whether it is this instance's own:
+/// host (or solo) = P1 local, then P2 for slot 1 and the Pk monarch for slot 2+ of each
+/// caught-up client; client = the host's P1, its own P2 (local, at its slot) and every puppet.
+pub unsafe fn seen_monarchs(rt: &Runtime) -> Vec<crate::players::SeenPlayer> {
+    use crate::players::SeenPlayer;
+    let (host, my_slot, caught) = {
+        let g = lock(&NET);
+        match g.as_ref() {
+            Some(n) => {
+                let host = matches!(n.sess, Sess::Host(_));
+                let mut c: Vec<u8> = if host { n.np.caught.iter().filter_map(|p| n.np.slots.get(p).copied()).collect() } else { Vec::new() };
+                c.sort_unstable();
+                (host, n.np.my_slot, c)
+            }
+            None => (true, None, Vec::new()),
+        }
+    };
+    let mut v = Vec::new();
+    let mut add = |slot: u8, p: Option<Ptr>, local: bool| {
+        if let Some(p) = p.filter(|p| crate::overlay::alive(rt, *p)) {
+            v.push(SeenPlayer { slot, monarch: p as usize, local });
+        }
+    };
+    if host {
+        add(0, player(rt, false), true);
+        let pk = pk_list();
+        for s in caught {
+            let m = if s == 1 { player(rt, true) } else { pk.iter().find(|x| x.0 == s).map(|x| x.1) };
+            add(s, m, false);
+        }
+    } else {
+        add(0, player(rt, false), false);
+        add(my_slot.unwrap_or(1), player(rt, true), true);
+        let pp: Vec<(u8, usize)> = lock(&PUPPETS).iter().map(|x| (x.0, x.2)).collect();
+        for (s, p) in pp {
+            add(s, Some(p as Ptr), false);
+        }
+    }
+    v
+}
+
 pub(crate) unsafe fn unity_class(rt: &Runtime, name: &str) -> Option<Ptr> {
     rt.class("UnityEngine.CoreModule.dll", "UnityEngine", name)
 }
