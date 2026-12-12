@@ -14,6 +14,7 @@ unresolved values (probe:...) into errors, as an export must. Standard library o
 """
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -149,8 +150,12 @@ def lint_subset(text, path, rep, allow_int_arrays):
         elif "{" in _outside_strings(val):
             rep.err(where, "inline tables are not in the pack TOML subset")
             ok = False
-        elif '\\"' in val:
-            rep.err(where, "escaped quotes are not in the pack TOML subset")
+        elif "\\" in val:
+            rep.err(where, "escapes (backslashes) are not in the pack TOML subset")
+            ok = False
+        elif not val.startswith("[") and not _scalar_ok(val):
+            rep.err(where, "value must be true, false, a double-quoted string, a decimal integer "
+                           "or a finite float written with a '.' (the in-game parser's scalars)")
             ok = False
         elif val.startswith("["):
             if not val.endswith("]"):
@@ -165,6 +170,20 @@ def lint_subset(text, path, rep, allow_int_arrays):
                 rep.err(where, f"arrays here may only hold {kinds}")
                 ok = False
     return ok
+
+
+INT_RE = re.compile(r"^[+-]?\d[\d_]*$")
+FLOAT_RE = re.compile(r"^[+-]?\d[\d_]*\.\d[\d_]*([eE][+-]?\d+)?$")
+
+
+def _scalar_ok(val):
+    """Mirrors parse_value in crates/kmp-loader/src/config.rs: bool, quoted string, decimal
+    integer, or a finite float that contains a '.' (so no hex, no 1e3, no inf or nan)."""
+    if val in ("true", "false"):
+        return True
+    if len(val) >= 2 and val[0] == '"' and val[-1] == '"' and '"' not in val[1:-1]:
+        return True
+    return bool(INT_RE.match(val) or FLOAT_RE.match(val))
 
 
 def _strip_comment(s):
@@ -231,7 +250,7 @@ def _get(table, key, typ, path, rep, where, required=True):
         return None
     v = table[key]
     if typ is float:
-        ok = isinstance(v, (int, float)) and not isinstance(v, bool)
+        ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
     elif typ is int:
         ok = isinstance(v, int) and not isinstance(v, bool)
     else:
@@ -832,6 +851,11 @@ def self_test():
         ("loop flag wrong", [(S, "loop = false\ntick_hz = 15\nlength_ticks = 8\nkeys = [0, 2, 4, 6]\nemit = [\"\", \"\", \"\", \"\"]\n\n[sequence.fire]", "loop = true\ntick_hz = 15\nlength_ticks = 8\nkeys = [0, 2, 4, 6]\nemit = [\"\", \"\", \"\", \"\"]\n\n[sequence.fire]")], None, False, True, "loop must be false"),
         ("projectile ref missing", [(W, 'projectile = "chaingun_bullet"', 'projectile = "shell"')], None, False, True, "not a projectile entry"),
         ("undefined emit", [(S, '"muzzle_r", ""]', '"muzzle_x", ""]')], None, False, True, "not a defined"),
+        ("inf refused", [(W, "fire_rate = 10", "fire_rate = inf")], None, False, True, "scalars"),
+        ("nan refused", [(W, "power_weight = 8", "power_weight = nan")], None, False, True, "scalars"),
+        ("exponent without dot", [(W, "fire_rate = 10", "fire_rate = 1e1")], None, False, True, "scalars"),
+        ("hex int refused", [(W, "range_px = 192", "range_px = 0xC0")], None, False, True, "scalars"),
+        ("backslash refused", [(W, 'name = "Chain-gun steed"', 'name = "Chain\\tgun"')], None, False, True, "escapes"),
         ("tick_hz not a game rate", [(S, "tick_hz = 8", "tick_hz = 7")], None, False, True, "not a game frame rate"),
         ("keys not increasing", [(S, "keys = [0, 1, 3, 4]", "keys = [0, 3, 1, 4]")], None, False, True, "strictly increase"),
         ("key past length", [(S, "keys = [0, 4]", "keys = [0, 9]")], None, False, True, "before length_ticks"),

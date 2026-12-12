@@ -11,7 +11,7 @@ Each claim names its source file. Short names: **D** = `dump/cpp2il-diffable-cs/
 **What the dump cannot say.** Prefab contents (which children, renderers, sprites, clips and component values a given steed prefab carries) are asset data, not code. The dump only shows which components the code *requires* and which children it *looks up by name*. Sprite, clip and canvas numbers below come from the asset research (`research/SPRITES.md`, `research/SPRITES-ASSETS.md`), not from the dump, and are marked as such. Which prefab carries `SpitSteedAbility` stays a live probe (3c / mod 4).
 
 Corrections to earlier docs, found here:
-- `Steed` collects its abilities with `GetComponents<SteedAbility>` on its **own GameObject**, not from children (ECO-CONTENT §1.1 had "collected from children, INFERRED"). CONFIRMED, I `Steed.txt` (`Awake`).
+- `Steed.Awake` collects its abilities with `GetComponents<SteedAbility>`, the non-children lookup (CONFIRMED, I `Steed.txt`); that it runs on the steed's own GameObject is INFERRED (the receiver was not traced). ECO-CONTENT §1.1 had "collected from children, INFERRED".
 - `SteedType` has **46 real values** (0-45) plus `INVALID = -1` and `Total = 46`. SPRITES.md §3.1 and SPRITES-CODE.md §1 list 38 names; that was a partial list. CONFIRMED, D `SteedType.cs`.
 - The stable's steed lookup is the `Farmhouse` **`SteedGathering` coroutine**, not `Farmhouse.Awake` (ECO-CONTENT §1.1 lists `Farmhouse.Awake` from a `[Calls]` list). CONFIRMED, I `Farmhouse_NestedType__SteedGathering_d__28.txt`.
 
@@ -51,15 +51,16 @@ CONFIRMED, D `SteedType.cs`. 32-bit enum.
 |---|---|---|
 | `CampaignSaveData` constructor | allocates `steedStatuses` (offset 0x58) as 46 `SteedStatus` entries and `steedsUsed` (0xE8) as 46 bools | CONFIRMED, I `CampaignSaveData.txt` |
 | `CampaignSaveData.VerifyStatusArrayLengths` | resizes `steedStatuses` and a bool array (INFERRED `steedsUsed`, the only 46-bool array) to 46 (also the per-reign `steedStatuses` copies in its reign-info list); the same method resizes hermits to 8, rulers to 32 (0x20), items to 13, quests to 19 and deity statuses to 7 | CONFIRMED (resize calls with 46), I `CampaignSaveData.txt` |
-| `CampaignSaveData.GetPlayerSteedType(int player)` | walks types 0 to 45 and returns the first whose status is `Ridden` (3) for that player, else `INVALID` | CONFIRMED (loop bound 46, compare with 3, return -1); "first match" order INFERRED, I `CampaignSaveData.txt` |
+| `CampaignSaveData.GetPlayerSteedType(int player)` | walks types 0 to 45 and returns the first whose status is `Ridden` (3) for that player, else `INVALID` | CONFIRMED (loop bound 46, compare with 3, return -1); "first match" order INFERRED, I `CampaignSaveData.txt`. This is the method ilspy shows with a compare against `Total` (S `CampaignSaveData.cs`) |
 | `Farmhouse.<SteedGathering>` coroutine | walks types 0 to 45; for each unlocked one it fetches the prefab with `GetSteedByType`, instantiates it at the stable, registers it under `SteedTypeToCode`'s fixed id, sends `Kingdom.SendFreeSteedSpawn` and calls `SetSteedStatus` | CONFIRMED (loop bound and call list), I `Farmhouse_NestedType__SteedGathering_d__28.txt` |
 | `Stats.Init`, `Stats` `ApplyData` and `RetrieveData` | allocate `_steedStats` (0x28) as 46 ints (rides per steed type) | CONFIRMED, I `Stats.txt`, D `Stats.cs` |
 | `NetworkPostbox.SteedTypeToCode` | switch with upper bound 45; any other value takes the default branch | CONFIRMED, I `NetworkPostbox.txt` |
 | `SteedX.GetPrefabPath` | switch with upper bound 45; default logs and falls back to a horse path | CONFIRMED, I `SteedX.txt` |
-| `ProgramDirector.<_Run>` | stores 45 and 46 into fields of some object | not analysed (the method is over the ISIL size limit, DUMP.md); not counted as a `Total` use |
+| `ProgramDirector.<_Run>` | stores 45 and 46 at offset 0x10 of an object | INFERRED not a `Total` use: 0x10 is the coroutine state field in this dump's iterator classes, so these are state numbers (the method is over the ISIL size limit, DUMP.md) |
+| `DebugTools.OnButtonGetRandomIslandStats` | passes 45 to `Stats.SetStat` / `GetStat` | a `Stat` enum value, not a steed type (CONFIRMED call, I `DebugTools.txt`) |
 
 Guards that use the **array length**, not the constant (so they grow with an array but never accept a mod type unless the array grows):
-- `CampaignSaveData.IsValidSteedType`: true when 0 <= type < `steedStatuses` length. Called only from `SetSteedStatus` and `SetSteedUsed`. CONFIRMED, I `CampaignSaveData.txt`. (This is the method ilspy shows as a compare with `Total`, S `CampaignSaveData.cs`; the real body compares with the array length.)
+- `CampaignSaveData.IsValidSteedType`: true when 0 <= type < `steedStatuses` length. Called only from `SetSteedStatus` and `SetSteedUsed`. CONFIRMED, I `CampaignSaveData.txt`.
 - `Stats.IncrementSteedsRode(SteedType)`: same bounds check against `_steedStats` length before counting. Callers: `Steed` (S `[Calls]`). CONFIRMED, I `Stats.txt`.
 
 **Completeness:** INFERRED complete. A method in a type that never names `SteedType` and compares a loose int with 46 would not be found by this search.
@@ -73,7 +74,38 @@ Guards that use the **array length**, not the constant (so they grow with an arr
 
 Found by the call tags in I (direct calls), cross-checked against S `[Calls]` lists, and against usym tags for out-of-line copies (none found for these four methods). CONFIRMED unless marked.
 
-**`NetworkPostbox.SteedTypeToCode(SteedType) -> short`** (I `NetworkPostbox.txt`): returns fixed net ids in **912-996** (0x390-0x3E4, 45 distinct constants in its table) and -1 by default.
+**`NetworkPostbox.SteedTypeToCode(SteedType) -> short`** (I `NetworkPostbox.txt`): a jump table over 0-45; out-of-range values return -1. The dump's ISIL shows 44 distinct code constants (912-996, 0x390-0x3E4) plus -1, but not which value takes which branch, because the table itself is data. That table was read from the installed `GameAssembly.dll` (read-only, at the table address the ISIL names; numbers only):
+
+| Value | Type | Code | Value | Type | Code |
+|---:|---|---:|---:|---|---:|
+| 0 | Bear | 912 | 23 | Reindeer_Norselands | 970 |
+| 1 | P1Griffin | 916 | 24 | CatCart | 971 |
+| 2 | Lizard | 917 | 25 | Kelpie | 972 |
+| 3 | Reindeer | 918 | 26 | DayNight | 973 |
+| 4 | Spookyhorse | 919 | 27 | P2Kelpie | -1 |
+| 5 | Stag | 913 | 28 | P2Reindeer_Norselands | -1 |
+| 6 | Unicorn | 914 | 29 | Hippocampus | 981 |
+| 7 | P1Warhorse | 915 | 30 | Cerberus | 982 |
+| 8 | P1Default | 923 | 31 | Spider | 989 |
+| 9 | P2Default | 924 | 32 | TheChariotDay | 983 |
+| 10 | HorseStamina | 930 | 33 | TheChariotNight | 984 |
+| 11 | HorseBurst | 931 | 34 | Pegasus | 988 |
+| 12 | HorseFast | 932 | 35 | Donkey | 985 |
+| 13 | P1Wolf | 940 | 36 | MolossianHound | 987 |
+| 14 | Trap | 954 | 37 | Chimera | 986 |
+| 15 | Barrier | 959 | 38 | RainbowPony | 996 |
+| 16 | Bloodstained | 960 | 39 | Camel | 936 |
+| 17 | P2Wolf | 961 | 40 | Crocodile | 947 |
+| 18 | P2Griffin | 962 | 41 | LargeBlackCat | 944 |
+| 19 | P2Warhorse | 963 | 42 | Scarab | 948 |
+| 20 | P2Stag | 965 | 43 | Scorpion | 941 |
+| 21 | Gullinbursti | 968 | 44 | ChariotEgypt | 945 |
+| 22 | Sleipnir | 969 | 45 | SkeletonHorse | 949 |
+
+- **`P2Kelpie` (27) and `P2Reindeer_Norselands` (28) have no fixed id: they share a branch that returns -1**, the value out-of-range types also get. So a P2 kelpie or P2 Norselands reindeer registered through this method gets id -1 (INFERRED consequence; worth checking against nplayer's steed remap). Unused codes inside 912-996 (for example 920-922, 925-929, 933-935) are not handed out by this method.
+- Source for the pairing: not the dump but the 46-entry jump table in the installed `GameAssembly.dll` of build 27314101 (read-only), followed to each branch's constant. CONFIRMED for this build only; mod code must not hard-code it (TARGET.md).
+
+
 
 | Caller | Use (INFERRED from neighbouring calls) |
 |---|---|
@@ -116,7 +148,7 @@ The N-player code already hooks this method (`nplayer.rs`, ECOSYSTEM §2.5.4).
 |---|---|
 | required (the game's `Require.Component<T>` helper) | `SpriteRendererFX`, `Rigidbody2D`, `Persistent`, `Mover`, `FixedTransform`, `Animator`, `AnimationSync` |
 | read if present (`GetComponent<T>`) | `PositionSync`, `AudioEventsHelper` |
-| abilities | `GetComponents<SteedAbility>()` on the same GameObject → `steedAbilities` (0x400) |
+| abilities | `GetComponents<SteedAbility>()` (non-children; same GameObject INFERRED) → `steedAbilities` (0x400) |
 | children by name | `Rider Offset Anchor` → `riderAnchor` (0x468), `Passenger` → `Passenger` property (0x458) |
 | child by tag | `PhysicalCollider` → `_physicalCollider` (0x350) |
 
@@ -187,3 +219,4 @@ CONFIRMED, D `Critter.cs`, `CritterSeasonTypes.cs`, `BiomeSpecificAssets.cs`, `P
 - The recolour key rule for `_RecolorA/B/C` (needs a live read; not decodable from code). Until then the weapon-layer recolour stays off (decision 24).
 - Whether an `ArrowAttack` clone with a zero origin offset fired from a placed `source` lands bullets on the emit point.
 - Whether mod 100+ steed ids survive `Kingdom.RecvFreeSteed`'s one-byte type on a client.
+- How the game registers a P2 kelpie or P2 Norselands reindeer, given `SteedTypeToCode` returns -1 for both (section 3), and whether nplayer's steed remap has to cover them.

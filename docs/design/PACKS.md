@@ -30,7 +30,7 @@ Two forms of the same pack:
 
 Packs are read in game by our own parser (`crates/kmp-loader/src/config.rs`), not a full TOML library, so packs use only what it reads:
 - `[section]` headers, dotted names allowed (`[sequence.fire]`); one `key = value` per line; bare keys only;
-- double-quoted strings without escaped quotes; integers, floats, `true` / `false`;
+- double-quoted strings with no backslash escapes; decimal integers (`_` allowed); floats written with a `.` and finite (no `1e3`, `inf`, `nan`, hex or octal); `true` / `false`;
 - arrays on one line. In `mod.toml` and `content/` arrays may hold strings only. In `src/` (read by Mint, ours too) they may also hold integers (points, sizes, key ticks).
 
 The validator refuses all of the following: `[[array of tables]]`, inline tables, multi-line strings or arrays, single-quoted strings, dotted keys, and dates.
@@ -90,7 +90,7 @@ Multipliers are used because the base values live in prefab data the dump does n
 |---|---|
 | `weapon` | `chain_gun`, `artillery` or `missile_rack`; fixes the sequences the weapon layer must have (section 6) |
 | `projectile` | content key of a `projectile` entry in the same pack |
-| `fire_rate` | rounds per second, > 0. **Must equal the emit keys per second of the weapon layer's fire sequence** (decision 25), checked as exact fractions: emits x `tick_hz` / `length_ticks` (a float is read by its decimal spelling, so `10.0` equals `10` and `9.99` does not). A one-shot fire sequence is not cross-checked (a warning) |
+| `fire_rate` | rounds per second, > 0. **Must equal the emit keys per second of the weapon layer's fire sequence** (decision 25), checked as exact fractions: emits x `tick_hz` / `length_ticks` (a float is read by its decimal spelling, so `10.0` equals `10` and `9.99` does not). A rate with no finite decimal form (20/3 per second) can never pass: pick sequence timing whose rate is a terminating decimal. A one-shot fire sequence is not cross-checked (a warning) |
 | `range_px` | whole game px (32 per unit), > 0 |
 | `overheat_after_s`, `cool_s` | chain gun: seconds of continuous fire before overheat, then seconds in overheat before `spin_down`; > 0 |
 | `reload_s`, `splash_px` | reserved for artillery and missiles; read when those weapons are built |
@@ -153,7 +153,7 @@ Mint (S7) owns the full spec: parts, variants, palette, patches, rig and review.
 | `artillery` | `rest` L, `brace` 1, `fire` 1, `reload` 1 | `fire`: `shell` |
 | `missile_rack` | `rest` L, `rack_raise` 1, `launch` 1, `rack_lower` 1, `reload` 1 | `launch`: `exhaust` |
 
-Where the emit point becomes a world position is mod 4 work. The dump shows that `ArrowAttack.FireArrow` takes its origin from the `source` GameObject's position plus the asset's `_arrowOriginOffset`, mirrored toward the target, and that spit spawns at the ability's Transform plus `_spitOffset` (STEED-PREFABS §5-6). Neither has a separate fire-origin Transform.
+Where the emit point becomes a world position is mod 4 work. The dump shows that `ArrowAttack.FireArrow` takes its origin from the `source` GameObject's position plus the asset's `_arrowOriginOffset`, mirrored toward the target, and that `SpitSteedAbility.SpawnSpit(Transform)` spawns at the Transform it is given (the ability's own, from `OnSpitEnd`) plus `_spitOffset` (STEED-PREFABS §5-6). Neither component keeps a fire-origin Transform field; the emit point is passed in as the `source` object or the `SpawnSpit` argument.
 
 ## 7. The example pack: `packs/steeds-extra/`
 
