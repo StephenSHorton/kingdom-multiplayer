@@ -29,6 +29,7 @@ pub fn register_builtin() {
         ctl::register(c);
     }
     crate::mods::register_commands();
+    crate::overlay::register_commands();
     crate::players::register_commands();
 }
 

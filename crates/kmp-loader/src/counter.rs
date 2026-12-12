@@ -1,0 +1,605 @@
+//! `counter` (ECOSYSTEM mod 2, steps 2a + 2b): the villager counter.
+//!
+//! - 2a: on the host and in single player, the `Kingdom` collections are read once a second
+//!   (research/COUNTER.md §1): archers, builders, farmers, knights, squires, pikemen, javelin
+//!   throwers, berserkers, ninjas, vagrants, peasants, stable keepers, hermits, plus camps, dogs
+//!   and cats for the JSON. `counter.state` returns them.
+//! - 2b: the counts on screen through the core overlay (overlay.rs): per unit type the game's own
+//!   sprite of that unit (read from the game at runtime) followed by its number in our pixel
+//!   digits. No words. Hidden while the game is not in a playable state (loading screen, menus).
+//! - Clients in co-op: their own Kingdom sets are not trusted (COUNTER.md §1.3), so nothing is
+//!   drawn there. 2c (the host broadcasting its counts) is open.
+//!
+//! Reads only: no hooks, no game object of the game's is created, moved or changed.
+
+use crate::coop::{self, invoke_inst, lock, ACS};
+use crate::il2cpp::{Ptr, Runtime};
+use crate::json::Json;
+use crate::overlay::{self, Anchor};
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
+
+pub const ID: &str = "counter";
+
+/// How a count is read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Src {
+    /// A `Kingdom` collection field (`HashSet<T>._count` or `List<T>._size`).
+    Field(&'static str),
+    /// `_knights` minus the ones tagged "Squire" (a squire is a `Knight` on a "Squire" object).
+    KnightsNoSquire,
+    /// `_knights` tagged "Squire".
+    Squires,
+    /// Live objects of an Assembly-CSharp class (`Object.FindObjectsOfType`): units with no set.
+    Live(&'static str),
+}
+
+/// One counted type: JSON key, source, the prefab tag / live class its icon comes from (None =
+/// no icon, JSON only).
+struct Kind {
+    key: &'static str,
+    src: Src,
+    icon: Option<Icon>,
+}
+
+#[derive(Clone, Copy)]
+enum Icon {
+    /// `Holder.charactersList` prefab whose GameObject has this tag; without one, the sprite of
+    /// the first live unit of the class with that name (copied once).
+    Tag(&'static str),
+}
+
+/// Screen order (top to bottom / left to right) is this order.
+const KINDS: &[Kind] = &[
+    Kind { key: "archers", src: Src::Field("_archers"), icon: Some(Icon::Tag("Archer")) },
+    Kind { key: "builders", src: Src::Field("_workers"), icon: Some(Icon::Tag("Worker")) },
+    Kind { key: "farmers", src: Src::Field("_farmers"), icon: Some(Icon::Tag("Farmer")) },
+    Kind { key: "knights", src: Src::KnightsNoSquire, icon: Some(Icon::Tag("Knight")) },
+    Kind { key: "squires", src: Src::Squires, icon: Some(Icon::Tag("Squire")) },
+    Kind { key: "pikemen", src: Src::Field("_pikemen"), icon: Some(Icon::Tag("Pikeman")) },
+    Kind { key: "javelin_throwers", src: Src::Field("_javelinThrowers"), icon: Some(Icon::Tag("JavelinThrower")) },
+    Kind { key: "berserkers", src: Src::Field("_berserkers"), icon: Some(Icon::Tag("Berserker")) },
+    Kind { key: "ninjas", src: Src::Live("Ninja"), icon: Some(Icon::Tag("Ninja")) },
+    Kind { key: "stable_keepers", src: Src::Field("_stableKeepers"), icon: Some(Icon::Tag("StableKeeper")) },
+    Kind { key: "vagrants", src: Src::Field("_beggars"), icon: Some(Icon::Tag("Beggar")) },
+    Kind { key: "peasants", src: Src::Live("Peasant"), icon: Some(Icon::Tag("Peasant")) },
+    Kind { key: "hermits", src: Src::Field("hermits"), icon: None },
+    Kind { key: "vagrant_camps", src: Src::Field("<BeggarCamps>k__BackingField"), icon: None },
+    Kind { key: "dogs", src: Src::Field("dogs"), icon: None },
+    Kind { key: "cats", src: Src::Field("cats"), icon: None },
+];
+
+/// Settings from kmp.toml `[counter]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CounterConfig {
+    pub enabled: bool,
+    pub position: Anchor,
+}
+
+impl Default for CounterConfig {
+    fn default() -> Self {
+        CounterConfig { enabled: true, position: Anchor::TopRight }
+    }
+}
+
+pub const DEFAULT_TEXT: &str = "\n[counter]\n\
+# Villager counter (host and single player): unit icons with their numbers.\n\
+enabled = true\n\
+# Screen corner: \"top-right\", \"top-left\", \"bottom-right\" or \"bottom-left\".\n\
+position = \"top-right\"\n";
+
+impl CounterConfig {
+    pub fn is_key(k: &str) -> bool {
+        k.starts_with("counter.")
+    }
+    /// Applies one `counter.*` key; false = unknown key or wrong type.
+    pub fn apply(&mut self, k: &str, v: &crate::config::Value) -> bool {
+        use crate::config::Value;
+        match (k, v) {
+            ("counter.enabled", Value::Bool(b)) => self.enabled = *b,
+            ("counter.position", Value::Str(s)) => match Anchor::parse(s) {
+                Some(a) => self.position = a,
+                None => return false,
+            },
+            _ => return false,
+        }
+        true
+    }
+}
+
+// ------------------------------------------------------------------ state
+
+#[derive(Clone, Debug, Default)]
+struct Snapshot {
+    /// (key, count) in KINDS order; None = could not be read.
+    counts: Vec<(&'static str, Option<i64>)>,
+    /// "solo", "host", "client" or "none" (no kingdom).
+    role: &'static str,
+    at_ms: u64,
+}
+
+static SNAP: Mutex<Option<Snapshot>> = Mutex::new(None);
+static ON: AtomicBool = AtomicBool::new(false);
+static LAST_COUNT_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_VIEW_MS: AtomicU64 = AtomicU64::new(0);
+static CFG: Mutex<Option<CounterConfig>> = Mutex::new(None);
+/// Why nothing is on screen right now (None = shown).
+static HIDDEN_WHY: Mutex<Option<String>> = Mutex::new(None);
+/// Icon sprites by kind key: GC handle of the Sprite, and where it came from.
+static ICONS: Mutex<Vec<(&'static str, usize, String)>> = Mutex::new(Vec::new());
+
+fn cfg() -> CounterConfig {
+    lock(&CFG).unwrap_or_default()
+}
+
+// ------------------------------------------------------------------ reading the kingdom
+
+/// `Count` of a `HashSet<T>` (`_count`) or `List<T>` (`_size`), read by field name.
+unsafe fn coll_count(rt: &Runtime, coll: Ptr) -> Option<i64> {
+    if coll.is_null() {
+        return None;
+    }
+    rt.get_field::<i32>(coll, "_count").or_else(|| rt.get_field::<i32>(coll, "_size")).map(|n| n as i64).filter(|n| *n >= 0)
+}
+
+/// Live members of a `HashSet<T>` of references: `_slots[i].value` for `i < _lastIndex` with a
+/// non-negative hash code. Capped at 4096. None if the layout does not match `_count`.
+unsafe fn set_items(rt: &Runtime, set: Ptr) -> Option<Vec<Ptr>> {
+    let slots = rt.get_field::<Ptr>(set, "_slots").filter(|p| !p.is_null())?;
+    let last = rt.get_field::<i32>(set, "_lastIndex")?.max(0) as usize;
+    let count = rt.get_field::<i32>(set, "_count")? as usize;
+    let len = (rt.api.il2cpp_array_length)(slots) as usize;
+    let mut out = Vec::new();
+    for i in 0..last.min(len).min(4096) {
+        let e = slots as usize + 0x20 + i * 16;
+        let hash = *(e as *const i32);
+        let v = *((e + 8) as *const Ptr);
+        if hash >= 0 && !v.is_null() {
+            out.push(v);
+        }
+    }
+    (out.len() == count).then_some(out)
+}
+
+unsafe fn find_objects(rt: &Runtime, class: &str) -> Option<Vec<Ptr>> {
+    let k = rt.class(ACS, "", class)?;
+    let t = rt.type_object(k)?;
+    let ok = crate::nplayer::unity_class(rt, "Object")?;
+    let m = rt.methods_named(ok, "FindObjectsOfType", 1).into_iter().find(|m| !(rt.api.il2cpp_method_is_generic)(*m))?;
+    let arr = rt.invoke(m, std::ptr::null_mut(), &mut [t]).ok().filter(|a| !a.is_null())?;
+    let n = (rt.api.il2cpp_array_length)(arr) as usize;
+    Some((0..n.min(4096)).map(|i| *((arr as usize + 0x20 + i * 8) as *const Ptr)).filter(|p| !p.is_null()).collect())
+}
+
+unsafe fn is_squire(rt: &Runtime, comp: Ptr) -> bool {
+    let tag = rt.new_string("Squire");
+    invoke_inst(rt, comp, "CompareTag", &mut [tag]).ok().and_then(|b| rt.unbox::<u8>(b)) == Some(1)
+}
+
+/// The role this game plays: a co-op client's sets are not trusted.
+unsafe fn role(rt: &Runtime) -> &'static str {
+    if coop::session_active() && coop::CLIENT.load(Ordering::Acquire) {
+        return "client";
+    }
+    let online = rt.call_static(ACS, "", "NetworkBigBoss", "get_IsOnline", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)) == Some(1);
+    if online {
+        let auth = rt.call_static(ACS, "", "NetworkBigBoss", "get_HasWorldAuth", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)) == Some(1);
+        return if auth { "host" } else { "client" };
+    }
+    "solo"
+}
+
+unsafe fn read_counts(rt: &Runtime) -> Snapshot {
+    let now = crate::win::tick_ms();
+    let Some(k) = coop::kingdom(rt) else {
+        return Snapshot { counts: KINDS.iter().map(|x| (x.key, None)).collect(), role: "none", at_ms: now };
+    };
+    let role = role(rt);
+    let knights = rt.get_field::<Ptr>(k, "_knights").filter(|p| !p.is_null());
+    let squires = knights.and_then(|s| set_items(rt, s)).map(|v| v.iter().filter(|c| is_squire(rt, **c)).count() as i64);
+    let counts = KINDS
+        .iter()
+        .map(|x| {
+            let n = match x.src {
+                Src::Field(f) => rt.get_field::<Ptr>(k, f).and_then(|c| coll_count(rt, c)),
+                Src::KnightsNoSquire => knights.and_then(|c| coll_count(rt, c)).map(|n| n - squires.unwrap_or(0)),
+                Src::Squires => squires,
+                Src::Live(class) => find_objects(rt, class).map(|v| v.len() as i64),
+            };
+            (x.key, n)
+        })
+        .collect();
+    Snapshot { counts, role, at_ms: now }
+}
+
+// ------------------------------------------------------------------ icons
+
+/// A prefab's sprite: `Holder.charactersList` entry whose GameObject has the tag.
+unsafe fn prefab_sprite(rt: &Runtime, tag: &str) -> Option<Ptr> {
+    let m = coop::singleton(rt, "Managers")?;
+    let holder = rt.get_field::<Ptr>(m, "holder").filter(|p| !p.is_null())?;
+    let list = rt.get_field::<Ptr>(holder, "charactersList").filter(|p| !p.is_null())?;
+    let items = rt.get_field::<Ptr>(list, "_items").filter(|p| !p.is_null())?;
+    let n = rt.get_field::<i32>(list, "_size")?.max(0) as usize;
+    for i in 0..n.min((rt.api.il2cpp_array_length)(items) as usize) {
+        let c = *((items as usize + 0x20 + i * 8) as *const Ptr);
+        if c.is_null() {
+            continue;
+        }
+        let Ok(go) = invoke_inst(rt, c, "get_gameObject", &mut []) else { continue };
+        let t = invoke_inst(rt, go, "get_tag", &mut []).ok().and_then(|s| rt.read_string(s));
+        if t.as_deref() == Some(tag) {
+            return renderer_sprite(rt, go);
+        }
+    }
+    None
+}
+
+unsafe fn renderer_sprite(rt: &Runtime, go: Ptr) -> Option<Ptr> {
+    let sr = crate::nplayer::component(rt, go, "UnityEngine.CoreModule.dll", "UnityEngine", "SpriteRenderer", true).ok()?;
+    invoke_inst(rt, sr, "get_sprite", &mut []).ok().filter(|p| !p.is_null())
+}
+
+/// The first live unit's current sprite.
+unsafe fn live_sprite(rt: &Runtime, class: &str) -> Option<Ptr> {
+    for c in find_objects(rt, class)? {
+        let Ok(go) = invoke_inst(rt, c, "get_gameObject", &mut []) else { continue };
+        if let Some(s) = renderer_sprite(rt, go) {
+            return Some(s);
+        }
+    }
+    None
+}
+
+/// Fills in icons that are still missing. Prefab sprites are kept for the session; a live
+/// unit's sprite is copied once.
+unsafe fn ensure_icons(rt: &Runtime) {
+    for k in KINDS {
+        let Some(icon) = k.icon else { continue };
+        let have = lock(&ICONS).iter().find(|x| x.0 == k.key).map(|x| x.1);
+        if let Some(h) = have {
+            let s = (rt.api.il2cpp_gchandle_get_target)(h);
+            if !s.is_null() && overlay::alive(rt, s) {
+                continue;
+            }
+            (rt.api.il2cpp_gchandle_free)(h);
+            lock(&ICONS).retain(|x| x.0 != k.key);
+        }
+        let (sprite, from) = match icon {
+            Icon::Tag(t) => match prefab_sprite(rt, t) {
+                Some(s) => (Some(s), format!("prefab tag {t}")),
+                None => (live_sprite(rt, t), format!("live {t}")),
+            },
+        };
+        if let Some(s) = sprite {
+            let name = invoke_inst(rt, s, "get_name", &mut []).ok().and_then(|n| rt.read_string(n)).unwrap_or_default();
+            // Cut the sprite down to its drawn pixels (the game's frames carry wide margins).
+            let (icon, note) = match overlay::crop_to_pixels(rt, s) {
+                Ok((c, b)) => (c, format!("{from}: {name}, cropped to {}x{} at {},{}", b[2], b[3], b[0], b[1])),
+                Err(e) => {
+                    warn!("counter: icon for {} not cropped ({e}); whole frame", k.key);
+                    (s, format!("{from}: {name}, whole frame ({e})"))
+                }
+            };
+            let h = (rt.api.il2cpp_gchandle_new)(icon, false);
+            info!("counter: icon for {} from {note}", k.key);
+            lock(&ICONS).push((k.key, h, note));
+        }
+    }
+}
+
+fn icon_of(key: &str) -> Option<usize> {
+    lock(&ICONS).iter().find(|x| x.0 == key).map(|x| x.1)
+}
+
+// ------------------------------------------------------------------ view
+
+/// Gaps in game pixels.
+const ICON_DIGIT_GAP: i32 = 1;
+const CELL_GAP: i32 = 4;
+const ROW_GAP: i32 = 2;
+const MARGIN: i32 = 4;
+
+/// Rows shown: kinds with an icon and a count above zero.
+fn shown(s: &Snapshot) -> Vec<(&'static str, i64)> {
+    KINDS
+        .iter()
+        .filter(|k| k.icon.is_some())
+        .filter_map(|k| s.counts.iter().find(|c| c.0 == k.key).and_then(|c| c.1).filter(|n| *n > 0).map(|n| (k.key, n)))
+        .collect()
+}
+
+/// Where one cell's icon and number go, in game pixels from the anchor corner: x is the
+/// distance of the item's near side from the screen side, y of its near edge from the screen
+/// edge (overlay convention).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellPos {
+    pub icon: (i32, i32),
+    pub text: (i32, i32),
+}
+
+/// Lays cells (icon width, icon height, number width) out in rows along the anchor's edge, in
+/// reading order, each row at most `max_w` wide (one cell per row at least). Inside a cell the
+/// number follows the icon and sits on the icon's bottom line.
+pub fn layout(anchor: Anchor, cells: &[(i32, i32, i32)], max_w: i32, glyph_h: i32) -> Vec<CellPos> {
+    let cell_w = |c: &(i32, i32, i32)| c.0 + ICON_DIGIT_GAP + c.2;
+    // Rows of cell indices.
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut w = 0;
+    for (i, c) in cells.iter().enumerate() {
+        let add = cell_w(c) + if w > 0 { CELL_GAP } else { 0 };
+        if w > 0 && w + add > max_w {
+            rows.push(Vec::new());
+            w = 0;
+        }
+        if rows.is_empty() {
+            rows.push(Vec::new());
+        }
+        w += cell_w(c) + if w > 0 { CELL_GAP } else { 0 };
+        rows.last_mut().unwrap().push(i);
+    }
+    let mut out = vec![CellPos { icon: (0, 0), text: (0, 0) }; cells.len()];
+    let mut edge = MARGIN; // distance of this row's near edge from the screen edge
+    for row in &rows {
+        let row_h = row.iter().map(|&i| cells[i].1.max(glyph_h)).max().unwrap_or(0);
+        let row_w: i32 = row.iter().map(|&i| cell_w(&cells[i])).sum::<i32>() + CELL_GAP * (row.len() as i32 - 1);
+        let mut left = 0; // from the row's left end
+        for &i in row {
+            let (iw, ih, tw) = cells[i];
+            let (icon_l, text_l) = (left, left + iw + ICON_DIGIT_GAP);
+            // Horizontal: distance from the anchor side to the item's near side.
+            let hx = |l: i32, w: i32| if anchor.right() { MARGIN + row_w - l - w } else { MARGIN + l };
+            // Vertical: bottoms on the row's bottom line.
+            let (iy, ty) = if anchor.top() { (edge + row_h - ih, edge + row_h - glyph_h) } else { (edge, edge) };
+            out[i] = CellPos { icon: (hx(icon_l, iw), iy), text: (hx(text_l, tw), ty) };
+            left += iw + ICON_DIGIT_GAP + tw + CELL_GAP;
+        }
+        edge += row_h + ROW_GAP;
+    }
+    out
+}
+
+unsafe fn draw(rt: &Runtime, s: &Snapshot) {
+    let anchor = cfg().position;
+    let mut cells = Vec::new();
+    let mut parts = Vec::new();
+    for (key, n) in shown(s) {
+        let Some(h) = icon_of(key) else { continue };
+        let sprite = (rt.api.il2cpp_gchandle_get_target)(h);
+        let Some((iw, ih)) = overlay::sprite_px(rt, sprite) else { continue };
+        let text = n.min(9999).to_string();
+        cells.push((iw, ih, overlay::text_width(&text)));
+        parts.push((key, sprite, text));
+    }
+    let max_w = overlay::screen_px(rt).map(|(w, _)| w / 2).unwrap_or(160);
+    let pos = layout(anchor, &cells, max_w, overlay::GLYPH_H);
+    let mut keep: Vec<String> = Vec::new();
+    for ((key, sprite, text), p) in parts.into_iter().zip(pos) {
+        let (ik, tk) = (format!("{key}.icon"), format!("{key}.n"));
+        overlay::icon(rt, ID, &ik, sprite, anchor, p.icon.0, p.icon.1);
+        overlay::text(rt, ID, &tk, &text, anchor, p.text.0, p.text.1);
+        keep.push(ik);
+        keep.push(tk);
+    }
+    overlay::retain(rt, ID, &keep);
+}
+
+unsafe fn view_tick(rt: &Runtime) {
+    let snap = lock(&SNAP).clone();
+    let why = match &snap {
+        _ if !cfg().enabled => Some("disabled in kmp.toml [counter]".to_string()),
+        None => Some("no counts yet".into()),
+        Some(s) if s.role == "client" => Some("co-op client: counts come from the host in 2c (not built)".into()),
+        Some(s) if s.role == "none" => Some("no kingdom".into()),
+        Some(_) => overlay::not_playable_reason(rt),
+    };
+    match (&why, &snap) {
+        (None, Some(s)) => {
+            ensure_icons(rt);
+            if overlay::ready(rt) {
+                draw(rt, s);
+                overlay::set_visible(rt, ID, true);
+            }
+        }
+        _ => {
+            if let Some(Snapshot { role: "client", .. }) = snap {
+                overlay::remove_all(rt, ID);
+            } else {
+                overlay::set_visible(rt, ID, false);
+            }
+        }
+    }
+    *lock(&HIDDEN_WHY) = why;
+}
+
+// ------------------------------------------------------------------ mod
+
+pub struct CounterMod;
+
+impl crate::mods::Mod for CounterMod {
+    fn id(&self) -> &'static str {
+        ID
+    }
+    unsafe fn on_load(&self, cx: &crate::mods::LoadCx) -> Result<crate::mods::Loaded, String> {
+        *lock(&CFG) = Some(cx.cfg.counter);
+        if !cx.cfg.counter.enabled {
+            return Ok(crate::mods::Loaded::Off("disabled in kmp.toml [counter]".into()));
+        }
+        if !cx.layout_ok {
+            return Ok(crate::mods::Loaded::Off("MethodInfo layout check failed".into()));
+        }
+        ON.store(true, Ordering::Release);
+        Ok(crate::mods::Loaded::On)
+    }
+    unsafe fn on_tick(&self, rt: &Runtime) {
+        let now = crate::win::tick_ms();
+        // Twice per frame (two pump hooks): the view at most every 100 ms, counts once a second.
+        let last = LAST_COUNT_MS.load(Ordering::Relaxed);
+        if now.saturating_sub(last) >= 1000 {
+            LAST_COUNT_MS.store(now, Ordering::Relaxed);
+            let s = read_counts(rt);
+            *lock(&SNAP) = Some(s);
+        }
+        let lv = LAST_VIEW_MS.load(Ordering::Relaxed);
+        if now.saturating_sub(lv) >= 100 {
+            LAST_VIEW_MS.store(now, Ordering::Relaxed);
+            view_tick(rt);
+        }
+    }
+    fn register_commands(&self) {
+        crate::ctl::register(crate::ctl::Command { name: "state", main_thread: true, handler: cmd_state, help: "villager counter: counts per unit type read from the Kingdom sets now (host / single player), role, whether it is on screen and why not, icon sources" });
+    }
+}
+
+fn cmd_state(req: &Json) -> Json {
+    let Some(s) = crate::shared() else { return Json::obj().with("ok", false).with("error", "runtime not up") };
+    let rt = &s.rt;
+    unsafe {
+        let snap = read_counts(rt);
+        let mut counts = Json::obj();
+        for (k, n) in &snap.counts {
+            counts.set(k, *n);
+        }
+        let shown_now: Vec<Json> = shown(&snap).into_iter().map(|(k, n)| Json::obj().with("kind", k).with("n", n)).collect();
+        let icons: Vec<Json> = lock(&ICONS).iter().map(|x| Json::obj().with("kind", x.0).with("from", x.2.clone())).collect();
+        let mut j = Json::obj()
+            .with("on", ON.load(Ordering::Acquire))
+            .with("role", snap.role)
+            .with("counts", counts)
+            .with("shown", if snap.role == "client" { Vec::new() } else { shown_now })
+            .with("visible", lock(&HIDDEN_WHY).is_none() && ON.load(Ordering::Acquire))
+            .with("hidden_why", lock(&HIDDEN_WHY).clone())
+            .with("position", cfg().position.name())
+            .with("icons", icons);
+        // What is on screen comes from the last once-a-second read.
+        if let Some(d) = lock(&SNAP).clone() {
+            let list: Vec<Json> = shown(&d).into_iter().map(|(k, n)| Json::obj().with("kind", k).with("n", n)).collect();
+            j.set("drawn", Json::obj().with("age_ms", crate::win::tick_ms().saturating_sub(d.at_ms)).with("shown", if d.role == "client" { Vec::new() } else { list }));
+        }
+        if req.get("probe").is_some() {
+            j.set("probe", probe(rt));
+        }
+        j.set("overlay", overlay::state_json(rt, Some(ID)));
+        j
+    }
+}
+
+/// Bring-up facts for the overlay and counts (`counter.state {probe: true}`).
+unsafe fn probe(rt: &Runtime) -> Json {
+    let mut j = Json::obj();
+    // Font digits (COUNTER.md §5.1).
+    if let Some(rk) = crate::nplayer::unity_class(rt, "Resources") {
+        if let Some(m) = rt.methods_named(rk, "Load", 1).into_iter().find(|m| !(rt.api.il2cpp_method_is_generic)(*m)) {
+            let f = rt.invoke(m, std::ptr::null_mut(), &mut [rt.new_string("Fonts/Kingdom")]).ok().filter(|p| !p.is_null());
+            if let Some(f) = f {
+                let dynamic = invoke_inst(rt, f, "get_dynamic", &mut []).ok().and_then(|b| rt.unbox::<u8>(b));
+                let size = invoke_inst(rt, f, "get_fontSize", &mut []).ok().and_then(|b| rt.unbox::<i32>(b));
+                let fk = (rt.api.il2cpp_object_get_class)(f);
+                let has = rt.methods_named(fk, "HasCharacter", 1).into_iter().find(|m| rt.param_type_name(*m, 0) == "System.Char");
+                let mut digits = String::new();
+                if let Some(m) = has {
+                    for c in "0123456789iIvVxX".encode_utf16() {
+                        let mut c = c;
+                        let r = rt.invoke(m, f, &mut [&mut c as *mut u16 as *mut c_void]).ok().and_then(|b| rt.unbox::<u8>(b));
+                        digits.push(if r == Some(1) { '1' } else { '0' });
+                    }
+                }
+                j.set("font", Json::obj().with("class", rt.class_name_of(f)).with("dynamic", dynamic.map(|b| b != 0)).with("size", size).with("has_0-9iIvVxX", digits));
+            } else {
+                j.set("font", "Resources.Load(Fonts/Kingdom) null");
+            }
+        }
+    }
+    j.set("overlay_probe", overlay::probe_json(rt));
+    // Count read cross-check: get_Count vs field.
+    if let Some(k) = coop::kingdom(rt) {
+        let mut x = Json::obj();
+        for f in ["_archers", "_beggars", "_berserkers"] {
+            if let Some(c) = rt.get_field::<Ptr>(k, f).filter(|p| !p.is_null()) {
+                let via = invoke_inst(rt, c, "get_Count", &mut []).ok().and_then(|b| rt.unbox::<i32>(b));
+                x.set(f, Json::obj().with("field", coll_count(rt, c)).with("get_Count", via).with("class", rt.class_name_of(c)));
+            }
+        }
+        j.set("count_check", x);
+    }
+    // Character prefabs: tag -> sprite facts.
+    let mut pre = Vec::new();
+    if let Some(m) = coop::singleton(rt, "Managers") {
+        if let Some(list) = rt.get_field::<Ptr>(m, "holder").filter(|p| !p.is_null()).and_then(|h| rt.get_field::<Ptr>(h, "charactersList")).filter(|p| !p.is_null()) {
+            let items = rt.get_field::<Ptr>(list, "_items").unwrap_or(std::ptr::null_mut());
+            let n = rt.get_field::<i32>(list, "_size").unwrap_or(0).max(0) as usize;
+            for i in 0..n.min(64) {
+                let c = *((items as usize + 0x20 + i * 8) as *const Ptr);
+                if c.is_null() {
+                    continue;
+                }
+                let Ok(go) = invoke_inst(rt, c, "get_gameObject", &mut []) else { continue };
+                let tag = invoke_inst(rt, go, "get_tag", &mut []).ok().and_then(|s| rt.read_string(s));
+                let sp = renderer_sprite(rt, go);
+                pre.push(Json::obj().with("class", rt.class_name_of(c)).with("tag", tag).with("sprite", sp.map(|s| overlay::sprite_json(rt, s))));
+            }
+        }
+    }
+    j.set("prefabs", pre);
+    for c in ["Beggar", "Peasant"] {
+        j.set(&format!("live_{c}"), live_sprite(rt, c).map(|s| overlay::sprite_json(rt, s)));
+    }
+    j
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cells_follow_reading_order_and_share_a_bottom_line() {
+        // Two cells: 12x20 icon + 5 wide number, 10x16 icon + 9 wide number.
+        let cells = [(12, 20, 5), (10, 16, 9)];
+        let p = layout(Anchor::TopLeft, &cells, 200, 7);
+        assert_eq!(p[0], CellPos { icon: (4, 4), text: (17, 17) });
+        assert_eq!(p[1], CellPos { icon: (4 + 18 + 4, 8), text: (4 + 18 + 4 + 11, 17) });
+        // Top right: the row's right end is 4 from the edge; the second cell is the right one.
+        let r = layout(Anchor::TopRight, &cells, 200, 7);
+        assert_eq!(r[1].text.0, 4);
+        assert_eq!(r[1].icon.0, 4 + 9 + 1);
+        assert_eq!(r[0].text.0, 4 + 20 + 4);
+        assert_eq!(r[0].icon.0, 4 + 20 + 4 + 5 + 1);
+        // Bottom anchors put bottoms on the margin.
+        let b = layout(Anchor::BottomLeft, &cells, 200, 7);
+        assert_eq!((b[0].icon.1, b[0].text.1, b[1].icon.1), (4, 4, 4));
+    }
+
+    #[test]
+    fn rows_wrap_at_the_width_limit() {
+        let cells = [(12, 20, 5); 5];
+        let p = layout(Anchor::TopLeft, &cells, 40, 7);
+        // 18 + 4 + 18 = 40 fits two per row.
+        assert_eq!(p[0].icon.1, 4);
+        assert_eq!(p[1].icon.1, 4);
+        assert_eq!(p[2].icon.1, 4 + 20 + 2);
+        assert_eq!(p[2].icon.0, 4);
+        assert_eq!(p[4].icon.1, 4 + 2 * 22);
+        // A cell wider than the limit still gets a row.
+        assert_eq!(layout(Anchor::TopLeft, &[(50, 10, 5)], 20, 7).len(), 1);
+    }
+
+    #[test]
+    fn config_keys() {
+        use crate::config::Value;
+        let mut c = CounterConfig::default();
+        assert!(c.apply("counter.position", &Value::Str("bottom-left".into())));
+        assert_eq!(c.position, Anchor::BottomLeft);
+        assert!(!c.apply("counter.position", &Value::Str("centre".into())));
+        assert!(c.apply("counter.enabled", &Value::Bool(false)));
+        assert!(!c.enabled);
+        assert!(!c.apply("counter.enabled", &Value::Int(1)));
+        assert!(!c.apply("counter.size", &Value::Int(1)));
+    }
+
+    #[test]
+    fn only_positive_counts_with_an_icon_are_shown() {
+        let s = Snapshot { counts: vec![("archers", Some(3)), ("builders", Some(0)), ("peasants", None), ("vagrants", Some(2)), ("dogs", Some(1))], role: "solo", at_ms: 0 };
+        assert_eq!(shown(&s), vec![("archers", 3), ("vagrants", 2)]);
+    }
+}
