@@ -82,7 +82,17 @@ pub struct NightPlan {
     pub bank_in: f64,
     pub bank_out: f64,
     pub spends_bank: bool,
+    /// Credits a Surge takes from the bank tonight (0 on nights that bank).
+    pub bank_spend: f64,
     pub side: Side,
+}
+
+impl NightPlan {
+    /// Tonight's planned threat with the night type included (§4.1: a Surge is `1.0 + bank
+    /// spend`, so its threat is `T + spend`). The forecast pips read this (§4.4).
+    pub fn t_tonight(&self) -> f64 {
+        self.t + self.bank_spend
+    }
 }
 
 /// Night-to-night state (saved in the sidecar, §10).
@@ -210,17 +220,19 @@ impl Rhythm {
         let tt = t0 * m;
         let mut d = director_spend(cfg, tt, w_v);
         let cap = cfg.bank_cap_for(t) * t0;
+        let mut bank_spend = 0.0;
         if spends_bank {
             let spend = self.bank.min(cfg.surge_spend * t0);
             self.bank -= spend;
             d += spend;
+            bank_spend = spend;
         } else {
             let ratio = if night == NightType::Quiet { cfg.spend_quiet } else { cfg.spend_std };
             self.bank = (self.bank + (1.0 - ratio) * d).min(cap);
             d *= ratio;
         }
         let side = self.side(cfg, t, n, night);
-        NightPlan { n, night, m_night: m, t0, t: tt, w_v, d, bank_in, bank_out: self.bank, spends_bank, side }
+        NightPlan { n, night, m_night: m, t0, t: tt, w_v, d, bank_in, bank_out: self.bank, spends_bank, bank_spend, side }
     }
 
     fn relief_ok(&self, t: &Tier, n: u32) -> bool {

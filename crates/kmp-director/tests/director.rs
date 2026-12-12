@@ -803,6 +803,20 @@ fn plan_dawn_forecast() {
     let want = forecast_pips(p.night.t / (60.0 * cfg.par));
     assert_eq!(p.pips, want);
     assert_eq!(p.target.e, E_REF_DEFAULT[10]);
+
+    // a Surge's pips include its bank spend (§4.1 m_night = 1.0 + bank spend; §4.4 "night type
+    // included"), so the omen reads higher than the same night as a Standard one
+    let cfg = DirectorConfig { surge_jitter: false, ..DirectorConfig::default() };
+    let mut rh = Rhythm::new(&cfg, tier(cfg.tier));
+    let mut ema = Ema::default();
+    let x = DawnIn { n: 10, players: 2, rampup: 1.0, p_dawn: 60.0, blood: false, w_v: 20.0 };
+    let t0 = plan_dawn(&cfg, &mut rh.clone(), &mut ema.clone(), x).target.t0;
+    rh.bank = cfg.bank_surge_at * t0; // bank-triggered Surge tonight
+    let p = plan_dawn(&cfg, &mut rh, &mut ema, x);
+    assert!(matches!(p.night.night, NightType::Surge { forced: false }));
+    assert!((p.night.bank_spend - cfg.surge_spend * t0).abs() < 1e-9);
+    assert!((p.night.t_tonight() - 1.25 * t0).abs() < 1e-9);
+    assert_eq!(p.pips, forecast_pips(1.25 * t0 / (60.0 * cfg.par)));
 }
 
 #[test]

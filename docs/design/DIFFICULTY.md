@@ -614,6 +614,7 @@ Where this doc was loose, the code takes these readings. The sim's behaviour, wh
   - Last Light's "at most once per 12 nights" counts from the last stress-relief Quiet night.
 - **Portal destroyed**: the scheduled Surge that falls due next is skipped. If the crew is owed relief, that night becomes Quiet; otherwise it is Standard. The timer then restarts.
 - **Surge jitter**: each new interval is `surge_every` plus a seeded −1, 0 or +1. From Hollow Moon a Surge comes from both sides on a seeded coin flip.
+- **Forecast pips** read `T_tonight = T + bank spend` (`NightPlan::t_tonight`): §4.1 gives a Surge `m_night` = 1.0 + bank spend, and §4.4 counts the night type in, so a Surge's omen reads higher than the same night as a Standard one.
 - **The first dawn's EMA** takes P as it is.
 - **Seeded RNG**: SplitMix64, seeded from `run_seed XOR n` with a separate stream tag for remainder rolls, purchases and Surges. Adding a roll to one stream never shifts another.
 - **Purchases**:

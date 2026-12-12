@@ -28,7 +28,8 @@ pub use config::{DirectorConfig, Tier, TierId, LADDER};
 pub struct DawnPlan {
     pub target: threat::Target,
     pub night: night::NightPlan,
-    /// Forecast pips: tonight's T against P measured at dawn.
+    /// Forecast pips: tonight's threat (night type and a Surge's bank spend included) against P
+    /// measured at dawn.
     pub pips: u8,
 }
 
@@ -57,6 +58,6 @@ pub fn plan_dawn(cfg: &DirectorConfig, rhythm: &mut night::Rhythm, ema: &mut pow
         threat::TargetIn { n: x.n, e_n, rd: threat::rd(cfg, x.rampup), p_lag },
     );
     let night = rhythm.plan(cfg, t, x.n, target.t0, x.blood, x.w_v);
-    let pips = pips::forecast_pips(pips::forecast_index(night.t, x.p_dawn, cfg.par));
+    let pips = pips::forecast_pips(pips::forecast_index(night.t_tonight(), x.p_dawn, cfg.par));
     DawnPlan { target, night, pips }
 }
