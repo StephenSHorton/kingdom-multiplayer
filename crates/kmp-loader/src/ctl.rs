@@ -845,6 +845,16 @@ mod tests {
     }
 
     #[test]
+    fn rest_keeps_a_commands_own_error_code() {
+        let r = rest_shape(Json::obj().with("ok", false).with("error", "run it on the host").with("code", "not_host").with("x", 1));
+        assert_eq!(r.dump(), r#"{"ok":false,"value":{"x":1},"error":"run it on the host","code":"not_host"}"#);
+        // No code of its own: "failed"; a successful reply keeps a `code` field as data.
+        assert_eq!(rest_shape(Json::obj().with("ok", false).with("error", "e")).str("code"), Some("failed"));
+        let r = rest_shape(Json::obj().with("code", 7));
+        assert_eq!(r.dump(), r#"{"ok":true,"value":{"code":7}}"#);
+    }
+
+    #[test]
     fn rest_validates_against_the_catalogue_schema() {
         // `crownloss` requires an integer slot and phase drop|steal (data/commands.json).
         register(Command { name: "crownloss", main_thread: false, handler: t_crown, help: "x" });

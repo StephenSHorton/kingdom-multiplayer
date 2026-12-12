@@ -48,7 +48,7 @@ impl crate::mods::Mod for DebugMod {
     fn register_commands(&self) {
         for c in [
             Command { name: "teleport", main_thread: true, handler: cmd_teleport, help: "{x}: move the local monarch to world x at once (Transform.set_position + Player.TeleportFlash, like the game's own debug teleport)" },
-            Command { name: "give", main_thread: true, handler: cmd_give, help: "{amount, currency?: coins|gems|number, slot?}: add currency to a player's wallet (Wallet.AddCurrency; host or solo)" },
+            Command { name: "give", main_thread: true, handler: cmd_give, help: "{amount, currency?: coins|gems, slot?}: add currency to a player's wallet (Wallet.AddCurrency; host or solo)" },
             Command { name: "set_time", main_thread: true, handler: cmd_set_time, help: "{day?, time?}: move the clock forward to island day and hour (DebugTools.OnButtonSkipDay + Director.AdvanceTime; host or solo; never backwards)" },
             Command { name: "spawn", main_thread: true, handler: cmd_spawn, help: "{name?, dx?}: spawn a debug-list prefab by name next to the local monarch (DebugTools.SpawnPrefab; host or solo); no name lists the names" },
             Command { name: "grant_steed", main_thread: true, handler: cmd_grant_steed, help: "{type: name or number}: the local monarch rides a new steed of that SteedType (BiomeSpecificAssets.GetSteedByType + Player.Ride; host or solo)" },
@@ -64,6 +64,16 @@ impl crate::mods::Mod for DebugMod {
 
 fn fail(code: &str, e: impl Into<String>) -> Json {
     Json::obj().with("ok", false).with("error", e.into()).with("code", code)
+}
+
+/// An optional number argument: absent (or null) is `None`; any other non-number is `bad_args`
+/// rather than being read as absent.
+fn opt_num(req: &Json, key: &str) -> Result<Option<f64>, Json> {
+    match req.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Num(n)) => Ok(Some(*n)),
+        Some(other) => Err(fail("bad_args", format!("{key} must be a number, got {}", other.dump()))),
+    }
 }
 
 fn not_supported(why: impl Into<String>) -> Json {
@@ -142,8 +152,12 @@ pub fn push_event(kind: &str, source: &'static str, data: Json) -> u64 {
 }
 
 fn cmd_events_since(req: &Json) -> Json {
-    let since = req.num("since").unwrap_or(0.0).max(0.0) as u64;
-    let limit = req.num("limit").unwrap_or(100.0).clamp(1.0, 500.0) as usize;
+    let (since, limit) = match (opt_num(req, "since"), opt_num(req, "limit")) {
+        (Ok(s), Ok(l)) => (s, l),
+        (Err(e), _) | (_, Err(e)) => return e,
+    };
+    let since = since.unwrap_or(0.0).max(0.0) as u64;
+    let limit = limit.unwrap_or(100.0).clamp(1.0, 500.0) as usize;
     let log = lock(&EVENTS);
     let r = log.since(since, limit);
     let list: Vec<Json> = r
@@ -209,18 +223,33 @@ pub fn season_name(v: i32) -> &'static str {
     }
 }
 
-/// `CurrencyType`: 0 coins, 1 gems (the two a wallet holds by count); a number passes through.
-pub fn currency_of(v: Option<&Json>) -> Result<i32, String> {
-    match v {
-        None => Ok(0),
-        Some(Json::Num(n)) if n.fract() == 0.0 && *n >= 0.0 && *n < 16.0 => Ok(*n as i32),
+/// `FIELD_ATTRIBUTE_STATIC | FIELD_ATTRIBUTE_LITERAL`: an enum constant.
+pub fn is_static_literal(flags: i32) -> bool {
+    flags & 0x50 == 0x50
+}
+
+/// `CurrencyType` members (Coins .. Egg); a value past the last one is refused.
+pub const CURRENCY_TYPES: i32 = 8;
+
+/// `CurrencyType` for `give`: coins (0) and gems (1) only. The other members (Crown, Skulls,
+/// Shades, Merchandise, Candle, Egg) are biome or mode currencies: seen live, 30 Egg in a plain
+/// campaign's wallet made every egg that fell from the bag throw a NullReferenceException in
+/// `Wallet.DropCurrency`. Errors are `(code, message)`.
+pub fn currency_of(v: Option<&Json>) -> Result<i32, (&'static str, String)> {
+    let ty = match v {
+        None => 0,
+        Some(Json::Num(n)) if n.fract() == 0.0 && *n >= 0.0 && *n < CURRENCY_TYPES as f64 => *n as i32,
         Some(Json::Str(s)) => match s.to_ascii_lowercase().as_str() {
-            "coin" | "coins" => Ok(0),
-            "gem" | "gems" => Ok(1),
-            other => Err(format!("unknown currency '{other}' (coins, gems or a CurrencyType number)")),
+            "coin" | "coins" => 0,
+            "gem" | "gems" => 1,
+            other => return Err(("bad_args", format!("unknown currency '{other}' (coins or gems)"))),
         },
-        Some(other) => Err(format!("currency must be a name or a small integer, got {}", other.dump())),
+        Some(other) => return Err(("bad_args", format!("currency must be coins, gems, 0 or 1, got {}", other.dump()))),
+    };
+    if ty > 1 {
+        return Err(("not_supported", format!("not supported: CurrencyType {ty} is a biome or mode currency; giving it where the biome has no drop prefab for it makes Wallet.DropCurrency throw (seen live with Egg), so give takes coins and gems only")));
     }
+    Ok(ty)
 }
 
 /// Changed entries between two `(name, value)` lists of the same names.
@@ -464,7 +493,11 @@ fn cmd_world(_: &Json) -> Json {
 fn cmd_teleport(req: &Json) -> Json {
     let Some(s) = crate::shared() else { return fail("failed", "runtime not up") };
     let rt = &s.rt;
-    let Some(x) = req.num("x") else { return fail("bad_args", "need x (world x to move the local monarch to)") };
+    let x = match opt_num(req, "x") {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    let Some(x) = x else { return fail("bad_args", "need x (world x to move the local monarch to)") };
     if !x.is_finite() || x.abs() > 2000.0 {
         return fail("bad_args", format!("x {x} is outside -2000..2000"));
     }
@@ -521,15 +554,22 @@ unsafe fn snap_camera(rt: &Runtime, target: Ptr) -> u32 {
 fn cmd_give(req: &Json) -> Json {
     let Some(s) = crate::shared() else { return fail("failed", "runtime not up") };
     let rt = &s.rt;
-    let Some(amount) = req.num("amount") else { return fail("bad_args", "need amount") };
+    let amount = match opt_num(req, "amount") {
+        Ok(a) => a,
+        Err(e) => return e,
+    };
+    let Some(amount) = amount else { return fail("bad_args", "need amount") };
     if amount.fract() != 0.0 || amount == 0.0 || amount.abs() > 10_000.0 {
         return fail("bad_args", format!("amount {amount} must be a whole number in -10000..10000, not 0"));
     }
     let ty = match currency_of(req.get("currency")) {
         Ok(t) => t,
-        Err(e) => return fail("bad_args", e),
+        Err((code, e)) => return fail(code, e),
     };
-    let slot = req.num("slot").unwrap_or(0.0);
+    let slot = match opt_num(req, "slot") {
+        Ok(s) => s.unwrap_or(0.0),
+        Err(e) => return e,
+    };
     if slot.fract() != 0.0 || !(0.0..=255.0).contains(&slot) {
         return fail("bad_args", format!("slot {slot} is not a player slot"));
     }
@@ -589,7 +629,11 @@ fn cmd_set_time(req: &Json) -> Json {
         if c.time >= 24.0 {
             return fail("busy", format!("an earlier day roll is still running (clock at {:.1} h); try again after the set_time_done event", c.time));
         }
-        let plan = match plan_time(c.island_day, c.time, req.num("day"), req.num("time")) {
+        let (day, time) = match (opt_num(req, "day"), opt_num(req, "time")) {
+            (Ok(d), Ok(t)) => (d, t),
+            (Err(e), _) | (_, Err(e)) => return e,
+        };
+        let plan = match plan_time(c.island_day, c.time, day, time) {
             Ok(p) => p,
             Err((code, e)) => return fail(code, e),
         };
@@ -712,7 +756,14 @@ fn cmd_spawn(req: &Json) -> Json {
         }
         let Some(p) = local_monarch(rt) else { return fail("failed", "local monarch not found") };
         let Some(at) = position(rt, p) else { return fail("failed", "cannot read the monarch position") };
-        let dx = req.num("dx").unwrap_or(2.0) as f32;
+        let dx = match opt_num(req, "dx") {
+            Ok(d) => d.unwrap_or(2.0),
+            Err(e) => return e,
+        };
+        if !dx.is_finite() || dx.abs() > 100.0 {
+            return fail("bad_args", format!("dx {dx} is outside -100..100"));
+        }
+        let dx = dx as f32;
         // Nullable<Vector3>: { hasValue, x, y, z }.
         let mut pos = [0u8; 16];
         pos[0] = 1;
@@ -745,7 +796,13 @@ unsafe fn steed_type_value(rt: &Runtime, v: Option<&Json>) -> Result<i32, String
         Some(Json::Num(n)) if n.fract() == 0.0 => *n as i32,
         Some(Json::Str(s)) => match s.parse::<i32>() {
             Ok(n) => n,
-            Err(_) => rt.get_static_field::<i32>(k, s).filter(|_| rt.field(k, s).is_some()).ok_or_else(|| format!("no SteedType named '{s}'"))?,
+            // Only an enum constant (static literal) may be read as a static: `value__` is the
+            // enum's instance field, and a static read of it goes through the class's (null)
+            // static storage.
+            Err(_) => match rt.field(k, s) {
+                Some(f) if is_static_literal((rt.api.il2cpp_field_get_flags)(f)) => rt.get_static_field::<i32>(k, s).ok_or_else(|| format!("no SteedType named '{s}'"))?,
+                _ => return Err(format!("no SteedType named '{s}'")),
+            },
         },
         _ => return Err("need type (a SteedType name or number)".into()),
     };
@@ -1003,9 +1060,19 @@ mod tests {
         assert_eq!(currency_of(None), Ok(0));
         assert_eq!(currency_of(Some(&Json::from("Gems"))), Ok(1));
         assert_eq!(currency_of(Some(&Json::from("coin"))), Ok(0));
-        assert_eq!(currency_of(Some(&Json::from(3))), Ok(3));
+        assert_eq!(currency_of(Some(&Json::from(1))), Ok(1));
+        assert_eq!(currency_of(Some(&Json::from(3))).unwrap_err().0, "not_supported");
         assert!(currency_of(Some(&Json::from("gold"))).is_err());
         assert!(currency_of(Some(&Json::from(1.5))).is_err());
+        // Only coins and gems; other CurrencyType members (up to Egg, 7) are refused as not
+        // supported, anything past them is a bad argument.
+        assert_eq!(currency_of(Some(&Json::from(7))).unwrap_err().0, "not_supported");
+        assert_eq!(currency_of(Some(&Json::from(8))).unwrap_err().0, "bad_args");
+        assert_eq!(currency_of(Some(&Json::from("gold"))).unwrap_err().0, "bad_args");
+        // Only enum constants (static + literal) are read by name; `value__` is an instance field.
+        assert!(is_static_literal(0x0056));
+        assert!(!is_static_literal(0x0006));
+        assert!(!is_static_literal(0x0016));
         assert_eq!([1, 2, 4, 8, 3].map(season_name), ["summer", "autumn", "winter", "spring", "unknown"]);
     }
 
@@ -1015,6 +1082,17 @@ mod tests {
         let b = [("archers", 3), ("workers", 1)];
         assert_eq!(changes(&a, &b), [("archers", 2, 3)]);
         assert!(changes(&[], &b).is_empty(), "no baseline, no edge");
+    }
+
+    #[test]
+    fn opt_num_refuses_non_numbers() {
+        let req = Json::obj().with("a", 2.5).with("b", "2").with("c", Json::Null);
+        assert_eq!(opt_num(&req, "a").ok(), Some(Some(2.5)));
+        assert_eq!(opt_num(&req, "c").ok(), Some(None));
+        assert_eq!(opt_num(&req, "missing").ok(), Some(None));
+        let e = opt_num(&req, "b").unwrap_err();
+        assert_eq!(e.str("code"), Some("bad_args"));
+        assert_eq!(e.bool("ok"), Some(false));
     }
 
     #[test]

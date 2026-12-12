@@ -385,7 +385,7 @@ INSTALL STATE: game folder `version.dll` = sha256 97004c3c82feddec1961e5ddf5b9d9
 
 ## Debug mod 1c (ECOSYSTEM 1c, loader 0.2.0, build 27314101)
 - `crates/kmp-loader/src/debug.rs`: the `debug` mod (no deps, 0 hooks; on in isolated launches or with a ctl port). ctl `debug.*`: `teleport`, `give`, `set_time`, `spawn`, `grant_steed`, `world`, `events_since`, all in data/commands.json (cheat/host_only/test_only flags). Usage and error codes: TESTING.md "Debug mod". REST now keeps a command's own error `code` (was always `failed`). `switch_land` not built.
-- Tests: kmp-loader 108 (6 new: event ring + cursor, forward-only time plan, currency/season names, edge/changes helpers); kmp-rig 18. Contract 296 ok; overlap PASSED.
+- Tests: kmp-loader 110 after review (6 new at build time: event ring + cursor, forward-only time plan, currency/season names, edge/changes helpers); kmp-rig 18. Contract 296 ok; overlap PASSED.
 - LIVE run-1797065471 (2 instances, fresh profiles dbg1g, loader 7be625b3 = the final build). Solo on i0, before the join:
   - `set_time` answered not_supported while the opening held the clock. After walking the opening: day 2 at 20 h worked, and day 1 answered not_supported.
   - `teleport`: with no x it answered bad_args; to -40 it moved monarch, steed and camera.
@@ -403,3 +403,10 @@ INSTALL STATE: game folder `version.dll` = sha256 97004c3c82feddec1961e5ddf5b9d9
   - Isolation: 0 save-tree changes, registry restored, audio peak 0.0000, no game process left, Steam version.dll a647d4d7 before and after.
 - Earlier runs run-1797064175 (f8a41efb), run-1797064558 and run-1797064856 (f4280672) showed these on the older builds: the paused-clock bug (hours piling up during the opening, now refused), the camera stuck on the title view (now snapped by `teleport`), and the 23.6 h -> night_fell -> day roll.
 - Caveats: walk through the opening (a teleport past it skips the campaign start). `world` building levels have only been read at 0 (no wall or castle built in these runs).
+- Review fixes (loader c4878ff4, solo runs run-1797065939, run-1797066137, run-1797066303, every command re-run live):
+  - `give` takes coins and gems only. A `currency` of 2..7 used to pass: 30 Egg (7) in a plain campaign made 22 NullReferenceExceptions in `Wallet.DropCurrency` as eggs fell from the bag (run-1797066137). Now 2..7 answer not_supported and 8+ bad_args.
+  - `grant_steed` reads a type name only if it is an enum constant (static literal field). `value__` (the enum's instance field) used to be read as a static through the class's static storage; it now answers bad_args (seen live).
+  - A number argument given as another JSON type (`"dx":"x"`, `"day":"5"`, ...) answers bad_args. It used to be read as absent (seen live: `spawn` with `"dx":"x"` spawned at the default dx).
+  - `spawn` `dx` is limited to -100..100.
+  - New unit tests: REST keeps a command's own code (`rest_keeps_a_commands_own_error_code`), `opt_num_refuses_non_numbers`, currency and enum-literal cases. REST pass-through was also seen over HTTP on the live game (`set_time` day 1 and Gullinbursti came back with `code` not_supported).
+  - Re-run solo: set_time with an earlier hour (day 1 8.58 h -> time 3: skip 1 day, AdvanceTime -5.58, landed on day 2 3.2 h). AdvanceTime adds its argument to `_currentTime` (ISIL), so the negative hours inside one forward move are safe. Exceptions in Player.log: 0 on the final build. kmp ERROR: 0. Isolation clean.

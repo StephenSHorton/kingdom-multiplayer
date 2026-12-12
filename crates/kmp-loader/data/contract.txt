@@ -316,3 +316,6 @@ method opt Assembly-CSharp.dll - Director get_playing 0
 method opt Assembly-CSharp.dll - MainCamera SetTarget 4
 method opt Assembly-CSharp.dll - Kingdom get_Walls 0
 method opt Assembly-CSharp.dll - Kingdom get_Towers 0
+class  opt Assembly-CSharp.dll - SteedType
+# SteedType.Total and the member names are enum constants (the checker reads no enum members)
+class  opt Assembly-CSharp.dll - CurrencyType
