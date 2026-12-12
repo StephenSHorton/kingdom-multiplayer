@@ -86,20 +86,22 @@ client                                   host
 
 - **HELLO** payload: `proto u16 | game_build_hash [32] | mod_version str | name str | mods`. `str` = `len u8 | utf8`. Max `MAX_HELLO` = 546 + `MAX_MODLIST` (16417) bytes.
   - `proto`: `wire::PROTO` (currently 3: the mods list in HELLO/WELCOME and the mod channel kinds; 2 was the forward frame of docs/design/TWO-COPIES-PER-PC.md and the OP_GO join turn). Bump it on any wire change.
-  - `mods` (PROTO 3): `hash [32] | count u8 | (id str | version str) * count`, at most `MAX_MODS` (32) entries. The sender builds it (kmp-loader: every mod that is on and in the handshake, sorted by id; hash = sha256 over `id \0 version \n` per mod). kmp-net only carries it: **a different list never refuses a join** (the mismatch policy is open); the host logs it and `mods` / `status` show it.
+  - `mods` (PROTO 3): `hash [32] | count u8 | (id str | version str) * count`, at most `MAX_MODS` (32) entries. The sender builds it (kmp-loader: every mod that is on and in the handshake, sorted by id; hash = sha256 over `id \0 version \n` per mod). The host compares the joiner's list with its own by id and version (order and hash do not matter) and **refuses a different list** with REJECT ModsMismatch (Stephen, 2026-12-12; `SessionConfig::refuse_mods_mismatch`, on by default). A mod that is installed but turned off is not in the list, so it counts as missing; the debug mod is never in it. The hash is shown in `mods` / `status` and written to the Steam lobby tag `kmp_mods`.
   - `game_build_hash`: the build gate hash (TARGET.md).
   - `name`: for display only. It is never used for identity.
 - **WELCOME** payload: `peer u16 | session u64 | max_peers u16 | count u16 | (peer u16 | name str) * count | host mods` (the host's `mods`, same layout as in HELLO).
   - The list holds everyone already in the session, the host included.
   - The envelope's `session` field must equal the payload's `session`, and it must not be 0.
 - **REJECT** payload: `reason u8 | detail str`.
-- **Reasons:** 1 Protocol, 2 GameBuild, 3 ModVersion, 4 Full, 5 NotAccepting, 6 Malformed, 7 Kicked, 8 Misbehaving, 9 HandshakeTimeout.
+- **Reasons:** 1 Protocol, 2 GameBuild, 3 ModVersion, 4 Full, 5 NotAccepting, 6 Malformed, 7 Kicked, 8 Misbehaving, 9 HandshakeTimeout, 10 ModsMismatch.
+  - ModsMismatch detail (`wire::ModsDiff`, at most 255 bytes): `h:<ids>|c:<ids>|v:<id>=<host ver>><joiner ver>,...|n:<left out>`, sections and items optional; `h` = mods only the host runs (the joiner lacks them or has them off), `c` = only the joiner, `v` = both in other versions, `n` = entries that did not fit. Adding reason 10 changed no layout, so `proto` stays 3; a peer built before it reads 10 as Unknown.
   - A REJECT after WELCOME is a kick.
 - **The host checks, in this order:**
   1. The frame: HELLO, on CONTROL, reliable, session 0, seq 0, size within the cap.
   2. `proto`, read from the first two payload bytes before the rest is decoded: a peer on another protocol may lay HELLO out differently (PROTO 1 and 2 have no mods list), and it must hear `Protocol`, not `Malformed`. A PROTO 3 client meeting an older host gets that host's `Malformed` (the old host cannot read the longer HELLO); either way nothing is misread.
   3. `game_build_hash`.
   4. `mod_version`, which must match exactly.
+  4a. The mods list (ModsMismatch), before capacity: a joiner with other mods must fix that whether or not there is room.
   5. Whether it is accepting joins (`set_accepting(false)` during transitions).
   6. Capacity: `max_peers` counts the host.
 - **Before WELCOME:** anything other than a valid HELLO gets REJECT Malformed. No HELLO within `handshake_timeout_ms` closes the connection.
@@ -192,7 +194,7 @@ Both return the number of peers the message went to. Every target is attempted. 
   - a connection that never sends HELLO is dropped; garbage before HELLO is rejected.
   - GAME, BULK and STATE sent to a peer in the same tick it joins (20 seeds, jitter 40 ms) never break the join;
   - a fan-out where one peer's backend send fails still reaches the others, and drops that peer.
-- **`tests/mods_channel.rs`** (PROTO 3): mods lists in PeerJoined / PeerInfo / Welcomed, a different list still joins; MOD_STATE host -> client only (a client send is NotAllowed) with its size cap; MOD_RELIABLE in order both ways; PROTO 1 and 2 HELLO layouts refused as Protocol.
+- **`tests/mods_channel.rs`** (PROTO 3): the same list (any order) joins and both sides see it; a different list is refused as ModsMismatch with the diff (a turned-off mod counts as missing), the host keeps running and admits a matching joiner; with `refuse_mods_mismatch = false` a different list joins; MOD_STATE host -> client only (a client send is NotAllowed) with its size cap; MOD_RELIABLE in order both ways; PROTO 1 and 2 HELLO layouts refused as Protocol.
 - **`tests/udp_localhost.rs`** (real sockets on 127.0.0.1, real clock):
   - a full 524288-byte message, a zero-length message, and the size and channel caps, with 5% emulated loss (resends checked);
   - a connect to a dead port fails;
