@@ -1869,6 +1869,13 @@ fn ready_msg(id: i16) -> Vec<u8> {
 /// appearance in the campaign save.
 static SKINS: Mutex<Option<HashMap<u8, i32>>> = Mutex::new(None);
 
+/// Host: forget every picked look. A slot (>= 2) whose look is still here is told it already has
+/// one (ALLOW_REROLL 0), so a look left over from players who are gone would take the skin select
+/// from the next player in that slot and dress them as the old one.
+pub(crate) fn clear_host_skins() {
+    *lock(&SKINS) = None;
+}
+
 fn skins_get(slot: u8) -> Option<i32> {
     lock(&SKINS).as_ref().and_then(|m| m.get(&slot).copied())
 }
@@ -2681,6 +2688,7 @@ unsafe fn process_leaves(rt: &Runtime) {
                 destroy_clone(rt, p as Ptr, base(s), &format!("Player {} (kmp)", s + 1));
                 (rt.api.il2cpp_gchandle_free)(h);
             }
+            clear_host_skins();
             if let Some(n) = lock(&NET).as_mut() {
                 n.np.first = None;
                 n.np.slots.clear();

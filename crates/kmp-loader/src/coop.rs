@@ -1376,7 +1376,8 @@ const NO_SELECT_SETTLE_MS: u64 = 3000;
 /// `NetworkBigBoss.allowClientApperanceReroll` once the catch-up ended and goes straight to the
 /// game when it is false. The host answers no for slot 1 when its campaign already has a P2 look
 /// (`player2SelectedAppearance`, saved with the campaign), so every joiner of a saved two-player
-/// campaign meets this. The flag is false before the answer too, hence the caught-up check.
+/// campaign meets this. The flag is false before the answer too, hence the caught-up check: the
+/// host sends the answer inside the catch-up, before the catch-up's end.
 unsafe fn no_skin_select(rt: &Runtime) -> bool {
     let caught_up = router(rt).and_then(|r| get_bool(rt, r, "client_hasCaughtUp")) == Some(true);
     caught_up && static_obj(rt, "NetworkBigBoss", "get_Instance").and_then(|b| get_bool(rt, b, "allowClientApperanceReroll")) == Some(false)
@@ -1489,6 +1490,7 @@ pub(crate) fn start_session(sess: Sess, port: u16) {
     LOBBY_ENTERED.store(false, Ordering::Release);
     crate::modnet::reset();
     crate::content::clear_session();
+    crate::nplayer::clear_host_skins();
     // Read before the session lock: these read the content registry.
     let packs = match &sess {
         Sess::Host(_) => crate::packnet::Side::host(),
