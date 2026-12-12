@@ -41,7 +41,7 @@ pub struct Config {
     pub local_port: i64,
     /// M6 `[rules]` / `[difficulty]` (rules.rs).
     pub rules: crate::rules::RulesConfig,
-    /// `[counter]` (counter.rs): villager counter on or off, screen corner.
+    /// `[counter]` (counter.rs): villager counter on or off, screen corner, seconds shown after Tab.
     pub counter: crate::counter::CounterConfig,
     /// `[offscreen]` (offscreen.rs): off-screen player markers on or off, distance hint, dim look.
     pub offscreen: crate::offscreen::OffscreenConfig,

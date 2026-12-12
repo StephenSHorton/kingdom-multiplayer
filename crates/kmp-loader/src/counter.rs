@@ -11,6 +11,10 @@
 //!   its counts on the mod channel (`MOD_STATE`, modnet.rs) once a second and at once when a peer
 //!   joins; a client draws the same counter from the host's latest counts.
 //!
+//! - On screen only when asked (Stephen, 2026-12-12): Tab shows the counter for `show_seconds`
+//!   (default 5), then it hides again. The game binds Tab to a developer "Debug" action (Rewired
+//!   action 10) that no code in this build reads, so the key is free.
+//!
 //! Reads only: no hooks, no game object of the game's is created, moved or changed.
 
 use crate::coop::{self, invoke_inst, lock, ACS};
@@ -79,19 +83,23 @@ const KINDS: &[Kind] = &[
 pub struct CounterConfig {
     pub enabled: bool,
     pub position: Anchor,
+    /// Seconds the counter stays up after Tab; 0 = always on screen.
+    pub show_seconds: u32,
 }
 
 impl Default for CounterConfig {
     fn default() -> Self {
-        CounterConfig { enabled: true, position: Anchor::TopRight }
+        CounterConfig { enabled: true, position: Anchor::TopRight, show_seconds: 5 }
     }
 }
 
 pub const DEFAULT_TEXT: &str = "\n[counter]\n\
-# Villager counter (host and single player): unit icons with their numbers.\n\
+# Villager counter: unit icons with their numbers. Press Tab to see it.\n\
 enabled = true\n\
 # Screen corner: \"top-right\", \"top-left\", \"bottom-right\" or \"bottom-left\".\n\
-position = \"top-right\"\n";
+position = \"top-right\"\n\
+# Seconds it stays on screen after Tab (1 to 60); 0 = always on screen.\n\
+show_seconds = 5\n";
 
 impl CounterConfig {
     pub fn is_key(k: &str) -> bool {
@@ -106,9 +114,48 @@ impl CounterConfig {
                 Some(a) => self.position = a,
                 None => return false,
             },
+            ("counter.show_seconds", Value::Int(n)) if (0..=60).contains(n) => self.show_seconds = *n as u32,
             _ => return false,
         }
         true
+    }
+}
+
+// ------------------------------------------------------------------ Tab
+
+const VK_TAB: i32 = 0x09;
+const VK_SHIFT: i32 = 0x10;
+const VK_CONTROL: i32 = 0x11;
+const VK_MENU: i32 = 0x12;
+
+/// When Tab last asked for the counter (tick ms; 0 = never), and whether Tab was held at the
+/// last look.
+static SHOWN_AT: AtomicU64 = AtomicU64::new(0);
+static TAB_HELD: AtomicBool = AtomicBool::new(false);
+
+/// A fresh press of Tab alone in this game's window. Shift+Tab (Steam overlay), Alt+Tab and
+/// Ctrl+Tab are not ours, and neither is a Tab still held while the focus comes back.
+fn fresh_press(held: bool, was_held: bool, modifier: bool, focused: bool) -> bool {
+    held && !was_held && !modifier && focused
+}
+
+/// Is the counter due on screen at `now`, `secs` after a press at `at`?
+fn in_window(now: u64, at: u64, secs: u32) -> bool {
+    secs == 0 || (at != 0 && now.saturating_sub(at) < secs as u64 * 1000)
+}
+
+/// Shows the counter from now on for `show_seconds` (a press while it is up starts over).
+fn show_now() {
+    SHOWN_AT.store(crate::win::tick_ms(), Ordering::Relaxed);
+    LAST_VIEW_MS.store(0, Ordering::Relaxed);
+}
+
+fn poll_tab() {
+    use crate::win::{focused, key_held};
+    let held = key_held(VK_TAB);
+    let was = TAB_HELD.swap(held, Ordering::Relaxed);
+    if held && !was && fresh_press(held, was, [VK_SHIFT, VK_CONTROL, VK_MENU].iter().any(|k| key_held(*k)), focused()) {
+        show_now();
     }
 }
 
@@ -647,10 +694,15 @@ unsafe fn view_tick(rt: &Runtime) {
         Some(Snapshot { role: "client", host_age_ms: Some(a), .. }) if *a > STALE_MS => Some(format!("co-op client: the host's counts are {a} ms old")),
         Some(_) => overlay::not_playable_reason(rt),
     };
+    let due = in_window(crate::win::tick_ms(), SHOWN_AT.load(Ordering::Relaxed), cfg().show_seconds);
+    if let (None, Some(s)) = (&why, &snap) {
+        // Also while it is hidden, so the first Tab does not wait for the sprite scan.
+        let want: Vec<&'static str> = shown(s).into_iter().map(|(k, _)| k).collect();
+        ensure_icons(rt, &want);
+    }
+    let why = why.or_else(|| (!due).then(|| "waiting for Tab".to_string()));
     match (&why, &snap) {
         (None, Some(s)) => {
-            let want: Vec<&'static str> = shown(s).into_iter().map(|(k, _)| k).collect();
-            ensure_icons(rt, &want);
             if overlay::ready(rt) {
                 draw(rt, s);
                 overlay::set_visible(rt, ID, true);
@@ -689,6 +741,7 @@ impl crate::mods::Mod for CounterMod {
     }
     unsafe fn on_tick(&self, rt: &Runtime) {
         let now = crate::win::tick_ms();
+        poll_tab();
         // Twice per frame (two pump hooks): the view at most every 100 ms, counts once a second.
         // 2c: a peer joined since the last send -> read and send now, not at the next second.
         let gen = crate::modnet::join_gen();
@@ -721,7 +774,13 @@ impl crate::mods::Mod for CounterMod {
     }
     fn register_commands(&self) {
         crate::ctl::register(crate::ctl::Command { name: "state", main_thread: true, handler: cmd_state, help: "villager counter: counts per unit type (host / single player: read from the Kingdom sets now; co-op client: the host's latest counts, with their age), role, whether it is on screen and why not, icon sources, counts sent (host)" });
+        crate::ctl::register(crate::ctl::Command { name: "show", main_thread: false, handler: cmd_show, help: "what pressing Tab does: the villager counter shows for show_seconds, then hides" });
     }
+}
+
+fn cmd_show(_req: &Json) -> Json {
+    show_now();
+    Json::obj().with("ok", true).with("show_seconds", cfg().show_seconds)
 }
 
 fn cmd_state(req: &Json) -> Json {
@@ -746,6 +805,7 @@ fn cmd_state(req: &Json) -> Json {
             .with("visible", lock(&HIDDEN_WHY).is_none() && ON.load(Ordering::Acquire))
             .with("hidden_why", lock(&HIDDEN_WHY).clone())
             .with("position", cfg().position.name())
+            .with("show_seconds", cfg().show_seconds)
             .with("icons", icons);
         // What is on screen comes from the last once-a-second read.
         if let Some(d) = lock(&SNAP).clone() {
@@ -888,6 +948,29 @@ mod tests {
         assert!(!c.enabled);
         assert!(!c.apply("counter.enabled", &Value::Int(1)));
         assert!(!c.apply("counter.size", &Value::Int(1)));
+        assert_eq!(c.show_seconds, 5);
+        assert!(c.apply("counter.show_seconds", &Value::Int(0)));
+        assert_eq!(c.show_seconds, 0);
+        assert!(!c.apply("counter.show_seconds", &Value::Int(61)));
+        assert!(!c.apply("counter.show_seconds", &Value::Int(-1)));
+    }
+
+    #[test]
+    fn only_a_fresh_tab_alone_in_our_window_counts() {
+        assert!(fresh_press(true, false, false, true));
+        assert!(!fresh_press(true, true, false, true), "held, not pressed again");
+        assert!(!fresh_press(true, false, true, true), "Shift+Tab is the Steam overlay");
+        assert!(!fresh_press(true, false, false, false), "another window has the focus");
+        assert!(!fresh_press(false, true, false, true));
+    }
+
+    #[test]
+    fn it_hides_after_the_set_seconds() {
+        assert!(!in_window(9_000, 0, 5), "never pressed");
+        assert!(in_window(10_000, 10_000, 5));
+        assert!(in_window(14_999, 10_000, 5));
+        assert!(!in_window(15_000, 10_000, 5));
+        assert!(in_window(9_000, 0, 0), "0 = always on screen");
     }
 
     #[test]
