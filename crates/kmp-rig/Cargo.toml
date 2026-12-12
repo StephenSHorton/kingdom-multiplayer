@@ -6,5 +6,7 @@ description = "Multi-instance test rig for kingdom-multiplayer: launch N muted, 
 license = "MIT"
 publish = false
 
-# No dependencies on purpose: Win32 calls are declared by hand in src/win.rs.
+# No third-party dependencies on purpose: Win32 calls are declared by hand in src/win.rs.
+# kmp-json is our own std-only JSON crate (MCP server, ctl replies).
 [dependencies]
+kmp-json = { path = "../kmp-json" }

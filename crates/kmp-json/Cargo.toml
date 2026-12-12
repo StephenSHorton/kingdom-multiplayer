@@ -1,0 +1,10 @@
+[package]
+name = "kmp-json"
+version = "0.1.0"
+edition = "2021"
+description = "Minimal JSON (parse + serialize, insertion-ordered objects) shared by the kingdom-multiplayer loader and rig"
+license = "MIT"
+publish = false
+
+# No dependencies on purpose: std only.
+[dependencies]
