@@ -1032,10 +1032,10 @@ fn new_campaign(key: &str, s: &Settings, tier: TierId) -> Campaign {
     }
 }
 
-/// A sidecar left by an older campaign in the same save slot: the campaign key is the slot's
-/// start day of year and biome (`CampaignSaveData.realStartDateTime` is a day number, not a
-/// time), so a slot restarted on the same day finds the old file. Its counters are then ahead of
-/// the game's: a later reign, or the same reign further on than today.
+/// A sidecar whose counters are ahead of the game's (a later reign, or the same reign further on
+/// than today). Campaign keys are per-campaign ids now (sidecar.rs registry), so this is only a
+/// backstop: a campaign replaced in its slot while the mod was off, on the same day of the year
+/// and in the same biome, keeps the old id; the old campaign's file is then kept as `-prev`.
 /// Nights a sidecar may be ahead of the game and still belong to it: it is written at dawn as
 /// well as after a game save, so a reloaded save can be a little behind it.
 pub const STALE_SLACK: u32 = 3;
@@ -1073,6 +1073,12 @@ fn load_unlocks(st: &mut State) {
 
 /// Writes the campaign's sidecar now (host only: callers checked authority).
 fn flush_now(c: &mut Campaign, why: &str) {
+    if crate::sidecar::key_deleted(&c.key) {
+        // The game deleted or replaced this campaign: its files went with it (R4b).
+        c.dirty = false;
+        info!("director: sidecar {} not written ({why}): the campaign was deleted", c.key);
+        return;
+    }
     if crate::sidecar::save(ID, &c.key, &camp_json(c)).is_ok() {
         c.dirty = false;
         info!("director: sidecar {} written ({why}): tier {} n {} bank {:.2}", c.key, c.tier.name(), c.last_n, c.rhythm.bank);
@@ -1858,9 +1864,18 @@ unsafe fn poll(rt: &Runtime) {
         return set_inactive("co-op client: the host plans");
     }
     let cs = cs.unwrap_or(std::ptr::null_mut());
-    let real = rt.get_field::<i32>(cs, "realStartDateTime").unwrap_or(0) as i64;
-    let biome = rt.get_field::<i32>(cs, "biomeIndex").unwrap_or(0);
-    let key = crate::sidecar::campaign_key(real, biome);
+    // The campaign's own id (core R4b registry, one record per save slot): stable across save,
+    // reload and relaunch, new for every campaign the game creates, so switching slots or
+    // restarting one in the same launch changes the key.
+    let Some(ident) = crate::sidecar::campaign_now(rt, cs) else {
+        undo_very_hard(Some(rt), "no campaign identity");
+        with_state(|st| {
+            st.camp = None;
+            st.plan = None;
+        });
+        return set_inactive("no campaign identity (no loaded save, or a client's dummy save)");
+    };
+    let key = ident.key;
     let d = managers_field(rt, "director").unwrap_or(std::ptr::null_mut());
     let reign = call_i32(rt, d, "get_TotalDaysInReign").unwrap_or(0).max(0) as u32;
     let land = call_i32(rt, cs, "get_CurrentLand");
@@ -1868,6 +1883,9 @@ unsafe fn poll(rt: &Runtime) {
     // Campaign change: load its sidecar, or opt a new one in.
     let changed = with_state(|st| st.camp.as_ref().map(|c| c.key != key).unwrap_or(true));
     if changed {
+        if let Some(old) = with_state(|st| st.camp.as_ref().map(|c| c.key.clone())) {
+            info!("director: campaign switch {old} -> {key} (slot {})", ident.slot);
+        }
         undo_very_hard(Some(rt), "campaign changed");
         let loaded = crate::sidecar::load(ID, &key);
         with_state(|st| {
@@ -1875,8 +1893,9 @@ unsafe fn poll(rt: &Runtime) {
             st.plan = None;
             st.camp = match &loaded {
                 Ok(Some(j)) if stale_sidecar(j.num("reign").map(|x| x as i32).unwrap_or(0), j.num("last_n").map(|x| x.max(0.0) as u32).unwrap_or(0), reign_no, reign) => {
-                    // Counters ahead of the game: most likely another campaign started on the same
-                    // day of the year in this biome (the key cannot tell them apart). Keep the old
+                    // Counters ahead of the game: the id belongs to an older campaign (one replaced
+                    // in its slot while the mod was off, on the same day and biome, or a legacy
+                    // `c<day>-b<biome>` file adopted by the wrong campaign; see STALE_SLACK). Keep the old
                     // file as `<key>-prev` (one generation) rather than destroy its tier lock, and
                     // start over here, not opted in unless opt_in_new applies.
                     let opt = s.opt_in_new && reign <= 1;
@@ -2199,6 +2218,7 @@ fn cmd_director(req: &Json) -> Json {
         if let Some(c) = st.camp.as_ref() {
             j.set("campaign", camp_json(c).with("dirty", c.dirty).with("sidecar", crate::sidecar::path(ID, &c.key).map(|p| p.display().to_string()).ok()));
         }
+        j.set("identity", crate::sidecar::identity_json());
         if let Some(p) = st.plan.as_ref() {
             if req.bool("dump_plan") == Some(true) {
                 j.set("plan", plan_json(p));

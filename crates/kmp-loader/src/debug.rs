@@ -2,7 +2,7 @@
 //!
 //! Commands (namespace `debug`, flagged `cheat` / `host_only` / `any_role` in data/commands.json;
 //! on whenever a ctl port is set, real sessions included):
-//! `teleport`, `give`, `set_time`, `spawn`, `grant_steed`, `world`, `events_since`.
+//! `teleport`, `give`, `set_time`, `spawn`, `grant_steed`, `world`, `events_since`, `menu`.
 //! World-changing commands run only where the game simulates the world (solo, or the host of a
 //! session: `NetworkBigBoss.HasWorldAuth`) and answer `code: "not_host"` elsewhere. Anything the
 //! game cannot do answers `code: "not_supported"` with the reason; nothing is a silent no-op.
@@ -59,8 +59,108 @@ impl crate::mods::Mod for DebugMod {
             Command { name: "grant_steed", main_thread: true, handler: cmd_grant_steed, help: "{type: name or number}: the local monarch rides a new steed of that SteedType, or of a content-pack steed (pack/key, single player) (BiomeSpecificAssets.GetSteedByType + Player.Ride; solo or a host with no client: not_supported in a session)" },
             Command { name: "world", main_thread: true, handler: cmd_world, help: "world query: role, day, time, season, island, walls, towers, castle, unit counts, local wallet and steed; any role (read only)" },
             Command { name: "events_since", main_thread: false, handler: cmd_events_since, help: "{since?, limit?}: notable game events with sequence numbers after since (polled edges + debug commands); any role (read only)" },
+            Command { name: "menu", main_thread: true, handler: cmd_menu, help: "{action: slots|save_quit|load|new|restart|delete, slot?}: campaign slots (save slots with start day, biome, reign, coat; ProgramDirector state) or press a menu action (Menu.OnButtonSaveAndQuit, SaveSlotsMenu.LoadCampaign/StartNewCampaign/RestartCampaign/DeleteCampaign)" },
         ] {
             ctl::register(c);
+        }
+    }
+}
+
+// ------------------------------------------------------------------ menu (campaign slots)
+
+/// Live objects of an Assembly-CSharp class, inactive ones included
+/// (`Object.FindObjectsOfType(Type, includeInactive)`).
+unsafe fn find_all(rt: &Runtime, ns: &str, class: &str) -> Vec<Ptr> {
+    let Some(k) = rt.class(ACS, ns, class) else { return vec![] };
+    let Some(t) = rt.type_object(k) else { return vec![] };
+    let Some(ok) = rt.class("UnityEngine.CoreModule.dll", "UnityEngine", "Object") else { return vec![] };
+    let Some(m) = rt.methods_named(ok, "FindObjectsOfType", 2).into_iter().find(|m| !(rt.api.il2cpp_method_is_generic)(*m) && rt.param_type_name(*m, 1).contains("Boolean")) else { return vec![] };
+    let mut inactive: u8 = 1;
+    let Ok(arr) = rt.invoke(m, std::ptr::null_mut(), &mut [t, &mut inactive as *mut u8 as *mut c_void]) else { return vec![] };
+    crate::rules::array_items(rt, arr, 64)
+}
+
+unsafe fn slots_json(rt: &Runtime) -> Json {
+    let mut j = Json::obj();
+    let state = rt.call_static(ACS, "", "ProgramDirector", "get_state", &mut []).ok().and_then(|b| rt.unbox::<i32>(b));
+    j.set("program_state", state);
+    if let Some(k) = rt.class(ACS, "", "ProgramDirector") {
+        j.set("selected_campaign_index", rt.get_static_field::<i32>(k, "SelectedCampaignIndex"));
+    }
+    let gsd = rt.call_static(ACS, "", "GlobalSaveData", "get_loaded", &mut []).ok().filter(|p| !p.is_null());
+    if let Some(g) = gsd {
+        j.set("current_campaign", call_i32(rt, g, "get_currentCampaign"));
+        j.set("in_challenge", invoke_inst(rt, g, "get_InChallenge", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)).map(|v| v != 0));
+        let mut slots = Vec::new();
+        if let Some(list) = rt.get_field::<Ptr>(g, "campaigns").filter(|p| !p.is_null()) {
+            let size = rt.get_field::<i32>(list, "_size").unwrap_or(0).max(0) as usize;
+            let items = rt.get_field::<Ptr>(list, "_items").unwrap_or(std::ptr::null_mut());
+            let arr_len = if items.is_null() { 0 } else { (rt.api.il2cpp_array_length)(items) as usize };
+            for i in 0..size.min(arr_len).min(16) {
+                let c = *((items as usize + 0x20 + i * 8) as *const Ptr);
+                if c.is_null() {
+                    slots.push(Json::obj().with("idx", i).with("empty", true));
+                    continue;
+                }
+                let coat = rt.get_field::<Ptr>(c, "_coatOfArms").filter(|p| !p.is_null());
+                slots.push(
+                    Json::obj()
+                        .with("idx", i)
+                        .with("obj", format!("{:x}", c as usize))
+                        .with("real_start", field_i32(rt, c, "realStartDateTime"))
+                        .with("biome", field_i32(rt, c, "biomeIndex"))
+                        .with("reign", field_i32(rt, c, "reign"))
+                        .with("total_days", field_i32(rt, c, "totalGameDays"))
+                        .with("coat", coat.map(|a| format!("p{}e{}", field_i32(rt, a, "patternIndex").unwrap_or(-1), field_i32(rt, a, "emblemIndex").unwrap_or(-1)))),
+                );
+            }
+        }
+        j.set("slots", slots);
+    }
+    let menus = find_all(rt, "UI", "SaveSlotsMenu");
+    j.set("save_slots_menus", menus.len());
+    j
+}
+
+fn cmd_menu(req: &Json) -> Json {
+    let Some(s) = crate::shared() else { return fail("failed", "runtime not up") };
+    let rt = &s.rt;
+    let action = req.str("action").unwrap_or("slots");
+    let slot = match opt_num(req, "slot") {
+        Ok(v) => v.map(|x| x as i32),
+        Err(e) => return e,
+    };
+    unsafe {
+        let method = match action {
+            "slots" => return slots_json(rt).with("ok", true),
+            "save_quit" => {
+                let Some(m) = singleton(rt, "Menu") else { return fail("not_supported", "no Menu instance") };
+                return match invoke_inst(rt, m, "OnButtonSaveAndQuit", &mut []) {
+                    Ok(_) => {
+                        push_event("menu", "command", Json::obj().with("action", action));
+                        Json::obj().with("ok", true).with("action", action)
+                    }
+                    Err(e) => fail("failed", e),
+                };
+            }
+            "load" => "LoadCampaign",
+            "new" => "StartNewCampaign",
+            "restart" => "RestartCampaign",
+            "delete" => "DeleteCampaign",
+            other => return fail("bad_args", format!("action {other:?}: slots|save_quit|load|new|restart|delete")),
+        };
+        let Some(mut idx) = slot else { return fail("bad_args", "need slot (campaign index)") };
+        if !(0..10).contains(&idx) {
+            return fail("bad_args", format!("slot {idx} outside 0..9"));
+        }
+        let menus = find_all(rt, "UI", "SaveSlotsMenu");
+        let Some(menu) = menus.first().copied() else { return fail("not_supported", "no SaveSlotsMenu object (not at the title menu?)") };
+        match invoke_inst(rt, menu, method, &mut [&mut idx as *mut i32 as *mut c_void]) {
+            Ok(_) => {
+                push_event("menu", "command", Json::obj().with("action", action).with("slot", idx));
+                Json::obj().with("ok", true).with("action", action).with("slot", idx).with("method", method)
+            }
+            Err(e) => fail("failed", e),
         }
     }
 }
