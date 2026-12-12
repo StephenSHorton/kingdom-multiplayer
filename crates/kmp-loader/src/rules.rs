@@ -923,9 +923,6 @@ fn cmd_wavecalc(req: &Json) -> Json {
         _ => vec![1, 2, 3, 4, 6, 8],
     };
     unsafe {
-        if let Some(r) = crate::debug::refuse_on_client(rt, "wavespawn") {
-            return r;
-        }
         let Some(em) = managers_field(rt, "enemies") else { return err("Managers.enemies is null") };
         let Some(wave) = pick_wave(rt, em, req.str("name")) else { return err("no wave found") };
         let prev = crate::players::players().wave_override();
@@ -964,6 +961,9 @@ fn cmd_wavespawn(req: &Json) -> Json {
     let Some(s) = crate::shared() else { return err("runtime not up") };
     let rt = &s.rt;
     unsafe {
+        if let Some(r) = crate::debug::refuse_on_client(rt, "wavespawn") {
+            return r;
+        }
         let Some(em) = managers_field(rt, "enemies") else { return err("Managers.enemies is null") };
         let Some(wave) = pick_wave(rt, em, req.str("name")) else { return err("no wave found") };
         let before = find_objects(rt, "Enemy").len();
