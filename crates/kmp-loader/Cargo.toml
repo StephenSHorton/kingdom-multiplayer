@@ -16,3 +16,4 @@ path = "src/lib.rs"
 [dependencies]
 kmp-net = { path = "../kmp-net" }
 kmp-json = { path = "../kmp-json" }
+kmp-director = { path = "../kmp-director" }

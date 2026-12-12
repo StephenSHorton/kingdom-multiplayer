@@ -19,6 +19,7 @@ pub mod counter;
 pub mod ctl;
 pub mod debug;
 pub mod detour;
+pub mod director;
 mod exports;
 pub mod il2cpp;
 /// JSON lives in its own crate (kmp-json) so the rig and the MCP views share it.
@@ -29,6 +30,7 @@ pub mod overlay;
 pub mod players;
 pub mod riders;
 pub mod rules;
+pub mod sidecar;
 pub mod steam_session;
 pub mod testmode;
 pub mod win;

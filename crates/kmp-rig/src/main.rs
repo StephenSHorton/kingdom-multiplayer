@@ -1,6 +1,6 @@
 //! kmp-rig: runs several Kingdom Two Crowns instances on one PC to test clients.
 //!
-//!   kmp-rig launch --count N [--base-port 47100] [--ttl 900] [--fps N] [--min-free-gb 12] [--dll <version.dll>] [--max-players N]
+//!   kmp-rig launch --count N [--base-port 47100] [--ttl 900] [--fps N] [--min-free-gb 12] [--dll <version.dll>] [--max-players N] [--extra-toml <file>]
 //!   kmp-rig status
 //!   kmp-rig cmd <i> '<json>'          e.g. kmp-rig cmd 0 '{"cmd":"status"}'
 //!   kmp-rig logs <i> [--player] [--tail N]
@@ -71,7 +71,7 @@ fn main() {
         Some("shot") => cmd_shot(&args[1..]),
         Some("mcp") => mcp::run(&args[1..]),
         _ => {
-            eprintln!("usage: kmp-rig launch --count N [--base-port P] [--ttl S] [--fps N] [--min-free-gb G] [--dll PATH] [--max-players N] [--foreground]\n       kmp-rig status | cmd <i> <json> | logs <i> [--player] [--tail N] | shot <i> | kill | mcp [--allow-raw]");
+            eprintln!("usage: kmp-rig launch --count N [--base-port P] [--ttl S] [--fps N] [--min-free-gb G] [--dll PATH] [--max-players N] [--extra-toml FILE] [--foreground]\n       kmp-rig status | cmd <i> <json> | logs <i> [--player] [--tail N] | shot <i> | kill | mcp [--allow-raw]");
             2
         }
     };
@@ -111,6 +111,9 @@ struct LaunchOpts {
     /// `local_port` per instance (kmp.toml); instances past the list get 0 (off), so rig runs
     /// never use the players' default port.
     local_ports: Vec<u16>,
+    /// A TOML file appended to every instance's kmp.toml (e.g. `[mods] director = true`), so a
+    /// rig run can turn on an off-by-default mod without touching the player's own config.
+    extra_toml: Option<PathBuf>,
 }
 
 fn parse_list<T: std::str::FromStr>(v: Option<&str>, name: &str) -> Result<Vec<T>, String> {
@@ -134,6 +137,16 @@ fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
         profile_prefix: opt(args, "--profile-prefix").unwrap_or("rig").to_string(),
         second_copy: parse_list(opt(args, "--second-copy"), "--second-copy")?,
         local_ports: parse_list(opt(args, "--local-ports"), "--local-ports")?,
+        extra_toml: match opt(args, "--extra-toml") {
+            Some(p) => {
+                let p = std::fs::canonicalize(p).map_err(|e| format!("--extra-toml {p}: {e}"))?;
+                if !p.is_file() {
+                    return Err(format!("--extra-toml {}: not a file", p.display()));
+                }
+                Some(p)
+            }
+            None => None,
+        },
         dll: match opt(args, "--dll") {
             Some(p) => {
                 let p = std::fs::canonicalize(p).map_err(|e| format!("--dll {p}: {e}"))?;
@@ -195,6 +208,10 @@ fn launch_args(o: &LaunchOpts, run: &Path) -> Vec<String> {
     if !o.local_ports.is_empty() {
         v.push("--local-ports".into());
         v.push(o.local_ports.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(","));
+    }
+    if let Some(t) = &o.extra_toml {
+        v.push("--extra-toml".into());
+        v.push(t.to_string_lossy().into_owned());
     }
     if let Some(d) = &o.dll {
         v.push("--dll".into());
@@ -544,6 +561,19 @@ fn supervise(o: &LaunchOpts, run: &Path) -> i32 {
             toml.push_str(&format!("max_players = {}\n", o.max_players));
         }
         toml.push_str(&format!("local_port = {}\n", o.local_ports.get(k).copied().unwrap_or(0)));
+        if let Some(t) = &o.extra_toml {
+            match std::fs::read_to_string(t) {
+                Ok(extra) => {
+                    toml.push('\n');
+                    toml.push_str(&extra);
+                    toml.push('\n');
+                    if k == 0 {
+                        log.say(&format!("kmp.toml: appended {} ({} bytes) to every instance", t.display(), extra.len()));
+                    }
+                }
+                Err(e) => log.say(&format!("kmp.toml: cannot read --extra-toml {}: {e}", t.display())),
+            }
+        }
         let second = o.second_copy.contains(&k);
         let _ = std::fs::write(home.join("kmp.toml"), toml);
         let port = o.base_port + k as u16;
@@ -964,5 +994,18 @@ mod tests {
         assert!(parse_launch(&args("--count 2 --second-copy 2")).is_err());
         assert!(parse_launch(&args("--count 2 --local-ports 1,2,3")).is_err());
         assert!(parse_launch(&args("--count 2 --local-ports 1,x")).is_err());
+    }
+
+    #[test]
+    fn extra_toml_must_exist_and_round_trips_to_the_supervisor() {
+        let f = std::env::temp_dir().join(format!("kmp-rig-extra-{}.toml", std::process::id()));
+        std::fs::write(&f, "[mods]\ndirector = true\n").unwrap();
+        let o = parse_launch(&args(&format!("--count 1 --extra-toml {}", f.display()))).unwrap();
+        assert_eq!(o.extra_toml, Some(std::fs::canonicalize(&f).unwrap()));
+        let back = parse_launch(&launch_args(&o, Path::new("x"))[1..]).unwrap();
+        assert_eq!(back.extra_toml, o.extra_toml);
+        assert!(parse_launch(&args("--count 1")).unwrap().extra_toml.is_none());
+        let _ = std::fs::remove_file(&f);
+        assert!(parse_launch(&args(&format!("--count 1 --extra-toml {}", f.display()))).is_err());
     }
 }

@@ -397,3 +397,58 @@ method opt Assembly-CSharp.dll - Kingdom get_Towers 0
 class  opt Assembly-CSharp.dll - SteedType
 # SteedType.Total and the member names are enum constants (the checker reads no enum members)
 class  opt Assembly-CSharp.dll - CurrencyType
+# --- threat director (director.rs, DIFFICULTY D4/D5/D7/D8) and the save sidecar (sidecar.rs, ECOSYSTEM R4b)
+method opt Assembly-CSharp.dll - EnemyBlueprint Instantiate 2
+field  opt Assembly-CSharp.dll - EnemyBlueprint type
+field  opt Assembly-CSharp.dll - EnemyBlueprint trollRetreatAtDawn
+field  opt Assembly-CSharp.dll - EnemyBlueprint waveID
+field  opt Assembly-CSharp.dll - EnemyBlueprint waveType
+method opt Assembly-CSharp.dll - EnemyManager GetPrefab 1
+field  opt Assembly-CSharp.dll - EnemyManager difficultyMultiplier
+field  opt Assembly-CSharp.dll - EnemyManager difficultyMultiplierBosses
+field  opt Assembly-CSharp.dll - EnemyManager difficultyMultiplierBBBCrushers
+class  opt Assembly-CSharp.dll - EnemyType
+method opt Assembly-CSharp.dll - Director GetWaveRampupMultiplier 1
+method opt Assembly-CSharp.dll - Director get_events 0
+method opt Assembly-CSharp.dll - Director get_CurrentSchedulerDay 0
+method opt Assembly-CSharp.dll - Director get_CurrentDaysSinceFirstLandingThisReign 0
+class  opt Assembly-CSharp.dll - DirectorEvent
+field  opt Assembly-CSharp.dll - DirectorEvent type
+field  opt Assembly-CSharp.dll - DirectorEvent startDay
+field  opt Assembly-CSharp.dll - DirectorEvent side
+field  opt Assembly-CSharp.dll - DirectorEvent waveTargetDay
+field  opt Assembly-CSharp.dll - DirectorEvent multiplierDay
+field  opt Assembly-CSharp.dll - DirectorEvent crownStealerTargetDay
+method opt Assembly-CSharp.dll - DirectorEvent get_wave 0
+field  opt Assembly-CSharp.dll - Wave type
+method opt UnityEngine.CoreModule.dll UnityEngine AnimationCurve Evaluate 1
+method opt UnityEngine.CoreModule.dll UnityEngine Object get_name 0
+method opt UnityEngine.CoreModule.dll UnityEngine GameObject get_activeInHierarchy 0
+class  opt Assembly-CSharp.dll - Boss
+field  opt Assembly-CSharp.dll - Boss level
+method opt Assembly-CSharp.dll - Boss SetStartingLevel 1
+field  opt Assembly-CSharp.dll - BiomeHolder _difficultyLevels
+class  opt Assembly-CSharp.dll - DifficultyData
+field  opt Assembly-CSharp.dll - DifficultyData difficultyMultiplier
+field  opt Assembly-CSharp.dll - DifficultyData difficultyMultiplierBosses
+field  opt Assembly-CSharp.dll - DifficultyData difficultyMultiplierBBBCrushers
+field  opt Assembly-CSharp.dll - DifficultyData retaliationMultiplier
+field  opt Assembly-CSharp.dll - DifficultyData portalDefenseMultiplier
+field  opt Assembly-CSharp.dll - DifficultyData eventMultiplier
+field  opt Assembly-CSharp.dll - DifficultyData portalHealthAddition
+field  opt Assembly-CSharp.dll - DifficultyData levelSizeAddition
+field  opt Assembly-CSharp.dll - DifficultyData maskedTrollHealthAddition
+field  opt Assembly-CSharp.dll - DifficultyData BerryBushCount
+field  opt Assembly-CSharp.dll - DifficultyData FallingStoneToughTrollChance
+field  opt Assembly-CSharp.dll - DifficultyData BBBDefenseCooldown
+field  opt Assembly-CSharp.dll - DifficultyData difficultyLevel
+field  opt Assembly-CSharp.dll - CampaignSaveData realStartDateTime
+field  opt Assembly-CSharp.dll - CampaignSaveData difficultyLevel
+field  opt Assembly-CSharp.dll - Kingdom _walls
+field  opt Assembly-CSharp.dll - Kingdom _towers
+class  opt Assembly-CSharp.dll - Ballista
+class  opt Assembly-CSharp.dll - Catapult
+class  opt Assembly-CSharp.dll - Pikeman
+class  opt Assembly-CSharp.dll - Worker
+method opt Assembly-CSharp.dll - CloudSaveManager OnFilerFileSavedNoCloud 2
+method opt Assembly-CSharp.dll - CloudSaveManager OnFilerFileSavedWithCloud 2

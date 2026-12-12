@@ -575,6 +575,11 @@ unsafe extern "C-unwind" fn h_canpay(this: Ptr, p: Ptr, mi: *const c_void) -> u8
 }
 
 unsafe extern "C-unwind" fn h_add(this: Ptr, ty: i32, curve: Ptr, day: i32, mult: f32, list: Ptr, log: *mut Ptr, mi: *const c_void) {
+    // The threat director applies the whole capped product itself for this call (one applier,
+    // DIFFICULTY.md §7.3): pass its multiplier through unchanged.
+    if crate::director::owns_add() {
+        return tramp!(T_ADD, AddFn)(this, ty, curve, day, mult, list, log, mi);
+    }
     let f = catch_unwind(|| {
         let f = crate::players::players().wave_factor(cat_of(ty));
         lock(&WAVE_ADDS).push((ty, mult, f));
@@ -890,6 +895,27 @@ unsafe fn pick_wave(rt: &Runtime, em: Ptr, name: Option<&str>) -> Option<Ptr> {
 }
 
 fn cmd_wavecalc(req: &Json) -> Json {
+    // `director: {n?, tier?, power?}`: the threat director's plan for tonight's scheduled wave at
+    // each player count (dry run, DIFFICULTY.md §9.3).
+    if let Some(d) = req.get("director") {
+        let counts: Vec<i64> = match req.get("players") {
+            Some(Json::Arr(a)) => a.iter().filter_map(|x| if let Json::Num(n) = x { Some(*n as i64) } else { None }).collect(),
+            _ => vec![],
+        };
+        if counts.is_empty() {
+            return crate::director::wavecalc(d);
+        }
+        let prev = crate::players::players().wave_override();
+        let rows: Vec<Json> = counts
+            .iter()
+            .map(|n| {
+                crate::players::players().force_wave_count((*n).max(1));
+                crate::director::wavecalc(d).with("players", *n)
+            })
+            .collect();
+        crate::players::players().force_wave_count(prev);
+        return Json::obj().with("director", Json::Arr(rows));
+    }
     let Some(s) = crate::shared() else { return err("runtime not up") };
     let rt = &s.rt;
     let counts: Vec<i64> = match req.get("players") {
