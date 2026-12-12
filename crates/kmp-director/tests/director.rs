@@ -860,3 +860,26 @@ fn every_kind_meets_the_reference_crew_near_its_intro_night() {
         assert!(n >= intro && n <= intro + slack, "{k:?}: intro {intro}, met on {n}");
     }
 }
+
+#[test]
+fn first_contact_waits_for_a_surge_within_two_nights_of_the_intro() {
+    // §5.3: the kind comes on the next Surge if one falls within 2 nights of the intro point,
+    // otherwise on the first night after the intro point
+    let t = tier(TierId::Dusk);
+    let intro = purchase::intro_night(Kind::Pilferer, t).unwrap();
+    let std = NightType::Standard;
+    let surge = NightType::Surge { forced: false };
+    assert!(!purchase::first_contact_due(Kind::Pilferer, t, intro - 1, std, None), "before the intro");
+    assert!(!purchase::first_contact_due(Kind::Pilferer, t, intro, std, Some(intro + 2)), "waits for the Surge");
+    assert!(!purchase::first_contact_due(Kind::Pilferer, t, intro + 1, std, Some(intro + 2)));
+    assert!(purchase::first_contact_due(Kind::Pilferer, t, intro + 2, surge, Some(intro + 2)), "comes on the Surge");
+    assert!(purchase::first_contact_due(Kind::Pilferer, t, intro, std, Some(intro + 3)), "Surge too far: intro night");
+    assert!(purchase::first_contact_due(Kind::Pilferer, t, intro, std, None));
+    // the planner honours it
+    let wave = vec![(Kind::TrollWeak, 20)];
+    let mut x = purchase_in(TierId::Dusk, intro, std, 200.0, &wave, &[Kind::Sapper], 1);
+    x.next_surge = Some(intro + 1);
+    assert!(!purchase::plan_purchases(&x).first_contacts.contains(&Kind::Pilferer));
+    x.next_surge = None;
+    assert!(purchase::plan_purchases(&x).first_contacts.contains(&Kind::Pilferer));
+}
