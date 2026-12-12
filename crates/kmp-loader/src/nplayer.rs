@@ -28,7 +28,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI16, AtomicI64, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 // ------------------------------------------------------------------ ids (pure)
@@ -1721,33 +1721,67 @@ pub fn id_window(slot: u8, cap: u16) -> (i16, i16) {
     (start as i16, (start + w - 1) as i16)
 }
 
+/// The id counters, each with the dictionary its ids live in.
+const ID_COUNTERS: [(&str, &str); 2] = [("NextDynamicID", "DynamicObjects"), ("NextSemiStaticID", "SemiStaticObjects")];
+/// Client: the last in-window value seen of each counter (0: none yet).
+static LAST_ID: [AtomicI16; 2] = [AtomicI16::new(0), AtomicI16::new(0)];
+
+/// The first id in `[start, end]` that is not taken, looking from `from` up and then from `start`.
+fn free_id(from: i16, start: i16, end: i16, taken: impl Fn(i16) -> bool) -> Option<i16> {
+    let from = if from < start || from > end { start } else { from };
+    (from..=end).chain(start..from).find(|id| !taken(*id))
+}
+
+/// This client's id window, None on a host or before the welcome.
+fn my_window() -> Option<(u8, i16, i16)> {
+    if coop::steam_down() || !coop::CLIENT.load(Ordering::Acquire) {
+        return None;
+    }
+    let g = lock(&NET);
+    let n = g.as_ref().filter(|n| matches!(n.sess, Sess::Client(_)))?;
+    let slot = n.np.my_slot?;
+    let (a, b) = id_window(slot, n.np.cap.max(2));
+    Some((slot, a, b))
+}
+
 /// Client: keeps NetworkPostbox's id counters inside this client's window. Runs after every
 /// `RefreshStorage` (island load, world sync) and on each tick.
+///
+/// The game keeps a counter on a free id and never checks it again: a taken one makes every
+/// later local spawn throw in `RegisterObject` ("same key", the counter does not move on), and
+/// the spawned coin stays on the ground unregistered. So a counter that left the window goes
+/// back to a free id, never just to the window start.
 unsafe fn reseed_window(rt: &Runtime, why: &str) {
-    // Lock-free gate: this runs from the game's RefreshStorage, also during quit.
-    if coop::steam_down() || !coop::CLIENT.load(Ordering::Acquire) {
-        return;
-    }
-    let (slot, cap) = match lock(&NET).as_ref() {
-        Some(n) if matches!(n.sess, Sess::Client(_)) => match n.np.my_slot {
-            Some(s) => (s, n.np.cap.max(2)),
-            None => return,
-        },
-        _ => return,
-    };
+    // `my_window` gates lock-free first: this runs from the game's RefreshStorage, also during
+    // quit.
+    let Some((slot, start, end)) = my_window() else { return };
     let Some(pb) = postbox(rt) else { return };
-    let (start, end) = id_window(slot, cap);
-    for f in ["NextDynamicID", "NextSemiStaticID"] {
-        if let Some(a) = field_addr(rt, pb, f) {
-            let cur = *(a as *const i16);
-            // Only client-range counters (RefreshStorage gives a client 16000, a host 1000): the
-            // game's own single-player world after a leave keeps its host ids.
-            if cur >= 15000 && (cur < start || cur > end) {
-                *(a as *mut i16) = start;
-                C_WINDOW_RESEED.fetch_add(1, Ordering::Relaxed);
-                info!("np: {f} {cur} -> {start} (slot {slot} window {start}..={end}, {why})");
-            }
+    for (i, (f, dict)) in ID_COUNTERS.iter().enumerate() {
+        let Some(a) = field_addr(rt, pb, f) else { continue };
+        let cur = *(a as *const i16);
+        // Only client-range counters (RefreshStorage gives a client 16000, a host 1000): the
+        // game's own single-player world after a leave keeps its host ids.
+        if cur < 15000 {
+            continue;
         }
+        if cur >= start && cur <= end {
+            LAST_ID[i].store(cur, Ordering::Relaxed);
+            continue;
+        }
+        let d = rt.get_field::<Ptr>(pb, dict).filter(|d| !d.is_null());
+        let taken = |id: i16| {
+            let Some(d) = d else { return false };
+            let mut k = id;
+            invoke_inst(rt, d, "ContainsKey", &mut [&mut k as *mut i16 as *mut c_void]).ok().and_then(|b| rt.unbox::<u8>(b)).is_some_and(|v| v != 0)
+        };
+        let next = free_id(LAST_ID[i].load(Ordering::Relaxed), start, end, taken).unwrap_or_else(|| {
+            warn!("np: {f}: no free id in slot {slot} window {start}..={end}");
+            start
+        });
+        *(a as *mut i16) = next;
+        LAST_ID[i].store(next, Ordering::Relaxed);
+        C_WINDOW_RESEED.fetch_add(1, Ordering::Relaxed);
+        info!("np: {f} {cur} -> {next} (slot {slot} window {start}..={end}, {why})");
     }
 }
 
@@ -1854,6 +1888,25 @@ unsafe extern "C-unwind" fn h_pool_despawn(this: Ptr, id: i16, mi: *const c_void
 
 static T_POOLREG: AtomicUsize = AtomicUsize::new(0);
 pub static C_POOL_REID: AtomicU64 = AtomicU64::new(0);
+/// Client: registrations of another client's id that would have moved the local counter.
+pub static C_COUNTER_HELD: AtomicU64 = AtomicU64::new(0);
+
+/// Before a pool registration under `id`: the dynamic counter's address and value, when `id` is
+/// another client's and the counter is inside this client's window (so it is worth keeping).
+unsafe fn hold_counter(id: i16) -> Option<(usize, i16)> {
+    if id < 16000 {
+        return None;
+    }
+    let (_, start, end) = my_window()?;
+    if id >= start && id <= end {
+        return None;
+    }
+    let rt = &crate::shared()?.rt;
+    let a = field_addr(rt, postbox(rt)?, "NextDynamicID")?;
+    let v = *(a as *const i16);
+    (v >= start && v <= end).then_some((a, v))
+}
+
 type PoolRegFn = unsafe extern "C-unwind" fn(Ptr, Ptr, i16, *const c_void) -> Ptr;
 
 /// Client: `Pool.RegisterPoolInstance(obj, netIdOverride)`. A pooled instance keeps the net id it
@@ -1862,7 +1915,9 @@ type PoolRegFn = unsafe extern "C-unwind" fn(Ptr, Ptr, i16, *const c_void) -> Pt
 /// seen and despawned into this pool), so a local spawn would announce an id that already names
 /// another object on the host. Local spawns with a client id outside this client's window take a
 /// fresh id from the window instead. Spawns the host asked for (inside a received message) keep
-/// theirs.
+/// theirs, but registering an id above the local counter moves that counter to id + 1
+/// (`RegisterObject(obj, id, type)`): another client's coin would push it out of this window and a
+/// local spawn before the next tick would take that client's ids. The counter is put back.
 unsafe extern "C-unwind" fn h_poolreg(this: Ptr, obj: Ptr, ovr: i16, mi: *const c_void) -> Ptr {
     let id = catch_unwind(|| {
         if ovr < 15000 || RECV_DEPTH.with(|d| d.get()) > 0 {
@@ -1886,7 +1941,15 @@ unsafe extern "C-unwind" fn h_poolreg(this: Ptr, obj: Ptr, ovr: i16, mi: *const 
         -1
     })
     .unwrap_or(ovr);
-    tramp!(T_POOLREG, PoolRegFn)(this, obj, id, mi)
+    let held = catch_unwind(|| hold_counter(id)).unwrap_or(None);
+    let r = tramp!(T_POOLREG, PoolRegFn)(this, obj, id, mi);
+    if let Some((a, v)) = held {
+        if *(a as *const i16) != v {
+            *(a as *mut i16) = v;
+            C_COUNTER_HELD.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    r
 }
 
 unsafe extern "C-unwind" fn h_refresh(this: Ptr, mi: *const c_void) {
@@ -2646,6 +2709,7 @@ pub(crate) fn net_json(n: &coop::Net) -> Json {
             .with("disconnect_skipped", C_DISCONNECT_SKIPPED.load(Ordering::Relaxed))
             .with("window_reseeds", C_WINDOW_RESEED.load(Ordering::Relaxed))
             .with("pool_reids", C_POOL_REID.load(Ordering::Relaxed))
+            .with("counter_held", C_COUNTER_HELD.load(Ordering::Relaxed))
             .with("pickups_refused", C_PICKUP_REFUSED.load(Ordering::Relaxed))
             .with("foreign_echoes", C_FOREIGN_ECHO.load(Ordering::Relaxed))
             .with("stale_despawns", C_STALE_DESPAWN.load(Ordering::Relaxed))
@@ -2819,6 +2883,21 @@ mod tests {
         // kmp-fakeclient's proto tests send.
         let pkt = [0x02, 0x00, 0x28, 0x09, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x1e, 0x9b, 0x15, 0x07, 0x00];
         assert_eq!(walk(&pkt), (vec![(2, 9), (11, 5)], true));
+    }
+
+    /// Live 3-player run: slot 2's coins pushed slot 1's counter to 18396 and the reseed put it
+    /// back on 16000, which was taken, so every later coin failed to register.
+    #[test]
+    fn reseed_takes_a_free_id() {
+        let used = [16000i16, 16001, 16002, 16005];
+        let taken = |id: i16| used.contains(&id);
+        let (a, b) = id_window(1, 8);
+        assert_eq!((a, b), (16000, 18394));
+        assert_eq!(free_id(0, a, b, taken), Some(16003)); // nothing remembered
+        assert_eq!(free_id(16005, a, b, taken), Some(16006)); // from the last good value
+        assert_eq!(free_id(18396, a, b, taken), Some(16003)); // remembered in another window
+        assert_eq!(free_id(18394, a, b, |id| id == 18394 || taken(id)), Some(16003)); // wraps
+        assert_eq!(free_id(a, a, b, |_| true), None);
     }
 
     #[test]
