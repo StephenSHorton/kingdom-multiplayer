@@ -490,6 +490,7 @@ pub fn register_commands() {
         Command { name: "layer", main_thread: true, handler: crate::layer::cmd_layer, help: "{state?, key?, nudge?: [dx, dy]}: the weapon layer on the ridden pack steed (look only): play a sequence, hold one key (null releases), nudge in game px; reports the layers, state and our renderer" },
         Command { name: "layer_probe", main_thread: true, handler: crate::layer::cmd_layer_probe, help: "read-only: the ridden steed's sprite renderers (body, rider layers, weapon layer) with sorting, material, facing and position in game px, and the rider anchor" },
         Command { name: "sprite_colors", main_thread: true, handler: crate::layer::cmd_sprite_colors, help: "{names?: [..], prefix?}: read-only: raw texel colours (GPU read-back) of loaded sprites by exact name, and the loaded sprite names with a prefix (palette measurement for tools/art)" },
+        Command { name: "gun_probe", main_thread: true, handler: crate::gun::cmd_gun_probe, help: "read-only: the game's ArrowAttack assets with their arrow prefabs (components, sprite, pool, Persistent), the local monarch's action state and its steed's abilities (mounted_gun research)" },
         Command { name: "recolor_test", main_thread: true, handler: cmd_recolor_test, help: "{channel: a|b|c, color: #rrggbb}: set one recolour channel on the ridden steed's renderer (key-rule probe)" },
     ] {
         ctl::register(c);
