@@ -2,7 +2,7 @@
 
 Usage: python -I tools/rig/drive.py <scenario> [args...]
   join N [--skin-offset K] [--host-loaded]   newgame on 0..N-1 (1..N-1 with --host-loaded: i0 booted a seeded save), host on 0, serial joins 1..N-1 (docs/TESTING.md)
-  packs N                    host sends its content packs (launch with --packs 0:<worktree>/packs/steeds-extra,
+  packs N [--hosted]         host sends its content packs (launch with --packs 0:<worktree>/packs/steeds-extra,
                              no KMP_PACKS): newgame on 0..N-1, host on 0; i1 joins once per content.pack_tamper
                              mode (flip, oversize, badfile, escape) and must be refused each time; then tamper
                              off and serial joins 1..N-1, each checked for the downloaded pack (PACKS.md section 8)
@@ -107,15 +107,17 @@ def packs_of(i):
     return cmd(i, {"cmd": "status"}).get("coop", {}).get("packs") or {}
 
 
-def packs(n):
-    for i in range(n):
-        log(f"newgame i{i}: {cmd(i, {'cmd': 'newgame'}).get('ok')}")
-    for i in range(n):
-        if not wait_count(i, r"newgame done", 1, deadline_s=240):
-            return 1
+def packs(n, hosted=False):
+    if not hosted:
+        for i in range(n):
+            log(f"newgame i{i}: {cmd(i, {'cmd': 'newgame'}).get('ok')}")
+        for i in range(n):
+            if not wait_count(i, r"newgame done", 1, deadline_s=240):
+                return 1
     for i in range(n):
         log(f"i{i} installed packs: {json.dumps(cmd(i, {'cmd': 'content.packs'}).get('packs'))}")
-    log(f"host: {cmd(0, {'cmd': 'host', 'port': 47300})}")
+    if not hosted:
+        log(f"host: {cmd(0, {'cmd': 'host', 'port': 47300})}")
     offers = packs_of(0).get("offers", [])
     log(f"host offers: {json.dumps(offers)}")
     if not offers:
@@ -324,7 +326,7 @@ def main():
     if a[0] == "twopc":
         return twopc()
     if a[0] == "packs":
-        return packs(int(a[1]))
+        return packs(int(a[1]), "--hosted" in a)
     if a[0] == "twopc-play":
         return twopc_play()
     if a[0] == "cmd":

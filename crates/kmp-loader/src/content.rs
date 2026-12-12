@@ -776,14 +776,16 @@ pub fn local_entries() -> Vec<(String, String, [u8; 32])> {
 }
 
 /// The pack set this game runs for the current session (the host's, matched or downloaded).
-pub fn set_session(mut packs: Vec<SessionPack>) {
+/// Returns it with the steed ids derived from the whole set.
+pub fn set_session(mut packs: Vec<SessionPack>) -> Vec<SessionPack> {
     packs.sort_by(|a, b| a.id.cmp(&b.id));
     let mut all: Vec<SteedDef> = packs.iter_mut().flat_map(|p| std::mem::take(&mut p.defs)).collect();
     assign_ids(&mut all);
     for p in packs.iter_mut() {
         p.defs = all.iter().filter(|d| d.pack == p.id).cloned().collect();
     }
-    lock(&REG).session = packs;
+    lock(&REG).session = packs.clone();
+    packs
 }
 
 pub fn clear_session() {

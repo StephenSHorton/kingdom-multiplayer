@@ -2177,6 +2177,8 @@ pub unsafe fn status_json(rt: &Runtime) -> Json {
     drop(g);
     // R7: which mods each peer runs (host) or the host runs (client), with the differences.
     j.set("mods", crate::modnet::status_json());
+    // Content packs: the host's offer and each joiner's sync, or what this joiner received.
+    j.set("packs", lock(&NET).as_ref().map(|n| n.packs.status_json()));
     j
 }
 

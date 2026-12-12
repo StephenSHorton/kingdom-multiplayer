@@ -652,7 +652,7 @@ impl ClientSync {
         if self.state == CState::Fetching && self.outstanding == 0 && self.rx.is_none() && self.queue.is_empty() {
             self.state = CState::Confirming;
             let have: Vec<(String, [u8; 32])> = self.session.iter().map(|p| (p.id.clone(), p.hash)).collect();
-            crate::content::set_session(self.session.clone());
+            self.session = crate::content::set_session(std::mem::take(&mut self.session));
             info!("packnet: running the host's {} pack(s) for this session; asking the host to confirm", have.len());
             return vec![enc_done(&have)];
         }
@@ -893,6 +893,7 @@ mod tests {
         assert_eq!(c.session.len(), 1);
         assert_eq!((c.session[0].source, c.session[0].hash), ("downloaded", o.entry.hash));
         assert_eq!(c.session[0].defs.len(), 1);
+        assert_eq!(c.session[0].defs[0].mod_type, crate::content::MOD_TYPE_BASE, "ids from the host's set");
         // The cache holds the pack as files, read back with the same hash.
         let back = crate::packfiles::scan_dir(&r.join("steeds-x")).unwrap();
         assert_eq!(crate::packfiles::hash(&crate::packfiles::encode(&back)), o.entry.hash);
