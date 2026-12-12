@@ -12,9 +12,12 @@
 //! base with a name marker (`[kmp:<pack>/<key>]` on its GameObject, copied into
 //! `ObjectData.name`), which `IslandSaveData.TryCreateOrFind` turns back into the mod steed. A
 //! ridden steed is rebuilt by the campaign (`CampaignSaveData.ApplyAppearance`), so a sidecar
-//! (`<save folder>/kmp/content/ridden.toml`, outside the cloud-synced `Release/`) records which
-//! player rode which mod steed, written after the game's own save. With the mod or pack removed,
-//! everything loads as the base steed.
+//! records which player rode which mod steed, written after the game's own save. It is keyed by
+//! the core's campaign id (`<home>/sidecar/content/k<id>.json`, sidecar.rs), so a slot shift after
+//! a delete, a restart or a new campaign in a reused slot never hands a steed to another campaign,
+//! and a deleted campaign's file goes with it. The old slot-keyed file
+//! (`<save folder>/kmp/content/ridden.toml`, `c<slot>.p<player>`) is moved over at first sight of
+//! each slot's campaign. With the mod or pack removed, everything loads as the base steed.
 //!
 //! Single player only: in a session (host or client) nothing is created or converted, and the
 //! safety mappings (mod type -> base) are all that runs.
@@ -709,6 +712,113 @@ pub fn sidecar_text(entries: &[(i32, i32, String)]) -> String {
     s
 }
 
+/// The campaign-id sidecar (`<home>/sidecar/content/k<id>.json`): `{v:1, ridden:{p<player>: id}}`.
+pub fn ridden_json(entries: &[(i32, String)]) -> Json {
+    let mut v: Vec<&(i32, String)> = entries.iter().collect();
+    v.sort();
+    let mut r = Json::obj();
+    for (p, id) in v {
+        r.set(&format!("p{p}"), id.as_str());
+    }
+    Json::obj().with("v", 1).with("ridden", r)
+}
+
+pub fn ridden_from_json(j: &Json) -> Vec<(i32, String)> {
+    let Some(Json::Obj(kv)) = j.get("ridden") else { return vec![] };
+    let mut v: Vec<(i32, String)> = kv
+        .iter()
+        .filter_map(|(k, v)| match v {
+            Json::Str(id) => Some((k.strip_prefix('p')?.parse().ok()?, id.clone())),
+            _ => None,
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// The entries after setting `player` to `id` (None removes it).
+pub fn ridden_set(entries: &[(i32, String)], player: i32, id: Option<&str>) -> Vec<(i32, String)> {
+    let mut v: Vec<(i32, String)> = entries.iter().filter(|e| e.0 != player).cloned().collect();
+    if let Some(id) = id {
+        v.push((player, id.to_string()));
+    }
+    v.sort();
+    v
+}
+
+/// The old slot-keyed entries of campaign slot `slot`, and the rest.
+pub fn legacy_take(entries: &[(i32, i32, String)], slot: i32) -> (Vec<(i32, String)>, Vec<(i32, i32, String)>) {
+    let taken: Vec<(i32, String)> = entries.iter().filter(|e| e.0 == slot).map(|e| (e.1, e.2.clone())).collect();
+    let rest: Vec<(i32, i32, String)> = entries.iter().filter(|e| e.0 != slot).cloned().collect();
+    (taken, rest)
+}
+
+/// Moves the old `<save folder>/kmp/content/ridden.toml` entries of slot `slot` to the campaign's
+/// id file, once: only when the id file does not exist yet. The legacy file keeps the other slots'
+/// entries (deleted when none are left). Returns the entries moved.
+pub fn adopt_legacy_ridden_in(root: &Path, legacy: &Path, key: &str, slot: i32) -> Result<Vec<(i32, String)>, String> {
+    if crate::sidecar::load_in(root, ID, key)?.is_some() {
+        return Ok(vec![]);
+    }
+    let Ok(text) = std::fs::read_to_string(legacy) else { return Ok(vec![]) };
+    let (taken, rest) = legacy_take(&sidecar_parse(&text), slot);
+    if taken.is_empty() {
+        return Ok(vec![]);
+    }
+    crate::sidecar::save_in(root, ID, key, &ridden_json(&taken))?;
+    if rest.is_empty() {
+        std::fs::remove_file(legacy).map_err(|e| format!("{}: {e}", legacy.display()))?;
+    } else {
+        write_atomic(legacy, &sidecar_text(&rest))?;
+    }
+    Ok(taken)
+}
+
+/// What happened to the campaign slots since the old slot-keyed file was written (the core
+/// identity service reports it, sidecar.rs), so its not-yet-moved entries keep pointing at the
+/// campaign they were written for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LegacySlotChange {
+    /// The slots that hold a campaign in the save as loaded from disk (first sight in a launch):
+    /// entries of any other slot are stale (a new game in an empty slot does not call
+    /// `CreateNewCampaign`, so no `Replaced` would ever drop them; seen live).
+    Present(Vec<i32>),
+    /// Slot `n` was deleted: its entries go, later slots move down one (`List.RemoveAt`).
+    Deleted(i32),
+    /// Slot `n` holds a new campaign (new game, restart): its old entries go.
+    Replaced(i32),
+    /// Delete everything: no entry is valid any more.
+    Wiped,
+}
+
+/// The old slot-keyed entries after `change`.
+pub fn legacy_after(entries: &[(i32, i32, String)], change: LegacySlotChange) -> Vec<(i32, i32, String)> {
+    match change {
+        LegacySlotChange::Wiped => vec![],
+        LegacySlotChange::Present(live) => entries.iter().filter(|e| live.contains(&e.0)).cloned().collect(),
+        LegacySlotChange::Replaced(n) => entries.iter().filter(|e| e.0 != n).cloned().collect(),
+        LegacySlotChange::Deleted(n) => entries.iter().filter(|e| e.0 != n).map(|e| if e.0 > n { (e.0 - 1, e.1, e.2.clone()) } else { e.clone() }).collect(),
+    }
+}
+
+/// Applies `change` to the old file `<save folder>/kmp/content/ridden.toml` if it exists
+/// (removed once empty). Called by the core identity service whether or not this mod is on, so
+/// a later first sight never hands a stale slot entry to another campaign.
+pub fn legacy_slot_change(save_folder: &Path, change: LegacySlotChange) {
+    let path = save_folder.join("kmp").join("content").join("ridden.toml");
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    let before = sidecar_parse(&text);
+    let after = legacy_after(&before, change.clone());
+    if after == before {
+        return;
+    }
+    let res = if after.is_empty() { std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display())) } else { write_atomic(&path, &sidecar_text(&after)) };
+    match res {
+        Ok(()) => info!("content: legacy ridden sidecar {}: {change:?}, {} -> {} entr(ies)", path.display(), before.len(), after.len()),
+        Err(e) => warn!("content: legacy ridden sidecar: {e}"),
+    }
+}
+
 /// The sidecar entries after setting (campaign, player) to `id` (None removes it).
 pub fn sidecar_set(entries: &[(i32, i32, String)], campaign: i32, player: i32, id: Option<&str>) -> Vec<(i32, i32, String)> {
     let mut v: Vec<(i32, i32, String)> = entries.iter().filter(|e| !(e.0 == campaign && e.1 == player)).cloned().collect();
@@ -721,7 +831,8 @@ pub fn sidecar_set(entries: &[(i32, i32, String)], campaign: i32, player: i32, i
 
 // ------------------------------------------------------------------ registry
 
-type Pending = Option<(i32, i32, Option<String>, std::time::SystemTime)>;
+/// (campaign key, player, mod steed id or None, since when).
+type Pending = Option<(String, i32, Option<String>, std::time::SystemTime)>;
 
 struct Reg {
     dirs: Vec<String>,
@@ -731,9 +842,9 @@ struct Reg {
     holder: usize,
     /// (def index, base prefab it was cloned from, GC handle of the template Steed)
     templates: Vec<(usize, usize, usize)>,
-    /// (campaign, player, id) the game's last save holds, as read from / written to disk.
-    side_saved: Vec<(i32, i32, String)>,
-    side_loaded: bool,
+    /// (campaign key, [(player, id)]) the game's last save of that campaign holds, as read from /
+    /// written to `<home>/sidecar/content/<key>.json`.
+    side: Option<(String, Vec<(i32, String)>)>,
     /// What the local monarch rides now, not yet covered by a game save, and since when.
     side_pending: Pending,
     next_poll: u64,
@@ -749,8 +860,7 @@ static REG: Mutex<Reg> = Mutex::new(Reg {
     defs: Vec::new(),
     holder: 0,
     templates: Vec::new(),
-    side_saved: Vec::new(),
-    side_loaded: false,
+    side: None,
     side_pending: None,
     next_poll: 0,
     converted: 0,
@@ -1075,9 +1185,17 @@ unsafe extern "C-unwind" fn h_playersteed(this: Ptr, player: i32, mi: *const c_v
             if !solo(rt) {
                 return;
             }
-            let Some(c) = campaign_index(rt) else { return };
-            ensure_sidecar(rt);
-            let id = lock(&REG).side_saved.iter().find(|e| e.0 == c && e.1 == player).map(|e| e.2.clone());
+            // `this` is the campaign being dressed: its id comes from the core registry, which
+            // places it by `currentCampaign`, so only the current campaign may be asked (another
+            // one would be taken for a new campaign in the current slot and minted over it).
+            let cur = rt.call_static(ACS, "", "CampaignSaveData", "get_current", &mut []).ok().unwrap_or(std::ptr::null_mut());
+            if !cur.is_null() && cur != this {
+                info!("content: ApplyAppearance on a campaign that is not the current one; sidecar not consulted");
+                return;
+            }
+            let Some(now) = crate::sidecar::campaign_now(rt, this) else { return };
+            let c = now.key.clone();
+            let id = ensure_sidecar(rt, &now).into_iter().find(|e| e.0 == player).map(|e| e.1);
             let Some(id) = id else { return };
             match def_of_id(&id) {
                 Some(d) if d.base_type == r => PENDING.with(|p| p.set(d.index + 1)),
@@ -1279,9 +1397,9 @@ unsafe fn install_hooks(rt: &Runtime) -> usize {
 
 // ------------------------------------------------------------------ sidecar (game side)
 
-unsafe fn campaign_index(rt: &Runtime) -> Option<i32> {
-    let g = rt.call_static(ACS, "", "GlobalSaveData", "get_loaded", &mut []).ok().filter(|p| !p.is_null())?;
-    rt.unbox::<i32>(invoke_inst(rt, g, "get_currentCampaign", &mut []).ok()?)
+unsafe fn current_campaign(rt: &Runtime) -> Option<crate::sidecar::CampaignNow> {
+    let cs = rt.call_static(ACS, "", "CampaignSaveData", "get_current", &mut []).ok().filter(|p| !p.is_null())?;
+    crate::sidecar::campaign_now(rt, cs)
 }
 
 unsafe fn save_folder(rt: &Runtime) -> Option<PathBuf> {
@@ -1289,18 +1407,39 @@ unsafe fn save_folder(rt: &Runtime) -> Option<PathBuf> {
     rt.read_string(s).map(PathBuf::from)
 }
 
-unsafe fn sidecar_path(rt: &Runtime) -> Option<PathBuf> {
+/// The old slot-keyed file (before campaign ids); only read to move its entries over.
+unsafe fn legacy_path(rt: &Runtime) -> Option<PathBuf> {
     Some(save_folder(rt)?.join("kmp").join("content").join("ridden.toml"))
 }
 
-unsafe fn ensure_sidecar(rt: &Runtime) {
-    if lock(&REG).side_loaded {
-        return;
+/// The ridden entries of this campaign (cached per key). The first time a campaign slot's id is
+/// seen, the legacy slot-keyed entries of that slot move to the id file.
+unsafe fn ensure_sidecar(rt: &Runtime, now: &crate::sidecar::CampaignNow) -> Vec<(i32, String)> {
+    if let Some((k, e)) = lock(&REG).side.as_ref() {
+        if *k == now.key {
+            return e.clone();
+        }
     }
-    let entries = sidecar_path(rt).and_then(|p| std::fs::read_to_string(p).ok()).map(|t| sidecar_parse(&t)).unwrap_or_default();
-    let mut r = lock(&REG);
-    r.side_saved = entries;
-    r.side_loaded = true;
+    let root = crate::log::home_dir();
+    if now.challenge.is_none() {
+        if let Some(legacy) = legacy_path(rt) {
+            match adopt_legacy_ridden_in(&root, &legacy, &now.key, now.index) {
+                Ok(moved) if !moved.is_empty() => info!("content: moved {} ridden entr(ies) of slot {} from {} to campaign {}", moved.len(), now.index, legacy.display(), now.key),
+                Ok(_) => {}
+                Err(e) => warn!("content: legacy ridden sidecar: {e}"),
+            }
+        }
+    }
+    let entries = match crate::sidecar::load(ID, &now.key) {
+        Ok(Some(j)) => ridden_from_json(&j),
+        Ok(None) => vec![],
+        Err(e) => {
+            warn!("content: sidecar {}: {e}", now.key);
+            vec![]
+        }
+    };
+    lock(&REG).side = Some((now.key.clone(), entries.clone()));
+    entries
 }
 
 /// Newest modification time of the game's own save files (`Release/`).
@@ -1325,16 +1464,22 @@ unsafe fn tick_sidecar(rt: &Runtime) {
         return;
     }
     let Some(p) = crate::coop::player(rt, false) else { return };
-    let Some(c) = campaign_index(rt) else { return };
+    let Some(now) = current_campaign(rt) else { return };
     let Some(ty) = field_ptr(rt, p, "_steed").and_then(|s| field_i32(rt, s, "steedType")) else { return };
-    ensure_sidecar(rt);
+    let saved_all = ensure_sidecar(rt, &now);
+    let c = now.key.clone();
     let want = def_of_type(ty).map(|d| format!("{}/{}", d.pack, d.key));
     let pending = {
         let mut r = lock(&REG);
-        let saved = r.side_saved.iter().find(|e| e.0 == c && e.1 == 0).map(|e| e.2.clone());
+        // A change pending for another campaign (switched or deleted before the game saved) is
+        // dropped: that campaign's last save never held it.
+        if r.side_pending.as_ref().is_some_and(|x| x.0 != c) {
+            r.side_pending = None;
+        }
+        let saved = saved_all.iter().find(|e| e.0 == 0).map(|e| e.1.clone());
         let same = matches!(&r.side_pending, Some((pc, _, pw, _)) if *pc == c && *pw == want);
         if !same {
-            r.side_pending = if saved == want { None } else { Some((c, 0, want, std::time::SystemTime::now())) };
+            r.side_pending = if saved == want { None } else { Some((c.clone(), 0, want, std::time::SystemTime::now())) };
         }
         r.side_pending.clone()
     };
@@ -1342,16 +1487,20 @@ unsafe fn tick_sidecar(rt: &Runtime) {
     if !last_game_save(rt).is_some_and(|t| t > since) {
         return;
     }
-    let entries = sidecar_set(&lock(&REG).side_saved, pc, pp, pw.as_deref());
-    let Some(path) = sidecar_path(rt) else { return };
-    match write_atomic(&path, &sidecar_text(&entries)) {
-        Ok(()) => {
-            info!("content: sidecar {}: campaign {pc} player {pp} = {pw:?} (after the game's save)", path.display());
+    if crate::sidecar::key_deleted(&pc) {
+        lock(&REG).side_pending = None;
+        return;
+    }
+    let entries = ridden_set(&saved_all, pp, pw.as_deref());
+    let res = if entries.is_empty() { crate::sidecar::delete(ID, &pc).map(|_| crate::sidecar::path(ID, &pc).unwrap_or_default()) } else { crate::sidecar::save(ID, &pc, &ridden_json(&entries)) };
+    match res {
+        Ok(path) => {
+            info!("content: sidecar {}: campaign {pc} (slot {}) player {pp} = {pw:?} (after the game's save)", path.display(), now.slot);
             let mut r = lock(&REG);
-            r.side_saved = entries;
+            r.side = Some((pc, entries));
             r.side_pending = None;
         }
-        Err(e) => warn!("content: sidecar {}: {e}", path.display()),
+        Err(e) => warn!("content: sidecar {pc}: {e}"),
     }
 }
 
@@ -1370,7 +1519,9 @@ fn cmd_packs(_: &Json) -> Json {
     let rt = &s.rt;
     unsafe {
         let solo_now = solo(rt);
-        let side = sidecar_path(rt).map(|p| p.display().to_string());
+        let now = if solo_now { current_campaign(rt) } else { None };
+        let side = now.as_ref().and_then(|n| crate::sidecar::path(ID, &n.key).ok()).map(|p| p.display().to_string());
+        let legacy = legacy_path(rt).filter(|p| p.exists()).map(|p| p.display().to_string());
         let r = lock(&REG);
         let packs: Vec<Json> = r.packs.iter().map(|p| Json::obj().with("id", p.id.as_str()).with("version", p.version.as_str()).with("dir", p.dir.as_str()).with("error", p.error.clone())).collect();
         let steeds: Vec<Json> = r
@@ -1392,14 +1543,19 @@ fn cmd_packs(_: &Json) -> Json {
                     .with("template_built", live && r.templates.iter().any(|t| t.0 == d.index))
             })
             .collect();
-        let pending = r.side_pending.as_ref().map(|(c, p, w, _)| Json::obj().with("campaign", *c).with("player", *p).with("id", w.clone()));
+        let pending = r.side_pending.as_ref().map(|(c, p, w, _)| Json::obj().with("campaign", c.as_str()).with("player", *p).with("id", w.clone()));
         Json::obj()
             .with("dirs", r.dirs.iter().map(|d| Json::from(d.as_str())).collect::<Vec<_>>())
             .with("packs", packs)
             .with("steeds", steeds)
             .with("single_player", solo_now)
             .with("sidecar", side)
-            .with("sidecar_saved", r.side_saved.iter().map(|(c, p, id)| Json::obj().with("campaign", *c).with("player", *p).with("id", id.as_str())).collect::<Vec<_>>())
+            .with("campaign", now.as_ref().map(|n| Json::obj().with("key", n.key.as_str()).with("slot", n.slot.as_str())))
+            .with("legacy_sidecar", legacy)
+            .with(
+                "sidecar_saved",
+                r.side.as_ref().map(|(k, e)| Json::obj().with("campaign", k.as_str()).with("ridden", e.iter().map(|(p, id)| Json::obj().with("player", *p).with("id", id.as_str())).collect::<Vec<_>>())),
+            )
             .with("sidecar_pending", pending)
             .with("converted", r.converted)
             .with("redirected", r.redirected)
@@ -1476,6 +1632,73 @@ mod tests {
         let text = sidecar_text(&e);
         assert_eq!(sidecar_parse(&text), vec![(0, 1, "p/k".to_string()), (2, 0, "steeds-extra/grey_warhorse".to_string())]);
         assert_eq!(sidecar_set(&e, 2, 0, None), vec![(0, 1, "p/k".to_string())]);
+    }
+
+    #[test]
+    fn ridden_file_round_trip() {
+        let e = ridden_set(&[], 1, Some("p/k"));
+        let e = ridden_set(&e, 0, Some("steeds-extra/grey_warhorse"));
+        let j = Json::parse(&ridden_json(&e).dump()).unwrap();
+        assert_eq!(ridden_from_json(&j), vec![(0, "steeds-extra/grey_warhorse".to_string()), (1, "p/k".to_string())]);
+        assert_eq!(ridden_set(&e, 1, None), vec![(0, "steeds-extra/grey_warhorse".to_string())]);
+        assert!(ridden_from_json(&Json::obj()).is_empty());
+        assert!(ridden_from_json(&Json::obj().with("ridden", Json::obj().with("px", "a").with("p2", 3))).is_empty(), "bad keys and values are skipped");
+    }
+
+    fn tmp(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("kmp-content-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        p
+    }
+
+    #[test]
+    fn legacy_slot_entries_follow_deletes_restarts_and_delete_everything() {
+        let e = vec![(0, 0, "a/0".to_string()), (1, 0, "a/1".to_string()), (2, 0, "a/2".to_string()), (3, 1, "a/3".to_string())];
+        assert_eq!(legacy_after(&e, LegacySlotChange::Deleted(1)), vec![(0, 0, "a/0".to_string()), (1, 0, "a/2".to_string()), (2, 1, "a/3".to_string())], "slot 1 goes, later slots move down");
+        assert_eq!(legacy_after(&e, LegacySlotChange::Replaced(2)), vec![(0, 0, "a/0".to_string()), (1, 0, "a/1".to_string()), (3, 1, "a/3".to_string())], "a new campaign in slot 2 takes nothing");
+        assert!(legacy_after(&e, LegacySlotChange::Wiped).is_empty());
+        assert_eq!(legacy_after(&e, LegacySlotChange::Present(vec![0, 1, 2])), e[..3].to_vec(), "slot 3 is empty in the loaded save: its entry is stale");
+        let root = tmp("legacy-change");
+        let file = root.join("kmp").join("content").join("ridden.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, sidecar_text(&e)).unwrap();
+        legacy_slot_change(&root, LegacySlotChange::Deleted(0));
+        assert_eq!(sidecar_parse(&std::fs::read_to_string(&file).unwrap()), vec![(0, 0, "a/1".to_string()), (1, 0, "a/2".to_string()), (2, 1, "a/3".to_string())]);
+        // After the shift the steed of the old slot 2 is adopted by the campaign now in slot 1.
+        let moved = adopt_legacy_ridden_in(&root, &file, "kmoved", 1).unwrap();
+        assert_eq!(moved, vec![(0, "a/2".to_string())]);
+        legacy_slot_change(&root, LegacySlotChange::Wiped);
+        assert!(!file.exists(), "delete everything removes the old file");
+        legacy_slot_change(&root, LegacySlotChange::Wiped); // no file: no-op
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_slot_entries_move_to_the_campaign_id_once() {
+        let root = tmp("legacy");
+        let legacy = root.join("save").join("kmp").join("content").join("ridden.toml");
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        std::fs::write(&legacy, sidecar_text(&[(2, 0, "steeds-extra/grey_warhorse".into()), (3, 0, "p/k".into())])).unwrap();
+        let moved = adopt_legacy_ridden_in(&root, &legacy, "kaaaa", 2).unwrap();
+        assert_eq!(moved, vec![(0, "steeds-extra/grey_warhorse".to_string())]);
+        let j = crate::sidecar::load_in(&root, ID, "kaaaa").unwrap().unwrap();
+        assert_eq!(ridden_from_json(&j), moved);
+        assert_eq!(sidecar_parse(&std::fs::read_to_string(&legacy).unwrap()), vec![(3, 0, "p/k".to_string())], "the other slot stays in the old file");
+        // A second campaign seen in slot 2 later (the first one moved away) takes nothing.
+        assert!(adopt_legacy_ridden_in(&root, &legacy, "kbbbb", 2).unwrap().is_empty());
+        // The id file exists: never overwritten from the old file.
+        std::fs::write(&legacy, sidecar_text(&[(2, 0, "x/y".into()), (3, 0, "p/k".into())])).unwrap();
+        assert!(adopt_legacy_ridden_in(&root, &legacy, "kaaaa", 2).unwrap().is_empty());
+        assert_eq!(ridden_from_json(&crate::sidecar::load_in(&root, ID, "kaaaa").unwrap().unwrap()), vec![(0, "steeds-extra/grey_warhorse".to_string())]);
+        // The last slot taken removes the old file.
+        std::fs::write(&legacy, sidecar_text(&[(3, 0, "p/k".into())])).unwrap();
+        assert_eq!(adopt_legacy_ridden_in(&root, &legacy, "kcccc", 3).unwrap().len(), 1);
+        assert!(!legacy.exists());
+        // A deleted campaign's file goes with it (the core's delete covers the content folder).
+        let gone = crate::sidecar::delete_campaign_files_in(&root, "kaaaa");
+        assert_eq!(gone.len(), 1);
+        assert!(crate::sidecar::load_in(&root, ID, "kcccc").unwrap().is_some(), "another campaign's file stays");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

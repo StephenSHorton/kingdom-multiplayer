@@ -425,6 +425,11 @@ fn post_init(via: &str, ret: i32) {
     // seam only when `mp` (not just `layout_ok`: a build missing a required contract entry gets
     // no seam hooks) and `test || coop_hooks`; `coop-rules` and `riders` need it.
     players::init(shared.cfg.rules.difficulty_params());
+    // Core campaign identity (ECOSYSTEM R4b, sidecar.rs): always on once the layout checked out,
+    // whichever mods load, so a create, delete or restart is never missed. Pass-through hooks.
+    if layout_ok {
+        unsafe { sidecar::install(&shared.rt) };
+    }
     let cx = mods::LoadCx { rt: &shared.rt, cfg: &shared.cfg, mp, test, layout_ok, missing_required: &report.missing_required };
     unsafe { mods::load_all(&cx) };
     let seam = mods::is_on(mods::MULTIPLAYER);
@@ -703,6 +708,7 @@ fn on_tick(i: usize) {
                     testmode::tick(&s.rt);
                 }
                 commands::maybe_quit(&s.rt);
+                sidecar::tick(&s.rt);
                 mods::tick(&s.rt);
             }
             players::players().poll();
