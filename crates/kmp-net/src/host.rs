@@ -6,18 +6,20 @@ use crate::rng::Rng;
 use crate::session::{LeaveReason, SessionConfig, SessionError, Target};
 use crate::transport::{ConnId, Transport, TransportEvent};
 use crate::validate::{PeerValidator, SeqOut, Verdict, Violation};
-use crate::wire::{self, kind, Hello, ModList, PeerEntry, PeerId, Reject, RejectReason, Welcome, HOST_PEER, MAX_HELLO};
+use crate::wire::{self, kind, Hello, ModList, ModsDiff, PeerEntry, PeerId, Reject, RejectReason, Welcome, HOST_PEER, MAX_HELLO};
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostEvent {
-    /// `mods`: what the peer says it runs (PROTO 3). A different list never refuses the join.
+    /// `mods`: what the peer says it runs (PROTO 3); the same list as ours unless
+    /// `refuse_mods_mismatch` is off.
     PeerJoined { peer: PeerId, name: String, mod_version: String, mods: ModList },
     PeerLeft { peer: PeerId, reason: LeaveReason },
     /// An application message from a joined peer. `from` comes from the connection.
     Message { from: PeerId, kind: u8, payload: Vec<u8> },
-    /// A connection was refused during the handshake.
-    HandshakeRejected { conn: ConnId, reason: RejectReason },
+    /// A connection was refused during the handshake. `name` is the joiner's name when its HELLO
+    /// was read, `detail` the text sent with the reject.
+    HandshakeRejected { conn: ConnId, reason: RejectReason, name: String, detail: String },
     /// A message failed validation and was dropped. Never silent.
     Violation { peer: PeerId, violation: Violation },
 }
@@ -238,9 +240,11 @@ impl<T: Transport> HostSession<T> {
         }
         self.send_internal(c, kind::REJECT, &Reject { reason, detail: detail.into() }.encode());
         let until = self.now + self.cfg.timing.reject_linger_ms;
-        self.peers.get_mut(&c).unwrap().state = State::Closing { until };
+        let p = self.peers.get_mut(&c).unwrap();
+        p.state = State::Closing { until };
+        let name = p.name.clone();
         match was {
-            State::Handshaking { .. } => self.events.push(HostEvent::HandshakeRejected { conn: c, reason }),
+            State::Handshaking { .. } => self.events.push(HostEvent::HandshakeRejected { conn: c, reason, name, detail: detail.into() }),
             State::Joined => self.left(c, id, LeaveReason::Rejected(reason)),
             State::Closing { .. } => {}
         }
@@ -293,6 +297,14 @@ impl<T: Transport> HostSession<T> {
         if h.mod_version != me.mod_version {
             let d = format!("mod {} != {}", h.mod_version, me.mod_version);
             return self.reject(c, RejectReason::ModVersion, &d);
+        }
+        // Mods before capacity: a joiner with other mods must fix that whether or not there is room.
+        if self.cfg.refuse_mods_mismatch {
+            let d = ModsDiff::between(&me.mods, &h.mods);
+            if !d.is_empty() {
+                self.peers.get_mut(&c).unwrap().name = h.name.clone();
+                return self.reject(c, RejectReason::ModsMismatch, &d.encode());
+            }
         }
         if !self.accepting {
             return self.reject(c, RejectReason::NotAccepting, "not accepting joins now");
@@ -404,7 +416,7 @@ impl<T: Transport> HostSession<T> {
             let Some(p) = self.peers.get(&c) else { continue };
             match p.state {
                 State::Handshaking { since } if now.saturating_sub(since) > t.handshake_timeout_ms => {
-                    self.events.push(HostEvent::HandshakeRejected { conn: c, reason: RejectReason::HandshakeTimeout });
+                    self.events.push(HostEvent::HandshakeRejected { conn: c, reason: RejectReason::HandshakeTimeout, name: String::new(), detail: String::new() });
                     self.peers.remove(&c);
                     self.t.disconnect(c);
                 }

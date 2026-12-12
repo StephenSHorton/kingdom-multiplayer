@@ -2,8 +2,11 @@
 //!
 //! - **Mods in the handshake.** Every peer sends the mods it runs (id, version, sorted by id) and
 //!   their sha256 in HELLO (client) or WELCOME (host). The host logs each peer's list against its
-//!   own, and `mods` / `status` show them. A different list does **not** refuse a join (that policy
-//!   is open); it is only logged and shown.
+//!   own, and `mods` / `status` show them. A joiner whose list differs (ids or versions; a mod that
+//!   is installed but off is not in the list, so it counts as missing; the debug mod is never in
+//!   it) is **refused** at the kmp handshake (`ModsMismatch`, Stephen 2026-12-12) with the
+//!   differences by name; the refused player sees them in the game's dialog. The last refusals
+//!   stay in `mods.net.refused` after the session is gone.
 //! - **Mod messages.** Two kmp-net kinds carry `mod id str | body`: `MOD_STATE` (latest value,
 //!   unreliable, host -> clients) and `MOD_RELIABLE` (ordered, both ways). The network thread files
 //!   them here; a mod reads them from `on_tick` on the main thread with [`latest_state`] and
@@ -123,6 +126,86 @@ pub fn set_mine() -> ModList {
 /// Our list as last sent in a handshake (built now if no session started yet).
 pub fn mine() -> ModList {
     lock(&MINE).clone().unwrap_or_else(local_list)
+}
+
+// ------------------------------------------------------------------ refusals (kept past the session)
+
+/// One mods refusal: on the host, a joiner it refused; on a client, the host refusing us.
+#[derive(Clone, Debug)]
+struct Refusal {
+    at_ms: u64,
+    /// Host: the joiner's name. Client: "host".
+    who: String,
+    diff: wire::ModsDiff,
+    /// Client: the line shown to the player.
+    message: String,
+}
+
+static REFUSED: Mutex<Vec<Refusal>> = Mutex::new(Vec::new());
+const REFUSED_KEEP: usize = 8;
+
+fn keep_refusal(r: Refusal) {
+    let mut g = lock(&REFUSED);
+    g.push(r);
+    let n = g.len();
+    if n > REFUSED_KEEP {
+        g.drain(..n - REFUSED_KEEP);
+    }
+}
+
+/// The host's diff told from one side: `only_host` / `only_client` named for this game.
+pub fn refusal_text(d: &wire::ModsDiff, host_side: bool) -> String {
+    let mut parts = Vec::new();
+    let (mine, theirs) = if host_side { (&d.only_host, &d.only_client) } else { (&d.only_client, &d.only_host) };
+    if !mine.is_empty() {
+        parts.push(format!("only here: {}", mine.join(", ")));
+    }
+    if !theirs.is_empty() {
+        parts.push(format!("only on the {}: {}", if host_side { "joiner" } else { "host" }, theirs.join(", ")));
+    }
+    if !d.versions.is_empty() {
+        parts.push(format!("versions (host/joiner): {}", d.versions.iter().map(|(i, a, b)| format!("{i} {a}/{b}")).collect::<Vec<_>>().join(", ")));
+    }
+    if d.more > 0 {
+        parts.push(format!("+{} more", d.more));
+    }
+    parts.join("; ")
+}
+
+/// Host, network thread: a joiner was refused for its mods (`detail` = the encoded diff).
+pub fn on_refused_joiner(name: &str, detail: &str) -> String {
+    let diff = wire::ModsDiff::decode(detail);
+    let line = format!("REFUSED joiner '{name}': mods differ ({})", refusal_text(&diff, true));
+    keep_refusal(Refusal { at_ms: crate::win::tick_ms(), who: name.to_string(), diff, message: String::new() });
+    line
+}
+
+/// Client: the host refused us for our mods. Returns the line for the player.
+pub fn on_refused_by_host(detail: &str) -> String {
+    let diff = wire::ModsDiff::decode(detail);
+    let message = kmp_net::steam_lobby::mods_message(&diff);
+    info!("modnet: the host refused this game: mods differ ({}); shown: {message}", refusal_text(&diff, false));
+    keep_refusal(Refusal { at_ms: crate::win::tick_ms(), who: "host".into(), diff, message: message.clone() });
+    message
+}
+
+fn refusals_json() -> Vec<Json> {
+    let now = crate::win::tick_ms();
+    let strs = |v: &[String]| v.iter().map(|s| Json::from(s.as_str())).collect::<Vec<Json>>();
+    lock(&REFUSED)
+        .iter()
+        .rev()
+        .map(|r| {
+            Json::obj()
+                .with("who", r.who.as_str())
+                .with("age_ms", now.saturating_sub(r.at_ms))
+                .with("only_host", strs(&r.diff.only_host))
+                .with("only_joiner", strs(&r.diff.only_client))
+                .with("versions", r.diff.versions.iter().map(|(i, a, b)| Json::obj().with("id", i.as_str()).with("host", a.as_str()).with("joiner", b.as_str())).collect::<Vec<_>>())
+                .with("more", r.diff.more)
+                .with("message", r.message.as_str())
+        })
+        .collect()
 }
 
 // ------------------------------------------------------------------ inbox (network thread -> mods)
@@ -347,7 +430,8 @@ pub fn status_json() -> Json {
         .with("peers", peers)
         .with("states", states)
         .with("counters", counters)
-        .with("policy", "a different mods list is logged and shown, never refused (open question)")
+        .with("refused", refusals_json())
+        .with("policy", "refuse: a joiner whose mods list (ids and versions; a mod turned off counts as missing; debug excluded) differs from the host's is refused at the kmp handshake")
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 //! `debug` mod (ECOSYSTEM mod 1c): test cheats and world queries over the ctl channel.
 //!
-//! Commands (namespace `debug`, flagged `cheat` / `test_only` in data/commands.json):
+//! Commands (namespace `debug`, flagged `cheat` / `host_only` / `any_role` in data/commands.json;
+//! on whenever a ctl port is set, real sessions included):
 //! `teleport`, `give`, `set_time`, `spawn`, `grant_steed`, `world`, `events_since`.
 //! World-changing commands run only where the game simulates the world (solo, or the host of a
 //! session: `NetworkBigBoss.HasWorldAuth`) and answer `code: "not_host"` elsewhere. Anything the
@@ -51,13 +52,13 @@ impl crate::mods::Mod for DebugMod {
     }
     fn register_commands(&self) {
         for c in [
-            Command { name: "teleport", main_thread: true, handler: cmd_teleport, help: "{x}: move the local monarch to world x at once (Transform.set_position + Player.TeleportFlash, like the game's own debug teleport)" },
-            Command { name: "give", main_thread: true, handler: cmd_give, help: "{amount, currency?: coins|gems, slot?}: add currency to a player's wallet (Wallet.AddCurrency; host or solo)" },
-            Command { name: "set_time", main_thread: true, handler: cmd_set_time, help: "{day?, time?}: move the clock forward to island day and hour (DebugTools.OnButtonSkipDay + Director.AdvanceTime; host or solo; never backwards)" },
-            Command { name: "spawn", main_thread: true, handler: cmd_spawn, help: "{name?, dx?}: spawn a debug-list prefab by name next to the local monarch (DebugTools.SpawnPrefab; host or solo); no name lists the names" },
-            Command { name: "grant_steed", main_thread: true, handler: cmd_grant_steed, help: "{type: name or number}: the local monarch rides a new steed of that SteedType, or of a content-pack steed (pack/key, single player) (BiomeSpecificAssets.GetSteedByType + Player.Ride; host or solo)" },
-            Command { name: "world", main_thread: true, handler: cmd_world, help: "world query: role, day, time, season, island, walls, towers, castle, unit counts, local wallet and steed" },
-            Command { name: "events_since", main_thread: false, handler: cmd_events_since, help: "{since?, limit?}: notable game events with sequence numbers after since (polled edges + debug commands)" },
+            Command { name: "teleport", main_thread: true, handler: cmd_teleport, help: "{x}: move this game's own monarch to world x at once (Transform.set_position + Player.TeleportFlash, like the game's own debug teleport); any role, in a session too" },
+            Command { name: "give", main_thread: true, handler: cmd_give, help: "{amount, currency?: coins|gems, slot?}: add currency to the local monarch's wallet (Wallet.AddCurrency; host or solo; another player's slot answers not_supported)" },
+            Command { name: "set_time", main_thread: true, handler: cmd_set_time, help: "{day?, time?}: move the clock forward to island day and hour (DebugTools.OnButtonSkipDay + Director.AdvanceTime; host or solo, in a session too; never backwards)" },
+            Command { name: "spawn", main_thread: true, handler: cmd_spawn, help: "{name?, dx?}: spawn a debug-list prefab by name next to the local monarch (DebugTools.SpawnPrefab; solo or a host with no client: not_supported in a session); no name lists the names" },
+            Command { name: "grant_steed", main_thread: true, handler: cmd_grant_steed, help: "{type: name or number}: the local monarch rides a new steed of that SteedType, or of a content-pack steed (pack/key, single player) (BiomeSpecificAssets.GetSteedByType + Player.Ride; solo or a host with no client: not_supported in a session)" },
+            Command { name: "world", main_thread: true, handler: cmd_world, help: "world query: role, day, time, season, island, walls, towers, castle, unit counts, local wallet and steed; any role (read only)" },
+            Command { name: "events_since", main_thread: false, handler: cmd_events_since, help: "{since?, limit?}: notable game events with sequence numbers after since (polled edges + debug commands); any role (read only)" },
         ] {
             ctl::register(c);
         }

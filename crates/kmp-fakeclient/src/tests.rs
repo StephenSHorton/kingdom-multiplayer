@@ -210,3 +210,11 @@ fn second_fake_uses_the_later_joiner_template_and_still_pattern_sends_no_walk() 
     // Still: only the one full-state position after ready.
     assert_eq!(l.xs.len(), 1);
 }
+
+#[test]
+fn mods_option_parses_id_version_pairs() {
+    let l = crate::parse_mods("multiplayer=0.2.0, counter=0.2.0").unwrap();
+    assert_eq!(l.mods.iter().map(|m| (m.id.as_str(), m.version.as_str())).collect::<Vec<_>>(), [("counter", "0.2.0"), ("multiplayer", "0.2.0")]);
+    assert!(crate::parse_mods("").unwrap().mods.is_empty());
+    assert!(crate::parse_mods("counter").is_err());
+}
