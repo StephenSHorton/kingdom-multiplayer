@@ -50,14 +50,15 @@ impl W {
 }
 
 #[test]
-fn mods_lists_are_exchanged_and_a_different_list_still_joins() {
+fn the_same_list_joins_and_both_sides_see_it() {
     let hm = mods(&[("multiplayer", "0.2.0"), ("counter", "0.2.0")], 1);
-    let cm = mods(&[("multiplayer", "0.2.0"), ("extra", "1.0.0")], 2);
+    // Same mods in another order: the lists are compared, not the order.
+    let cm = mods(&[("counter", "0.2.0"), ("multiplayer", "0.2.0")], 1);
     let mut w = W::new(hm.clone());
     let mut a = w.client("a", cm.clone());
     let mut cev = vec![Vec::new()];
     w.run(200, &mut [&mut a], &mut cev);
-    assert_eq!(a.state(), ClientState::Joined, "a different mod list never refuses the join");
+    assert_eq!(a.state(), ClientState::Joined);
     let joined = w.hev.iter().find_map(|e| match e {
         HostEvent::PeerJoined { mods, .. } => Some(mods.clone()),
         _ => None,
@@ -70,6 +71,58 @@ fn mods_lists_are_exchanged_and_a_different_list_still_joins() {
     });
     assert_eq!(welcomed, Some(hm.clone()));
     assert_eq!(a.host_mods(), &hm);
+}
+
+/// Stephen, 2026-12-12: a joiner whose mods differ is refused at the handshake with the
+/// differences by name (a mod turned off counts as missing: it is not in the list).
+#[test]
+fn a_different_list_is_refused_with_the_differences() {
+    let hm = mods(&[("multiplayer", "0.2.0"), ("counter", "0.2.0"), ("riders", "0.2.0")], 1);
+    let cm = mods(&[("multiplayer", "0.2.0"), ("riders", "0.3.0"), ("extra", "1.0.0")], 2);
+    let mut w = W::new(hm.clone());
+    let mut a = w.client("a", cm);
+    let mut cev = vec![Vec::new()];
+    w.run(200, &mut [&mut a], &mut cev);
+    assert_eq!(a.state(), ClientState::Closed);
+    assert_eq!(a.leave_reason(), Some(LeaveReason::Rejected(RejectReason::ModsMismatch)));
+    let r = a.rejection().expect("the reject is kept").clone();
+    assert_eq!(r.reason, RejectReason::ModsMismatch);
+    let d = wire::ModsDiff::decode(&r.detail);
+    assert_eq!(d.only_host, ["counter"]);
+    assert_eq!(d.only_client, ["extra"]);
+    assert_eq!(d.versions, [("riders".to_string(), "0.2.0".to_string(), "0.3.0".to_string())]);
+    assert!(w.host.peers().is_empty());
+    let host_saw = w.hev.iter().find_map(|e| match e {
+        HostEvent::HandshakeRejected { reason, name, detail, .. } => Some((*reason, name.clone(), detail.clone())),
+        _ => None,
+    });
+    assert_eq!(host_saw, Some((RejectReason::ModsMismatch, "a".to_string(), r.detail.clone())));
+    // A client with only the turned-off mod missing (counter) is refused the same way.
+    let mut b = w.client("b", mods(&[("multiplayer", "0.2.0"), ("riders", "0.2.0")], 3));
+    let mut cev = vec![Vec::new()];
+    w.run(200, &mut [&mut b], &mut cev);
+    assert_eq!(wire::ModsDiff::decode(&b.rejection().unwrap().detail).only_host, ["counter"]);
+    // The host keeps running and still admits a matching joiner.
+    let mut c = w.client("c", hm.clone());
+    let mut cev = vec![Vec::new()];
+    w.run(200, &mut [&mut c], &mut cev);
+    assert_eq!(c.state(), ClientState::Joined);
+    assert_eq!(w.host.peers().len(), 1);
+}
+
+#[test]
+fn a_host_with_the_policy_off_lets_a_different_list_join() {
+    let hm = mods(&[("multiplayer", "0.2.0"), ("counter", "0.2.0")], 1);
+    let hub = Hub::new(5);
+    let ht = hub.endpoint(true);
+    let host_ep = ht.id();
+    let mut hc = cfg("host", hm);
+    hc.refuse_mods_mismatch = false;
+    let mut w = W { host: HostSession::new(ht, hc, 8, 0), hub, now: 0, host_ep, hev: Vec::new() };
+    let mut a = w.client("a", mods(&[("multiplayer", "0.2.0")], 2));
+    let mut cev = vec![Vec::new()];
+    w.run(200, &mut [&mut a], &mut cev);
+    assert_eq!(a.state(), ClientState::Joined);
 }
 
 #[test]

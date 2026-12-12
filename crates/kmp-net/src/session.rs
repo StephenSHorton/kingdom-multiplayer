@@ -61,8 +61,9 @@ pub struct Identity {
     pub game_build_hash: [u8; 32],
     pub mod_version: String,
     pub name: String,
-    /// The mods this side runs, sent in HELLO (client) or WELCOME (host). Informational in
-    /// kmp-net: a different list never refuses a join here.
+    /// The mods this side runs, sent in HELLO (client) or WELCOME (host). The host refuses a
+    /// joiner whose list differs (`ModsMismatch`) unless `SessionConfig::refuse_mods_mismatch`
+    /// is off.
     pub mods: ModList,
 }
 
@@ -101,10 +102,13 @@ pub struct SessionConfig {
     pub identity: Identity,
     pub timing: Timing,
     pub rules: Rules,
+    /// Host: refuse a joiner whose mods list (ids and versions) differs from ours, with the
+    /// differences in the reject detail. On by default (Stephen, 2026-12-12).
+    pub refuse_mods_mismatch: bool,
 }
 
 impl SessionConfig {
     pub fn new(identity: Identity) -> Self {
-        SessionConfig { identity, timing: Timing::default(), rules: Rules::default() }
+        SessionConfig { identity, timing: Timing::default(), rules: Rules::default(), refuse_mods_mismatch: true }
     }
 }

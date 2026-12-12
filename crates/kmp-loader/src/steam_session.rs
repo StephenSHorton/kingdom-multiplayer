@@ -170,7 +170,8 @@ pub fn joined_through_steam() -> bool {
 /// Our lobby tags (None until the build hash exists).
 fn our_tags(cap: u16, udp: Option<u16>) -> Option<LobbyTags> {
     let sha = crate::build_sha()?;
-    Some(LobbyTags { proto: kmp_net::wire::PROTO, build: sha, mod_version: crate::VERSION.into(), game_proto: GAME_PROTO.load(Ordering::Relaxed), cap, udp_port: udp })
+    let mods_hash = crate::modnet::mine().hash.iter().map(|b| format!("{b:02x}")).collect();
+    Some(LobbyTags { proto: kmp_net::wire::PROTO, build: sha, mod_version: crate::VERSION.into(), game_proto: GAME_PROTO.load(Ordering::Relaxed), cap, udp_port: udp, mods_hash })
 }
 
 fn say(msg: String) {
@@ -893,6 +894,13 @@ unsafe fn show_message(rt: &Runtime, text: &str) -> &'static str {
     }
 }
 
+/// Main thread: one line for the player in the game's dialog (a join refused outside the Steam
+/// flow: a ctl `join` or the second copy's auto-join), kept in `lobby.last_msg`.
+pub unsafe fn tell_player(rt: &Runtime, text: &str) {
+    let how = show_message(rt, text);
+    with(|s| s.last_msg = format!("{text} [{how}]"));
+}
+
 /// Main-thread work, from coop::tick.
 pub unsafe fn tick(rt: &Runtime) {
     if !enabled() || coop::steam_down() {
@@ -1016,17 +1024,20 @@ unsafe fn tick_client(rt: &Runtime, now: u64) {
     let ended = {
         let g = lock(&coop::NET);
         match g.as_ref().map(|n| &n.sess) {
-            Some(Sess::Client(c)) if c.state() == ClientState::Closed && !coop::lobby_entered() => Some((c.leave_reason(), c.roster().1)),
+            Some(Sess::Client(c)) if c.state() == ClientState::Closed && !coop::lobby_entered() => Some((c.leave_reason(), c.roster().1, c.rejection().cloned())),
             _ => None,
         }
     };
     let joined = with(|s| s.joined);
-    if let (Some((reason, cap)), true) = (ended, joined != 0) {
+    if let (Some((reason, cap, rejection)), true) = (ended, joined != 0) {
         lock(&coop::NET).take();
         coop::session_closed();
         let cap = (cap > 0).then_some(cap);
         let msg = match reason {
-            Some(kmp_net::LeaveReason::Rejected(r)) => steam_lobby::reject_message(r, cap),
+            Some(kmp_net::LeaveReason::Rejected(r)) => match &rejection {
+                Some(rj) => steam_lobby::rejection_message(rj, cap),
+                None => steam_lobby::reject_message(r, cap),
+            },
             Some(kmp_net::LeaveReason::Timeout) => steam_lobby::reject_message(kmp_net::RejectReason::HandshakeTimeout, cap),
             other => format!("Can't join ({other:?})"),
         };
@@ -1311,7 +1322,7 @@ fn cmd_lobby(req: &Json) -> Json {
         );
         if let (Some(l), Some(a)) = (lobby, s.api.as_ref()) {
             let mut tags = Json::obj();
-            for k in [steam_lobby::key::MOD, steam_lobby::key::PROTO, steam_lobby::key::BUILD, steam_lobby::key::VER, steam_lobby::key::GPROTO, steam_lobby::key::CAP, steam_lobby::key::UDP] {
+            for k in [steam_lobby::key::MOD, steam_lobby::key::PROTO, steam_lobby::key::BUILD, steam_lobby::key::VER, steam_lobby::key::GPROTO, steam_lobby::key::CAP, steam_lobby::key::MODS, steam_lobby::key::UDP] {
                 tags.set(k, a.get_data(l, k));
             }
             j.set(

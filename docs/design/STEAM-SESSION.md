@@ -75,6 +75,7 @@ Lobby data (all strings):
 | `kmp_ver` | mod version |
 | `kmp_gproto` | the game's `NetworkProtocolVersion` as the mod set it |
 | `kmp_cap` | player cap (also the Steam member limit) |
+| `kmp_mods` | sha256 (64 hex) of the host's handshake mods list; shown only, no join gate (the kmp handshake refuses a different list as ModsMismatch and names the mods) |
 | `kmp_udp` | test runs only: 127.0.0.1 UDP port of the swapped transport (section 6) |
 
 The member tracker polls the real lobby's members every 250 ms through the flat API.

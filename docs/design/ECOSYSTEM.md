@@ -97,7 +97,7 @@ content packs (data only, drop-in folders):
 
 ### 2.5 Sync-safety rule for content in co-op
 1. **Same components, data-only edits.** A content clone keeps its base prefab's component set and order. Never add or remove `IRPCable` components; CRPC function ids are list indices from `CRPCHeader.RegisterComponents`.
-2. **One mods hash, in HELLO.** `mods_hash = sha256(sorted (mod id, version, content hash, id assignments))` over every `client_required` mod. It goes in kmp-net HELLO next to `proto`, `game_build_hash` and `mod_version`, and in the Steam lobby data (`kmp_mods`). A mismatch is refused before any game byte flows, with a new reject reason `Mods` that lists the differences by name. `local_only` mods are not in it.
+2. **One mods hash, in HELLO.** `mods_hash = sha256(sorted (mod id, version, content hash, id assignments))` over every `client_required` mod. It goes in kmp-net HELLO next to `proto`, `game_build_hash` and `mod_version`, and in the Steam lobby data (`kmp_mods`). A mismatch is refused before any game byte flows, with a new reject reason `Mods` that lists the differences by name. `local_only` mods are not in it. (Built 2026-12-12 as `ModsMismatch` over (id, version) of every mod that is on except debug; content hash and id assignments are not in it yet, and there is no `local_only` class yet.)
 3. **One id allocation rule for all four id spaces.** Every peer builds ids from the sorted (mod id, content key) list, in order, so the hash guarantees they match:
    - `SteedType` values: a mod range above `Total` (for example 100+);
    - fixed net ids for steeds: **one per player slot per steed type**, from a mod block **below 700** (candidate 100-699, must be probed free). 800-899 is N-player's P3+ block, and 700-799 is reserved as its extension (N-PLAYER.md §2.2), so content never takes 700-899;
@@ -105,7 +105,7 @@ content packs (data only, drop-in folders):
    - pool name keys / prefab paths: `kmp:<mod>/<key>`.
 4. **Custom steeds plug into the N-player steed id scheme.** `nplayer.rs` already hooks `NetworkPostbox.SteedTypeToCode` and remaps P2's default horse for slot >= 2 (`sigma`). Special steeds for P3+ are still open there (N-PLAYER.md §3.5). The content mod's `SteedTypeToCode` handler and that per-slot remap must be one mechanism in the multiplexer chain, not two hooks fighting.
 5. **Host authority.** Damage, kills, spawns and firing run on the host. Clients see results through the game's own replication (pool spawns, soft-sim velocity) or a mod net channel.
-6. **Mod net channels:** two fixed app kinds, `MOD_RELIABLE` (35) on BULK and `MOD_STATE` (36) on STATE. Built (R7) with a `mod id str` header instead of the planned `mod_channel u16` index: while mismatched mod lists are allowed in one session, indices from each peer's sorted list would not agree. Mod traffic never rides GAME.
+6. **Mod net channels:** two fixed app kinds, `MOD_RELIABLE` (35) on BULK and `MOD_STATE` (36) on STATE. Built (R7) with a `mod id str` header instead of the planned `mod_channel u16` index (chosen while mismatched lists were still allowed; since 2026-12-12 they are refused, so an index would now agree, but the string header stays). Mod traffic never rides GAME.
 7. **Settings tagged `sim` or `client`.** Sim settings come from the host for the session. Mod toggles are locked during a session.
 8. **A sync lint from the first host-only hook** (pitt `fx_sink_lint`): each host-only or gated hook is listed with what client feedback it hides, and stale allowlist entries fail.
 
@@ -163,7 +163,7 @@ tools/
 | R4b save sidecar service | the first mod with campaign state: content 3c (steed unlocks), the director (DIFFICULTY D7) or Coinfall (AUGMENTS C8) | core `sidecar` in the mod context: per-campaign key, atomic write after `Filer.OnFileSaved`, delete with the campaign, host-owned in co-op; the folder is open (AUGMENTS §7 Q6: `<save dir>/kmp/<mod>/` vs `%LOCALAPPDATA%/kingdom-multiplayer/`) | save, quit, reload in a test profile; vanilla save hashes unchanged |
 | R5 multiplayer as a mod | after the release candidate; needed before mods hash work | `git mv` coop.rs/nplayer.rs → `mods/multiplayer`, rules.rs → `mods/coop-rules`; imports rewritten, no logic edits in the same commit | the full multi-instance rig recipe from docs/TESTING.md must pass identically before and after |
 | R6 contract groups | R5 | `contract.txt` split into `core`, `multiplayer`, `coop-rules`, ... groups | `check_contract.py` per group: 212/212 still |
-| R7 mods hash + MOD kinds + Mods reject (**built 2026-12-12 without the reject**: kmp-net PROTO 3 carries each peer's mods list + sha256 in HELLO/WELCOME, logged and shown, never refused (policy open); `MOD_RELIABLE` 35 / `MOD_STATE` 36 carry the mod id as a string, not a channel index, because lists may differ; loader API in modnet.rs) | content in co-op (mod 3 co-op proof), M7 handshake | kmp-net HELLO, PROTOCOL.md §3/§4 | kmp-net unit tests, fakeclient walk |
+| R7 mods hash + MOD kinds + Mods reject (**built 2026-12-12**: kmp-net PROTO 3 carries each peer's mods list + sha256 in HELLO/WELCOME; **a different list is refused** as `ModsMismatch` (reason 10) with the differences by name (Stephen 2026-12-12), shown to the refused player in the game's dialog; lobby tag `kmp_mods` written (no gate); `MOD_RELIABLE` 35 / `MOD_STATE` 36 carry the mod id as a string, not a channel index, because lists may differ; loader API in modnet.rs) | content in co-op (mod 3 co-op proof), M7 handshake | kmp-net HELLO, PROTOCOL.md §3/§4 | kmp-net unit tests, fakeclient walk |
 
 Not touched by any step: the transport, the N-player routing logic, the rig's isolation guarantees.
 
@@ -243,8 +243,8 @@ Why debug comes before the counter (ECO-API put the counter first): the MCP half
 ## 5. Open questions for Stephen (real decisions only)
 
 1. **Name.** "Crownkit" for the ecosystem, with the `kmp-` crate prefix kept? Rename the repo, or keep `kingdom-multiplayer`?
-2. **Disabled client_required mods at join.** If a player has the steed pack installed but turned off and the host has it on, refuse the join (ww's rule, which hurt co-op), or let the host's set win for the session?
+2. **Disabled client_required mods at join.** If a player has the steed pack installed but turned off and the host has it on, refuse the join (ww's rule, which hurt co-op), or let the host's set win for the session? **Answered 2026-12-12: refuse.** A mod turned off counts as missing; built in R7.
 3. **Host pushes data packs to joiners.** Allow a joiner to download the host's content packs for that session (data only, never code), or require everyone to install the same packs by hand?
-4. **Debug in public sessions.** Allow the host to turn on cheats in a public Steam lobby (flagged in the lobby list), or restrict debug to private and test sessions entirely?
+4. **Debug in public sessions.** Allow the host to turn on cheats in a public Steam lobby (flagged in the lobby list), or restrict debug to private and test sessions entirely? **Answered 2026-12-12: allowed when it helps test a real session** (the debug mod is on whenever a ctl port is set; ctl stays 127.0.0.1 + token).
 5. **Who draws the art.** You, generated art cleaned up to the game's pixel scale, or a mix? This decides whether `tools/` gets a generator pipeline with a style bible (sentou-koubou) or just the sheet template.
 6. **Exact-match versions.** Must peers match the core's patch version exactly (pitt's lockstep), or only `proto` + the mods hash, letting core patch levels and `local_only` mods differ?

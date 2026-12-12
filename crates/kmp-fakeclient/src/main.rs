@@ -55,6 +55,9 @@ struct Opts {
     stagger_ms: u64,
     report: Option<String>,
     mod_version: String,
+    /// The handshake mods list (`--mods id=version,...`): a host refuses a joiner whose list
+    /// differs, so pass the host's (soak.ps1 reads it from the host's `mods` reply).
+    mods: kmp_net::wire::ModList,
     build_sha: String,
     name: String,
     cfg: FakeCfg,
@@ -66,7 +69,7 @@ fn usage() -> ! {
         "usage: kmp-fakeclient run --host 127.0.0.1:PORT --count N --duration S [--move-pattern sweep|pace|wander|still]\n\
          \x20        [--join-timeout S] [--stagger-ms MS] [--report PATH] [--sample-s S] [--amp U] [--speed U/S]\n\
          \x20        [--pause-ms MS] [--step-ms MS] [--hb-ms MS] [--frame-ms MS] [--start-x X] [--no-skin]\n\
-         \x20        [--mod-version V] [--build-sha HEX] [--game-proto N] [--name PREFIX]\n\
+         \x20        [--mod-version V] [--mods id=ver,...] [--build-sha HEX] [--game-proto N] [--name PREFIX]\n\
          \x20  kmp-fakeclient walk <capture.bin>..."
     );
     std::process::exit(2)
@@ -104,11 +107,27 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         stagger_ms: num("--stagger-ms", 500.0)? as u64,
         report: opt("--report"),
         mod_version: opt("--mod-version").unwrap_or_else(loader_version),
+        mods: parse_mods(&opt("--mods").unwrap_or_default())?,
         build_sha: opt("--build-sha").unwrap_or_else(target_sha).to_ascii_lowercase(),
         name: opt("--name").unwrap_or_else(|| "fake".into()),
         sample_s: num("--sample-s", 5.0)?.max(1.0) as u64,
         cfg,
     })
+}
+
+/// `id=version,id=version` -> a handshake list. The host compares lists by id and version, so the
+/// hash (the host's own sha256) is not needed here and stays zero.
+pub fn parse_mods(s: &str) -> Result<kmp_net::wire::ModList, String> {
+    let mut mods = Vec::new();
+    for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (id, v) = part.split_once('=').ok_or(format!("--mods: '{part}' is not id=version"))?;
+        mods.push(kmp_net::wire::ModEntry { id: id.trim().into(), version: v.trim().into() });
+    }
+    if mods.len() > kmp_net::wire::MAX_MODS {
+        return Err(format!("--mods: at most {} mods", kmp_net::wire::MAX_MODS));
+    }
+    mods.sort();
+    Ok(kmp_net::wire::ModList { hash: [0; 32], mods })
 }
 
 // ------------------------------------------------------------------ tiny JSON writer
@@ -255,7 +274,7 @@ fn run(o: Opts) -> i32 {
         let mut cfg = o.cfg.clone();
         cfg.seed = 0x5EED + i as u64;
         let name = format!("{}{}", o.name, i);
-        let ident = Identity::new(build, &o.mod_version, &name);
+        let ident = Identity::new(build, &o.mod_version, &name).with_mods(o.mods.clone());
         let host = o.host;
         let total = o.count;
         let dur = o.duration_s * 1000;

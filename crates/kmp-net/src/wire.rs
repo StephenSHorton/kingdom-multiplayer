@@ -288,6 +288,8 @@ pub enum RejectReason {
     Kicked = 7,
     Misbehaving = 8,
     HandshakeTimeout = 9,
+    /// The peer's mods list differs from the host's (detail: [`ModsDiff::encode`]).
+    ModsMismatch = 10,
     Unknown = 255,
 }
 
@@ -304,6 +306,7 @@ impl RejectReason {
             7 => Kicked,
             8 => Misbehaving,
             9 => HandshakeTimeout,
+            10 => ModsMismatch,
             _ => Unknown,
         }
     }
@@ -327,6 +330,109 @@ impl Reject {
         let detail = r.str()?;
         r.end()?;
         Ok(Reject { reason, detail })
+    }
+}
+
+/// What differs between the host's mods list and a joiner's, by name (the `ModsMismatch` reject
+/// detail). Lists are compared by (id, version); the hash is the sender's and only shown.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModsDiff {
+    /// Mods the host runs and the joiner does not (missing or turned off there).
+    pub only_host: Vec<String>,
+    /// Mods the joiner runs and the host does not.
+    pub only_client: Vec<String>,
+    /// Mods both run in different versions: (id, host version, joiner version).
+    pub versions: Vec<(String, String, String)>,
+    /// Entries left out of an encoded detail to keep it within one string (255 bytes).
+    pub more: usize,
+}
+
+impl ModsDiff {
+    pub fn between(host: &ModList, client: &ModList) -> Self {
+        use std::collections::BTreeMap;
+        let h: BTreeMap<&str, &str> = host.mods.iter().map(|e| (e.id.as_str(), e.version.as_str())).collect();
+        let c: BTreeMap<&str, &str> = client.mods.iter().map(|e| (e.id.as_str(), e.version.as_str())).collect();
+        let mut d = ModsDiff::default();
+        for (id, v) in &h {
+            match c.get(id) {
+                None => d.only_host.push(id.to_string()),
+                Some(cv) if cv != v => d.versions.push((id.to_string(), v.to_string(), cv.to_string())),
+                _ => {}
+            }
+        }
+        d.only_client = c.keys().filter(|id| !h.contains_key(*id)).map(|s| s.to_string()).collect();
+        d
+    }
+
+    /// Same lists (nothing left out either).
+    pub fn is_empty(&self) -> bool {
+        self.only_host.is_empty() && self.only_client.is_empty() && self.versions.is_empty() && self.more == 0
+    }
+
+    /// `h:a,b|c:x|v:id=1.0>2.0|n:3`, at most 255 bytes: entries that would not fit are left out
+    /// and counted in `n`. Separator characters inside names are replaced by `_`.
+    pub fn encode(&self) -> String {
+        fn clean(s: &str) -> String {
+            s.chars().map(|ch| if "|,:=>".contains(ch) || ch.is_control() { '_' } else { ch }).collect()
+        }
+        const MAX: usize = 255;
+        const RESERVE: usize = 8; // room for "|n:NNN"
+        let mut out = String::new();
+        let mut more = self.more;
+        let groups: [(&str, Vec<String>); 3] = [
+            ("h", self.only_host.iter().map(|s| clean(s)).collect()),
+            ("c", self.only_client.iter().map(|s| clean(s)).collect()),
+            ("v", self.versions.iter().map(|(i, a, b)| format!("{}={}>{}", clean(i), clean(a), clean(b))).collect()),
+        ];
+        for (tag, items) in groups {
+            let mut started = false;
+            for it in items {
+                let add = if started { 1 + it.len() } else { usize::from(!out.is_empty()) + tag.len() + 1 + it.len() };
+                if out.len() + add + RESERVE > MAX {
+                    more += 1;
+                    continue;
+                }
+                if !started {
+                    if !out.is_empty() {
+                        out.push('|');
+                    }
+                    out.push_str(tag);
+                    out.push(':');
+                    started = true;
+                } else {
+                    out.push(',');
+                }
+                out.push_str(&it);
+            }
+        }
+        if more > 0 {
+            if !out.is_empty() {
+                out.push('|');
+            }
+            out.push_str(&format!("n:{}", more.min(999)));
+        }
+        out
+    }
+
+    /// Reads [`encode`](Self::encode)'s format; anything it does not know is skipped.
+    pub fn decode(s: &str) -> Self {
+        let mut d = ModsDiff::default();
+        for part in s.split('|') {
+            let Some((tag, rest)) = part.split_once(':') else { continue };
+            let items = rest.split(',').filter(|x| !x.is_empty());
+            match tag {
+                "h" => d.only_host.extend(items.map(String::from)),
+                "c" => d.only_client.extend(items.map(String::from)),
+                "v" => d.versions.extend(items.map(|it| {
+                    let (id, vs) = it.split_once('=').unwrap_or((it, ""));
+                    let (a, b) = vs.split_once('>').unwrap_or((vs, ""));
+                    (id.to_string(), a.to_string(), b.to_string())
+                })),
+                "n" => d.more = rest.parse().unwrap_or(0),
+                _ => {}
+            }
+        }
+        d
     }
 }
 
@@ -411,6 +517,39 @@ mod tests {
         assert!(Hello::decode(&e).is_err());
         assert!(Hello::decode(&h.encode()[..10]).is_err());
         assert_eq!(RejectReason::from_u8(200), RejectReason::Unknown);
+    }
+
+    #[test]
+    fn mods_diff_names_what_differs_and_fits_one_string() {
+        let l = |v: &[(&str, &str)]| ModList { hash: [0; 32], mods: v.iter().map(|(i, v)| ModEntry { id: (*i).into(), version: (*v).into() }).collect() };
+        let host = l(&[("counter", "0.2.0"), ("multiplayer", "0.2.0"), ("riders", "0.2.0")]);
+        let client = l(&[("multiplayer", "0.2.0"), ("riders", "0.3.0"), ("extra", "1.0")]);
+        let d = ModsDiff::between(&host, &client);
+        assert_eq!(d.only_host, ["counter"]);
+        assert_eq!(d.only_client, ["extra"]);
+        assert_eq!(d.versions, [("riders".to_string(), "0.2.0".to_string(), "0.3.0".to_string())]);
+        assert_eq!(d.encode(), "h:counter|c:extra|v:riders=0.2.0>0.3.0");
+        assert_eq!(ModsDiff::decode(&d.encode()), d);
+        assert!(ModsDiff::between(&host, &host).is_empty());
+        // The order of the lists and the hash do not matter.
+        let mut h2 = l(&[("riders", "0.2.0"), ("multiplayer", "0.2.0"), ("counter", "0.2.0")]);
+        h2.hash = [9; 32];
+        assert!(ModsDiff::between(&host, &h2).is_empty());
+        // 32 long names on each side: within 255 bytes, the rest counted.
+        let many = |p: &str| ModList { hash: [0; 32], mods: (0..MAX_MODS).map(|i| ModEntry { id: format!("{p}-mod-with-a-long-name-{i:02}"), version: "10.20.30".into() }).collect() };
+        let d = ModsDiff::between(&many("host"), &many("joiner"));
+        let e = d.encode();
+        assert!(e.len() <= 255, "{}", e.len());
+        let back = ModsDiff::decode(&e);
+        assert_eq!(back.only_host.len() + back.only_client.len() + back.more, 2 * MAX_MODS);
+        assert!(back.more > 0 && e.ends_with(&format!("n:{}", back.more)));
+        // It survives the reject detail string (255 bytes) whole.
+        let r = Reject { reason: RejectReason::ModsMismatch, detail: e.clone() };
+        assert_eq!(Reject::decode(&r.encode()).unwrap().detail, e);
+        // Separators inside names cannot break the format.
+        let odd = ModsDiff { only_host: vec!["a|b:c".into()], ..Default::default() };
+        assert_eq!(ModsDiff::decode(&odd.encode()).only_host, ["a_b_c"]);
+        assert_eq!(RejectReason::from_u8(10), RejectReason::ModsMismatch);
     }
 
     #[test]

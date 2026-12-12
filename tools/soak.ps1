@@ -173,6 +173,12 @@ try {
   $fakeJson = Join-Path $soak 'fakes.json'
   $fa = @('run', '--host', "127.0.0.1:$Port", '--count', "$Fakes", '--duration', "$Duration", '--move-pattern', $Pattern, '--report', $fakeJson, '--sample-s', "$SampleSec")
   if ($build.loader_version) { $fa += @('--mod-version', $build.loader_version) }
+  # The host refuses a joiner whose mods list differs: send the host's own list.
+  $mods = Ctl @{ cmd = 'mods' } 5000
+  if ($mods -and $mods.net -and $mods.net.mine) {
+    $ml = @($mods.net.mine.mods | ForEach-Object { "$($_.id)=$($_.version)" }) -join ','
+    if ($ml) { $fa += @('--mods', $ml) }
+  }
   if ($build.game_assembly_sha256) { $fa += @('--build-sha', $build.game_assembly_sha256) }
   # The game handshake's protocol version: the host's own (M7 sets a modded value).
   $pv = Ctl @{ cmd = 'protover' } 5000

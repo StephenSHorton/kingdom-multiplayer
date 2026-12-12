@@ -54,6 +54,8 @@ pub struct ClientSession<T: Transport> {
     max_peers: u16,
     /// The host's mods from WELCOME.
     host_mods: ModList,
+    /// The host's REJECT (reason and detail), when it refused or kicked us.
+    rejection: Option<Reject>,
 }
 
 /// Bound on messages held before WELCOME.
@@ -91,6 +93,7 @@ impl<T: Transport> ClientSession<T> {
             roster: Vec::new(),
             max_peers: 0,
             host_mods: ModList::default(),
+            rejection: None,
         })
     }
 
@@ -157,6 +160,11 @@ impl<T: Transport> ClientSession<T> {
     /// The mods the host said it runs (empty before WELCOME).
     pub fn host_mods(&self) -> &ModList {
         &self.host_mods
+    }
+
+    /// The host's REJECT with its detail (for `ModsMismatch`, a [`crate::wire::ModsDiff`]).
+    pub fn rejection(&self) -> Option<&Reject> {
+        self.rejection.as_ref()
     }
 
     /// Why the session ended: rejected (with the host's reason), timed out, transport loss.
@@ -227,6 +235,7 @@ impl<T: Transport> ClientSession<T> {
                 kind::REJECT if ok_frame => {
                     let r = Reject::decode(env.payload).unwrap_or(Reject { reason: RejectReason::Unknown, detail: String::new() });
                     let reason = r.reason;
+                    self.rejection = Some(r.clone());
                     self.events.push(ClientEvent::Rejected(r));
                     self.fail(LeaveReason::Rejected(reason));
                 }
@@ -270,6 +279,7 @@ impl<T: Transport> ClientSession<T> {
                 kind::REJECT => {
                     let r = Reject::decode(env.payload).unwrap_or(Reject { reason: RejectReason::Kicked, detail: String::new() });
                     let reason = r.reason;
+                    self.rejection = Some(r.clone());
                     self.events.push(ClientEvent::Rejected(r));
                     self.fail(LeaveReason::Rejected(reason));
                 }

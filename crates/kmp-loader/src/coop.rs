@@ -279,7 +279,14 @@ fn pump_session(n: &mut Net) {
                     }
                     HostEvent::Message { from, kind, payload } if kind == kmp_net::kind::MOD_RELIABLE || kind == kmp_net::kind::MOD_STATE => crate::modnet::on_message(from, kind, &payload),
                     HostEvent::Message { from, kind, .. } => push_event(n, format!("peer {from}: unexpected kind {kind}")),
-                    HostEvent::HandshakeRejected { conn, reason } => push_event(n, format!("handshake rejected conn {conn}: {reason:?}")),
+                    HostEvent::HandshakeRejected { conn, reason, name, detail } => {
+                        if reason == kmp_net::RejectReason::ModsMismatch {
+                            let line = crate::modnet::on_refused_joiner(&name, &detail);
+                            push_event(n, format!("handshake rejected conn {conn}: {line}"));
+                        } else {
+                            push_event(n, format!("handshake rejected conn {conn} ({name}): {reason:?} {detail}"));
+                        }
+                    }
                     HostEvent::Violation { peer, violation } => {
                         n.stats.violations += 1;
                         push_event(n, format!("VIOLATION peer {peer}: {violation:?}"));
@@ -299,7 +306,13 @@ fn pump_session(n: &mut Net) {
                         let line = crate::modnet::on_welcomed(&host_mods);
                         push_event(n, line);
                     }
-                    ClientEvent::Rejected(r) => push_event(n, format!("rejected: {r:?}")),
+                    ClientEvent::Rejected(r) => {
+                        push_event(n, format!("rejected: {r:?}"));
+                        if r.reason == kmp_net::RejectReason::ModsMismatch {
+                            let m = crate::modnet::on_refused_by_host(&r.detail);
+                            push_event(n, format!("refused by the host for its mods: {m}"));
+                        }
+                    }
                     ClientEvent::PeerJoined(p) => push_event(n, format!("peer joined: {p:?}")),
                     ClientEvent::PeerLeft(p) => push_event(n, format!("peer left: {p}")),
                     ClientEvent::Message { origin, kind, payload } if kind == kmp_net::kind::GAME && !payload.is_empty() => {
@@ -1541,8 +1554,15 @@ unsafe fn tick_autojoin(rt: &Runtime) {
     match auto_step(port, session, LOBBY_ENTERED.load(Ordering::Acquire), running, now, AUTO_NEXT.load(Ordering::Acquire), AUTO_READY_SINCE.load(Ordering::Acquire)) {
         AutoStep::Wait => {}
         AutoStep::DropFailed => {
-            lock(&NET).take();
-            session_closed();
+            let rejection = take_refused_session();
+            if let Some(r) = rejection.filter(|r| r.reason == kmp_net::RejectReason::ModsMismatch) {
+                // Mods are fixed for the life of the process: retrying cannot help.
+                AUTO_NEXT.store(u64::MAX, Ordering::Release);
+                let m = kmp_net::steam_lobby::rejection_message(&r, None);
+                info!("second copy: the first copy refused this copy's mods; not retrying: {m}");
+                crate::steam_session::tell_player(rt, &m);
+                return;
+            }
             AUTO_NEXT.store(now + AUTO_RETRY_MS, Ordering::Release);
             info!("second copy: join 127.0.0.1:{port} ended before the game joined ({reason:?}); retry in {} s", AUTO_RETRY_MS / 1000);
         }
@@ -1562,6 +1582,39 @@ unsafe fn tick_autojoin(rt: &Runtime) {
             }
         }
     }
+}
+
+/// Drops a client session that closed before the game joined; returns the host's REJECT if any.
+fn take_refused_session() -> Option<kmp_net::wire::Reject> {
+    let taken = lock(&NET).take();
+    let r = match taken.as_ref().map(|n| &n.sess) {
+        Some(Sess::Client(c)) => c.rejection().cloned(),
+        _ => None,
+    };
+    drop(taken);
+    session_closed();
+    r
+}
+
+/// Main thread: a ctl `join` (UDP, not the Steam flow and not the second copy's auto-join) that
+/// the host refused before the game joined. The player gets the reason in the game's dialog (the
+/// same one the Steam flow uses), and the session is dropped so a later join can run.
+unsafe fn tick_refused_join(rt: &Runtime) {
+    let refused = lock(&NET).as_ref().map(|n| match &n.sess {
+        Sess::Client(c) => !n.auto && c.state() == ClientState::Closed && !LOBBY_ENTERED.load(Ordering::Acquire) && matches!(c.leave_reason(), Some(kmp_net::LeaveReason::Rejected(_))),
+        _ => false,
+    });
+    if refused != Some(true) || crate::steam_session::joined_through_steam() {
+        return;
+    }
+    let cap = lock(&NET).as_ref().and_then(|n| match &n.sess {
+        Sess::Client(c) => Some(c.roster().1).filter(|c| *c > 0),
+        _ => None,
+    });
+    let Some(r) = take_refused_session() else { return };
+    let m = kmp_net::steam_lobby::rejection_message(&r, cap);
+    info!("coop: join refused by the host ({:?}): {m}", r.reason);
+    crate::steam_session::tell_player(rt, &m);
 }
 
 /// Main thread, client: open forwarding once this copy's own join caught up.
@@ -2055,6 +2108,7 @@ pub unsafe fn tick(rt: &Runtime) {
     }
     tick_move(rt);
     crate::steam_session::tick(rt);
+    tick_refused_join(rt);
     tick_local_background(rt);
     tick_forward_open(rt);
     if crate::second_copy() {
