@@ -2,6 +2,8 @@
 
 Read research/RESEARCH.md and memory note kingdom-multiplayer-project first.
 
+The mod kit is named **Crownkit** (Stephen, 2026-12-12): user-facing text says Crownkit; the repo, the `kmp-` crates, the lobby tag value and the `%LOCALAPPDATA%/kingdom-multiplayer` folder keep their names. Stephen's 12-12 decisions: docs/design/DECISIONS-2026-12-12.md (the 12-11 ones: DECISIONS-2026-12-11.md).
+
 ## Decisions (Stephen, 2026-12-11)
 - N players, as many as it holds (configurable cap, set from soak). Difficulty scales with player count (host-side knobs, config, conservative default).
 - Online only, no split screen. Lose when ANY crown lost (reuse game's challenge rule path). ALL players aboard to sail. Only one player (host) gets the dog; every player gets their own steed, special steeds included (see CORRECTION below).
