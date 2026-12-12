@@ -752,7 +752,7 @@ pub fn read_pack_files(files: &[crate::packfiles::PackFile], folder: &str) -> Re
     Ok((version, mp, out))
 }
 
-fn is_version(v: &str) -> bool {
+pub fn is_version(v: &str) -> bool {
     let p: Vec<&str> = v.split('.').collect();
     p.len() == 3 && p.iter().all(|x| !x.is_empty() && x.len() <= 6 && x.bytes().all(|b| b.is_ascii_digit()))
 }

@@ -45,6 +45,18 @@ fn check_name(stem: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Longest pack id (its folder name in the session cache).
+pub const MAX_PACK_ID: usize = 48;
+
+/// Whether `id` may name a pack: the file-name rule, at most [`MAX_PACK_ID`] characters. Checked
+/// on an offer before anything is downloaded and again before the cache folder is made.
+pub fn check_pack_id(id: &str) -> Result<(), String> {
+    if id.len() > MAX_PACK_ID {
+        return Err(format!("pack id is longer than {MAX_PACK_ID} characters"));
+    }
+    check_name(id).map_err(|e| format!("pack id: {e}"))
+}
+
 /// Whether `path` is a place a pack file may live (PACKS.md section 1).
 pub fn check_path(path: &str) -> Result<(), String> {
     if path.len() > MAX_PATH {

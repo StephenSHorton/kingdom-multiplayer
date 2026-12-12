@@ -50,6 +50,9 @@ pub const SYNC_TIMEOUT_MS: u64 = 120_000;
 /// A joiner welcomed by a host that sends no offer by then (a loader build without the pack
 /// sync) gives up instead of waiting forever before the game's lobby.
 pub const OFFER_TIMEOUT_MS: u64 = 20_000;
+/// A joiner whose sync has not ended by then (counted from the welcome) leaves: past the host's
+/// own [`SYNC_TIMEOUT_MS`], so a working host always refuses first and its reason is shown.
+pub const CLIENT_SYNC_TIMEOUT_MS: u64 = SYNC_TIMEOUT_MS + 15_000;
 
 const T_OFFER: u8 = 1;
 const T_REQ: u8 = 2;
@@ -66,14 +69,24 @@ pub fn diff_name(id: &str) -> String {
 
 // ------------------------------------------------------------------ encoding
 
+/// The longest prefix of `s` within `max` bytes that ends on a character boundary (a cut inside
+/// a character would make the whole message unreadable to the peer).
+fn prefix(s: &str, max: usize) -> &str {
+    let mut n = s.len().min(max);
+    while !s.is_char_boundary(n) {
+        n -= 1;
+    }
+    &s[..n]
+}
+
 fn put8(v: &mut Vec<u8>, s: &str) {
-    let b = &s.as_bytes()[..s.len().min(255)];
+    let b = prefix(s, 255).as_bytes();
     v.push(b.len() as u8);
     v.extend_from_slice(b);
 }
 
 fn put16(v: &mut Vec<u8>, s: &str) {
-    let b = &s.as_bytes()[..s.len().min(1024)];
+    let b = prefix(s, 1024).as_bytes();
     v.extend_from_slice(&(b.len() as u16).to_le_bytes());
     v.extend_from_slice(b);
 }
@@ -186,6 +199,18 @@ fn enc_fail(diff: &ModsDiff, why: &str) -> Vec<u8> {
     put16(&mut v, why);
     v
 }
+
+/// A peer's free text as it goes into the log and status: at most [`MAX_PEER_TEXT`] characters,
+/// control characters replaced.
+fn peer_text(s: &str) -> String {
+    let mut t: String = s.chars().take(MAX_PEER_TEXT).map(|c| if c.is_control() { '?' } else { c }).collect();
+    if s.chars().count() > MAX_PEER_TEXT {
+        t.push_str("...");
+    }
+    t
+}
+
+const MAX_PEER_TEXT: usize = 300;
 
 // ------------------------------------------------------------------ host
 
@@ -348,6 +373,11 @@ impl HostSync {
                 let Some(id) = r.s8().filter(|_| r.end()) else { return self.refuse(peer, ModsDiff::default(), "malformed pack request".into()) };
                 let Some(idx) = self.offers.iter().position(|o| o.entry.id == id) else { return self.refuse(peer, ModsDiff::default(), format!("asked for pack '{id}', which is not offered")) };
                 let p = self.peers.get_mut(&peer).unwrap();
+                if p.served.contains(&id) {
+                    // Each pack goes to a joiner once: a repeated request would make the host
+                    // send up to MAX_PACK_BYTES again and again until the sync timeout.
+                    return self.refuse(peer, ModsDiff::default(), format!("asked for pack '{id}' again after receiving it"));
+                }
                 if p.state != PeerState::Pending || p.queue.contains(&idx) || p.tx.as_ref().is_some_and(|t| t.idx == idx) {
                     return vec![];
                 }
@@ -355,7 +385,7 @@ impl HostSync {
                 self.pump_peer(peer, now)
             }
             Some(T_ACK) => {
-                let (Some(id), Some(got)) = (r.s8(), r.u32()) else { return self.refuse(peer, ModsDiff::default(), "malformed pack ack".into()) };
+                let (Some(id), Some(got), true) = (r.s8(), r.u32(), r.end()) else { return self.refuse(peer, ModsDiff::default(), "malformed pack ack".into()) };
                 let offers = &self.offers;
                 let p = self.peers.get_mut(&peer).unwrap();
                 if let Some(t) = p.tx.as_mut().filter(|t| offers[t.idx].entry.id == id) {
@@ -386,7 +416,7 @@ impl HostSync {
             }
             Some(T_FAIL) => {
                 let (Some(diff), Some(why)) = (r.s16(), r.s16()) else { return self.refuse(peer, ModsDiff::default(), "malformed pack failure".into()) };
-                self.refuse(peer, ModsDiff::decode(&diff), format!("the joiner could not match the host's packs: {why}"))
+                self.refuse(peer, ModsDiff::decode(&diff), format!("the joiner could not match the host's packs: {}", peer_text(&why)))
             }
             _ => self.refuse(peer, ModsDiff::default(), "unknown pack message".into()),
         }
@@ -524,15 +554,23 @@ impl ClientSync {
         self.welcomed_at.get_or_insert(now);
     }
 
-    /// Network thread: true once, when no offer came within [`OFFER_TIMEOUT_MS`] of the welcome
-    /// (the caller closes the session).
+    /// Network thread: true once, when no offer came within [`OFFER_TIMEOUT_MS`] of the welcome,
+    /// or the sync did not end (host OK) within [`CLIENT_SYNC_TIMEOUT_MS`] of it, so a host that
+    /// stalls never holds the joiner before the game's lobby (the caller closes the session).
     pub fn offer_overdue(&mut self, now: u64) -> bool {
-        let due = self.state == CState::WaitingOffer && self.welcomed_at.is_some_and(|t| now.saturating_sub(t) > OFFER_TIMEOUT_MS);
-        if due {
-            self.state = CState::Failed;
-            self.fail = Some(format!("the host sent no pack offer within {} s of the welcome (a loader without the pack sync?)", OFFER_TIMEOUT_MS / 1000));
-        }
-        due
+        let Some(t) = self.welcomed_at else { return false };
+        let age = now.saturating_sub(t);
+        let why = match self.state {
+            CState::WaitingOffer if age > OFFER_TIMEOUT_MS => format!("the host sent no pack offer within {} s of the welcome (a loader without the pack sync?)", OFFER_TIMEOUT_MS / 1000),
+            CState::Fetching | CState::Confirming if age > CLIENT_SYNC_TIMEOUT_MS => format!("the pack sync did not finish within {} s of the welcome", CLIENT_SYNC_TIMEOUT_MS / 1000),
+            _ => return false,
+        };
+        self.state = CState::Failed;
+        self.rx = None;
+        self.queue.clear();
+        self.to_store.clear();
+        self.fail = Some(why);
+        true
     }
 
     fn failed(&mut self, diff: ModsDiff, why: String) -> Vec<Vec<u8>> {
@@ -618,6 +656,15 @@ impl ClientSync {
     }
 
     fn decide(&mut self, now: u64) -> Vec<Vec<u8>> {
+        // The offer itself is the host's data: ids that could not name a pack folder, a version
+        // that is not MAJOR.MINOR.PATCH, or an id offered twice end the sync before any download.
+        let mut ids = std::collections::BTreeSet::new();
+        for e in self.offer.clone() {
+            let bad = crate::packfiles::check_pack_id(&e.id).err().or_else(|| (!crate::content::is_version(&e.version)).then(|| format!("version '{}' is not MAJOR.MINOR.PATCH", peer_text(&e.version)))).or_else(|| (!ids.insert(e.id.clone())).then(|| "offered twice".to_string()));
+            if let Some(why) = bad {
+                return self.failed(ModsDiff { only_host: vec![diff_name(&e.id)], ..Default::default() }, format!("the host's offer of pack '{}' is invalid: {why}", peer_text(&e.id)));
+            }
+        }
         let offered: BTreeMap<&str, &Entry> = self.offer.iter().map(|e| (e.id.as_str(), e)).collect();
         let extra: Vec<String> = self.local.iter().filter(|(id, _, _)| !offered.contains_key(id.as_str())).map(|(id, _, _)| diff_name(id)).collect();
         if !extra.is_empty() {
@@ -737,18 +784,19 @@ pub fn cache_root() -> PathBuf {
 /// Main thread, no lock held: stores a received pack in the cache, reads it back from disk under
 /// the installed-pack rules and parses it with the loader's own pack reader.
 pub fn store(root: &std::path::Path, r: &Received) -> Result<SessionPack, String> {
+    crate::packfiles::check_pack_id(&r.entry.id)?;
     let files = crate::packfiles::decode(&r.data)?;
     let dir = root.join(&r.entry.id);
-    if crate::packfiles::check_path(&format!("content/{}.toml", r.entry.id)).is_err() || r.entry.id.len() > 48 {
-        return Err(format!("pack id '{}' is not a valid folder name", r.entry.id));
-    }
     crate::packfiles::write_dir(&dir, &files)?;
     let back = crate::packfiles::scan_dir(&dir)?;
     let h = crate::packfiles::hash(&crate::packfiles::encode(&back));
     if h != r.entry.hash {
         return Err(format!("pack '{}': the stored copy reads back with another hash", r.entry.id));
     }
-    let (version, _mp, defs) = crate::content::read_pack_files(&back, &r.entry.id)?;
+    let (version, mp, defs) = crate::content::read_pack_files(&back, &r.entry.id)?;
+    if mp != "client_required" {
+        return Err(format!("pack '{}': mod.toml says multiplayer = \"{mp}\"; a host sends only client_required packs", r.entry.id));
+    }
     if version != r.entry.version {
         return Err(format!("pack '{}': mod.toml says version {version}, the host offered {}", r.entry.id, r.entry.version));
     }
@@ -1047,11 +1095,113 @@ mod tests {
         assert!(c.offer_overdue(1001 + OFFER_TIMEOUT_MS));
         assert!(!c.offer_overdue(2000 + OFFER_TIMEOUT_MS), "once");
         assert_eq!(c.state, CState::Failed);
-        // An offer in time: never overdue.
+        // An offer in time is not overdue for the offer (the sync deadline is later).
         let mut c = ClientSync::new(vec![], true);
         c.welcomed(0);
         c.message(&enc_offer(&[]), 5);
-        assert!(!c.offer_overdue(10 * OFFER_TIMEOUT_MS));
+        assert!(!c.offer_overdue(2 * OFFER_TIMEOUT_MS));
+    }
+
+    #[test]
+    fn a_joiner_cannot_make_the_host_resend_a_served_pack() {
+        let r = root("again");
+        let o = offer("p", 10);
+        let mut h = HostSync::new(vec![o.clone()], Tamper::Off);
+        let mut c = ClientSync::new(vec![], true);
+        // Drive one full download by hand, then ask again.
+        let mut to_client: VecDeque<Vec<u8>> = h.joined(2, 0).into_iter().filter_map(|x| if let HostOut::Send(_, b) = x { Some(b) } else { None }).collect();
+        let mut sent = 0usize;
+        while let Some(b) = to_client.pop_front() {
+            for m in c.message(&b, 1) {
+                for x in h.message(2, &m, 1) {
+                    if let HostOut::Send(_, b) = x {
+                        sent += usize::from(b[0] == T_CHUNK);
+                        to_client.push_back(b);
+                    }
+                }
+            }
+        }
+        assert!(sent >= 1);
+        let out = h.message(2, &enc_req("p"), 2);
+        assert!(matches!(&out[..], [HostOut::Kick(2, _, w)] if w.contains("again")), "{out:?}");
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn an_invalid_offer_is_refused_before_any_download() {
+        let o = offer("p", 10);
+        for bad in [
+            Entry { id: "../evil".into(), ..o.entry.clone() },
+            Entry { id: "con".into(), ..o.entry.clone() },
+            Entry { id: "Upper".into(), ..o.entry.clone() },
+            Entry { id: "a".repeat(crate::packfiles::MAX_PACK_ID + 1), ..o.entry.clone() },
+            Entry { version: "1.0".into(), ..o.entry.clone() },
+        ] {
+            let mut c = ClientSync::new(vec![], true);
+            let out = c.message(&enc_offer(&[bad.clone()]), 0);
+            assert!(out.len() == 1 && out[0][0] == T_FAIL, "{bad:?}");
+            assert_eq!(c.state, CState::Failed);
+            assert!(c.fail.as_ref().unwrap().contains("invalid"), "{:?}", c.fail);
+        }
+        let mut c = ClientSync::new(vec![], true);
+        let out = c.message(&enc_offer(&[o.entry.clone(), o.entry.clone()]), 0);
+        assert_eq!(out[0][0], T_FAIL);
+        assert!(c.fail.unwrap().contains("twice"));
+    }
+
+    #[test]
+    fn a_stalled_sync_ends_on_the_joiner_too() {
+        let o = offer("p", 10);
+        let mut c = ClientSync::new(vec![], true);
+        c.welcomed(0);
+        assert_eq!(c.message(&enc_offer(&[o.entry.clone()]), 1).len(), 1, "REQ");
+        assert_eq!(c.state, CState::Fetching);
+        assert!(!c.offer_overdue(CLIENT_SYNC_TIMEOUT_MS));
+        assert!(CLIENT_SYNC_TIMEOUT_MS > SYNC_TIMEOUT_MS, "the host refuses first");
+        assert!(c.offer_overdue(CLIENT_SYNC_TIMEOUT_MS + 1));
+        assert!(c.fail.as_ref().unwrap().contains("did not finish"));
+        assert!(!c.offer_overdue(CLIENT_SYNC_TIMEOUT_MS + 2), "once");
+        // A finished sync never times out.
+        let mut c = ClientSync::new(vec![], true);
+        c.welcomed(0);
+        c.message(&enc_offer(&[]), 1);
+        c.message(&[T_OK], 2);
+        assert!(c.ready() && !c.offer_overdue(10 * CLIENT_SYNC_TIMEOUT_MS));
+    }
+
+    #[test]
+    fn a_received_pack_must_be_client_required() {
+        let r = root("mp");
+        let mut files = pack("p", 10);
+        files[0] = f("mod.toml", b"id = \"p\"\nversion = \"0.1.0\"\nkind = \"data\"\nmultiplayer = \"local_only\"\n");
+        let d = crate::packfiles::encode(&files);
+        let rcv = Received { entry: Entry { id: "p".into(), version: "0.1.0".into(), hash: crate::packfiles::hash(&d), size: d.len() as u32 }, data: d, ms: 0 };
+        assert!(store(&r, &rcv).unwrap_err().contains("client_required"));
+        let bad_id = Received { entry: Entry { id: "..".into(), ..rcv.entry.clone() }, ..rcv.clone() };
+        assert!(store(&r, &bad_id).is_err());
+        assert!(!r.join("..").join("mod.toml").exists());
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn a_joiners_failure_text_is_bounded() {
+        let o = offer("p", 10);
+        let mut h = HostSync::new(vec![o], Tamper::Off);
+        h.joined(2, 0);
+        let long = format!("\u{1b}[2J{}", "x".repeat(5000));
+        let out = h.message(2, &enc_fail(&ModsDiff::default(), &long), 1);
+        let [HostOut::Kick(2, _, w)] = &out[..] else { panic!("{out:?}") };
+        assert!(w.len() < 400 && !w.contains('\u{1b}'), "{}", w.len());
+    }
+
+    #[test]
+    fn long_text_is_cut_on_a_character_boundary() {
+        let why = "\u{e9}".repeat(600); // 1200 bytes
+        let b = enc_fail(&ModsDiff::default(), &why);
+        let mut r = Rd(&b[1..]);
+        assert!(r.s16().is_some());
+        let got = r.s16().expect("still UTF-8");
+        assert!(got.len() <= 1024 && got.chars().all(|c| c == '\u{e9}'));
     }
 
     #[test]

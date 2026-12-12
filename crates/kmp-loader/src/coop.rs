@@ -379,12 +379,12 @@ fn pump_session(n: &mut Net) {
                 }
             }
             let overdue = match &mut n.packs {
-                crate::packnet::Side::Client(pc) => pc.offer_overdue(now),
-                _ => false,
+                crate::packnet::Side::Client(pc) => pc.offer_overdue(now).then(|| pc.fail.clone().unwrap_or_default()),
+                _ => None,
             };
-            if overdue {
-                warn!("packnet: the host sent no content pack offer within {} s of the welcome; leaving the session (is it running the same loader build?)", crate::packnet::OFFER_TIMEOUT_MS / 1000);
-                push_event(n, "no pack offer from the host: session closed".into());
+            if let Some(why) = overdue {
+                warn!("packnet: {why}; leaving the session");
+                push_event(n, format!("content pack sync: {why}: session closed"));
                 if let Sess::Client(c) = &mut n.sess {
                     c.close();
                 }
