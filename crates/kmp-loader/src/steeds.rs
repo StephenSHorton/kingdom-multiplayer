@@ -12,6 +12,10 @@
 //! message re-steeds. A clone also starts on a copy of the steed its source rides, so a puppet or
 //! a new Pk made from a monarch on a pack steed is put on its own steed here.
 //!
+//! Pack steeds nobody rides (their rider paid for another one) are listed too. The game syncs them
+//! itself, also to a late joiner; a client that still lacks one (seen live on a third player's game
+//! after P2 changed steeds) makes it.
+//!
 //! Vanilla steeds are left to the game: a slot's vanilla steed is only enforced once the slot had
 //! a pack steed (or a granted one) in this session, or where a pack steed is shown in its place.
 //!
@@ -40,9 +44,18 @@ pub struct Row {
     pub enforce: bool,
 }
 
+/// A pack steed nobody rides: its name, net id and place.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Free {
+    pub id: String,
+    pub net: i16,
+    pub x: f32,
+}
+
 const VERSION: u8 = 1;
 
-pub fn encode(rows: &[Row]) -> Vec<u8> {
+/// `[version][n]` n rows, `[m]` m free steeds.
+pub fn encode(rows: &[Row], free: &[Free]) -> Vec<u8> {
     let mut v = vec![VERSION, rows.len() as u8];
     for r in rows {
         v.push(r.slot);
@@ -52,11 +65,19 @@ pub fn encode(rows: &[Row]) -> Vec<u8> {
         v.push(r.id.len() as u8);
         v.extend_from_slice(r.id.as_bytes());
     }
+    let free = &free[..free.len().min(u8::MAX as usize)];
+    v.push(free.len() as u8);
+    for f in free {
+        v.extend_from_slice(&f.net.to_le_bytes());
+        v.extend_from_slice(&f.x.to_le_bytes());
+        v.push(f.id.len() as u8);
+        v.extend_from_slice(f.id.as_bytes());
+    }
     v
 }
 
 /// None for anything malformed: the table is then ignored as a whole.
-pub fn decode(b: &[u8]) -> Option<Vec<Row>> {
+pub fn decode(b: &[u8]) -> Option<(Vec<Row>, Vec<Free>)> {
     let (&[v, n], mut b) = (b.first_chunk::<2>()?, b.get(2..)?);
     if v != VERSION || n > np::MAX_SLOT + 1 {
         return None;
@@ -73,8 +94,24 @@ pub fn decode(b: &[u8]) -> Option<Vec<Row>> {
         out.push(r);
         b = &b[9 + len..];
     }
-    b.is_empty().then_some(out)
+    let (&m, mut b) = b.split_first()?;
+    let mut free = Vec::new();
+    for _ in 0..m {
+        let h = b.first_chunk::<7>()?;
+        let len = h[6] as usize;
+        let f = Free { id: std::str::from_utf8(b.get(7..7 + len)?).ok()?.to_string(), net: i16::from_le_bytes([h[0], h[1]]), x: f32::from_le_bytes([h[2], h[3], h[4], h[5]]) };
+        // Only the pack steeds' own ids: anything else would name another object of the world.
+        if !pack_net(f.net) || !f.x.is_finite() || f.x.abs() > 10_000.0 {
+            return None;
+        }
+        free.push(f);
+        b = &b[7 + len..];
+    }
+    b.is_empty().then_some((out, free))
 }
+
+fn pack_net(id: i16) -> bool {
+    (content::NET_ID_BASE..content::NET_ID_END).contains(&(id as i32))}
 
 /// What a monarch shows now: its steed's type and, for a pack steed, its `pack/key`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,6 +137,11 @@ const SETTLE_MS: u64 = 400;
 /// After a failed swap.
 const RETRY_MS: u64 = 5000;
 const POLL_MS: u64 = 100;
+/// The host looks for free pack steeds this often.
+const FREE_MS: u64 = 1500;
+/// A listed free steed must be missing this long before a client makes it: longer than a list that
+/// still holds a steed the host just lost.
+const LACK_MS: u64 = 4000;
 /// `SteedType.P2Default`, by name at runtime.
 const DEFAULT_STEED: &str = "P2Default";
 
@@ -113,11 +155,16 @@ struct State {
     /// Players who left on a pack steed, by name.
     memory: BTreeMap<String, String>,
     sent: Option<(Vec<u8>, u64)>,
+    next_free: u64,
+    /// Pack steeds nobody rides, as last found (host) or received (client).
+    free: Vec<Free>,
     /// The table: as last made (host) or received (client).
     table: Vec<Row>,
     // client
     /// Slot -> (the row it does not match yet, act from this time on).
     wait: BTreeMap<u8, (Row, u64)>,
+    /// Net id of a listed free steed not here -> make it from this time on.
+    lack: BTreeMap<i16, u64>,
     // both
     swaps: u64,
     errors: u64,
@@ -184,7 +231,7 @@ pub unsafe fn tick(rt: &Runtime) {
         return;
     }
     match content::part(rt) {
-        Part::Host => tick_host(rt),
+        Part::Host => tick_host(rt, now),
         Part::Client => tick_client(rt, now),
         _ => {}
     }
@@ -192,7 +239,7 @@ pub unsafe fn tick(rt: &Runtime) {
 
 // ------------------------------------------------------------------ host
 
-unsafe fn tick_host(rt: &Runtime) {
+unsafe fn tick_host(rt: &Runtime, now: u64) {
     let names = np::slot_names();
     let seen = np::seen_monarchs(rt);
     let mut rows = Vec::new();
@@ -235,15 +282,47 @@ unsafe fn tick_host(rt: &Runtime) {
             Err(e) => error_once(format!("slot {slot}: {e}")),
         }
     }
-    let body = encode(&rows);
+    if with(|x| now >= x.next_free) {
+        let free = find_free(rt, &seen);
+        with(|x| {
+            x.next_free = now + FREE_MS;
+            x.free = free;
+        });
+    }
+    // Free steeds wander: where they are goes along, but alone is no reason to send.
+    let (body, full) = with(|x| {
+        let still: Vec<Free> = x.free.iter().map(|f| Free { x: 0.0, ..f.clone() }).collect();
+        (encode(&rows, &still), encode(&rows, &x.free))
+    });
     with(|x| x.table = rows);
     let gen = crate::modnet::join_gen();
     if with(|x| x.sent.as_ref() == Some(&(body.clone(), gen))) {
         return;
     }
-    if crate::modnet::send_reliable(content::ID, None, &body).is_ok() {
+    if crate::modnet::send_reliable(content::ID, None, &full).is_ok() {
         with(|x| x.sent = Some((body, gen)));
     }
+}
+
+/// The pack steeds nobody rides: what is registered in the pack steeds' id blocks.
+unsafe fn find_free(rt: &Runtime, seen: &[crate::players::SeenPlayer]) -> Vec<Free> {
+    let ridden: Vec<Ptr> = seen.iter().filter_map(|m| steed_of(rt, m.monarch as Ptr)).collect();
+    let mut out = Vec::new();
+    for d in content::shared_defs() {
+        for net in (0..content::SLOTS).map(|s| content::net_id(&d, s) as i16) {
+            let Some(st) = steed_under(rt, net).filter(|s| !ridden.contains(s) && field_i32(rt, *s, "steedType") == Some(d.mod_type)) else { continue };
+            if let Some(x) = crate::coop::pos_x(rt, st) {
+                out.push(Free { id: content::id_of(&d), net, x });
+            }
+        }
+    }
+    out
+}
+
+/// The live steed registered under a net id.
+unsafe fn steed_under(rt: &Runtime, net: i16) -> Option<Ptr> {
+    let go = np::object_for_id(rt, net).filter(|g| crate::overlay::alive(rt, *g))?;
+    np::component(rt, go, crate::coop::ACS, "", "Steed", false).ok()
 }
 
 /// Host: a monarch for `slot` (Pk) was just cloned from P2 and its player is about to join. It
@@ -276,7 +355,7 @@ pub unsafe fn grant(rt: &Runtime, slot: u8, ty: i32) -> Result<i32, String> {
 unsafe fn tick_client(rt: &Runtime, now: u64) {
     for (from, b) in crate::modnet::take_reliable(content::ID) {
         match decode(&b) {
-            Some(t) if from == kmp_net::HOST_PEER => with(|x| x.table = t),
+            Some((t, f)) if from == kmp_net::HOST_PEER => with(|x| (x.table, x.free) = (t, f)),
             _ => warn!("steeds: malformed steed table from peer {from} ignored"),
         }
     }
@@ -329,6 +408,36 @@ unsafe fn tick_client(rt: &Runtime, now: u64) {
             }
         }
     }
+    make_missing(rt, now);
+}
+
+/// Client: makes the host's free pack steeds that are missing here, as the game does for a steed
+/// the host tells it about: the steed at its place, registered under its id.
+unsafe fn make_missing(rt: &Runtime, now: u64) {
+    for f in with(|x| x.free.clone()) {
+        if steed_under(rt, f.net).is_some() {
+            with(|x| x.lack.remove(&f.net));
+            continue;
+        }
+        if now < with(|x| *x.lack.entry(f.net).or_insert(now + LACK_MS)) {
+            continue;
+        }
+        with(|x| x.lack.insert(f.net, now + RETRY_MS));
+        let r = (|| -> Result<(), String> {
+            let d = content::def_of_id(&f.id).ok_or("not known here")?;
+            let t = content::template_of(rt, &d).ok_or("no template")?;
+            let st = np::instantiate(rt, t)?;
+            let near = crate::coop::player(rt, true).and_then(|p| get_obj(rt, p, "get_transform")).and_then(|t| invoke_inst(rt, t, "get_position", &mut []).ok()).and_then(|b| rt.unbox::<[f32; 3]>(b)).ok_or("position")?;
+            let mut v = [f.x, near[1], near[2]];
+            invoke_inst(rt, get_obj(rt, st, "get_transform").ok_or("transform")?, "set_position", &mut [v.as_mut_ptr() as *mut c_void])?;
+            take_id(rt, f.net, st)?;
+            np::register(rt, st, f.net)
+        })();
+        match r {
+            Ok(()) => info!("steeds: free {} made at x {:.1}, net id {}, as on the host", f.id, f.x, f.net),
+            Err(e) => error_once(format!("free {}: {e}", f.id)),
+        }
+    }
 }
 
 fn error_once(e: String) {
@@ -369,9 +478,7 @@ unsafe fn give(rt: &Runtime, slot: u8, monarch: Ptr, ty: i32, net: Option<i16>) 
     let pos = get_obj(rt, monarch, "get_transform").and_then(|t| invoke_inst(rt, t, "get_position", &mut []).ok()).and_then(|b| rt.unbox::<[f32; 3]>(b));
     // A steed already registered under the id and of the right type (a roaming one) is the one.
     let there = net
-        .and_then(|n| np::object_for_id(rt, n))
-        .filter(|g| crate::overlay::alive(rt, *g))
-        .and_then(|g| np::component(rt, g, crate::coop::ACS, "", "Steed", false).ok())
+        .and_then(|n| steed_under(rt, n))
         .filter(|s| Some(*s) != old && field_i32(rt, *s, "steedType") == Some(ty) && !ridden(rt).iter().any(|r| r.0 == *s));
     let new = match there {
         Some(s) => s,
@@ -383,7 +490,7 @@ unsafe fn give(rt: &Runtime, slot: u8, monarch: Ptr, ty: i32, net: Option<i16>) 
     // The new steed was already here, so its rider paid for it, and the game leaves the old one
     // free. Only a pack steed: it was mounted by the game's own Ride, also on a clone.
     // (A copy a clone started on has no id of the pack steeds' range.)
-    let frees_old = there.is_some() && old.and_then(|o| np::net_id_of(rt, o)).is_some_and(|i| (content::NET_ID_BASE..content::NET_ID_END).contains(&(i as i32)));
+    let frees_old = there.is_some() && old.and_then(|o| np::net_id_of(rt, o)).is_some_and(pack_net);
     // Seen live on a joiner: the game put two monarchs on one steed (two steeds of a type this
     // biome lacks fall back to the same horse). The other rider keeps it.
     let double = old.is_some_and(|o| ridden(rt).iter().filter(|r| r.0 == o).count() > 1);
@@ -450,6 +557,7 @@ pub unsafe fn status_json(rt: &Runtime) -> Json {
         Json::obj()
             .with("steeds", steeds)
             .with("host_table", x.table.iter().map(|r| Json::obj().with("slot", r.slot as i64).with("id", r.id.as_str()).with("type", r.ty).with("net_id", r.net as i64).with("enforce", r.enforce)).collect::<Vec<_>>())
+            .with("free", x.free.iter().map(|f| Json::obj().with("id", f.id.as_str()).with("net_id", f.net as i64).with("x", f.x as f64)).collect::<Vec<_>>())
             .with("remembered", x.memory.iter().map(|(n, i)| Json::obj().with("name", n.as_str()).with("id", i.as_str())).collect::<Vec<_>>())
             .with("swaps", x.swaps)
             .with("errors", x.errors)
@@ -468,16 +576,20 @@ mod tests {
     #[test]
     fn the_table_round_trips_and_bad_ones_are_refused() {
         let t = vec![row(0, "steeds-extra/grey_warhorse", -1, true), row(1, "", 9, false), row(11, "", 34, true)];
-        let b = encode(&t);
-        assert_eq!(decode(&b), Some(t.clone()));
-        assert_eq!(decode(&encode(&[])), Some(vec![]));
+        let f = vec![Free { id: "a/b".into(), net: 101, x: -12.5 }];
+        let b = encode(&t, &f);
+        assert_eq!(decode(&b), Some((t.clone(), f)));
+        assert_eq!(decode(&encode(&[], &[])), Some((vec![], vec![])));
+        let free = |net, x| decode(&encode(&[], &[Free { id: "a/b".into(), net, x }]));
+        assert!(free(699, 0.0).is_some() && free(700, 0.0).is_none() && free(99, 0.0).is_none(), "only pack steed ids");
+        assert!(free(101, f32::NAN).is_none() && free(101, 1e9).is_none());
         for cut in 0..b.len() {
             assert_eq!(decode(&b[..cut]), None, "cut at {cut}");
         }
         assert_eq!(decode(&[b.clone(), vec![0]].concat()), None, "trailing bytes");
         assert_eq!(decode(&[vec![9], b[1..].to_vec()].concat()), None, "other version");
-        assert_eq!(decode(&encode(&[row(1, "", 9, false), row(1, "a/b", -1, true)])), None, "a slot twice");
-        assert_eq!(decode(&encode(&[row(12, "", 9, false)])), None, "no such slot");
+        assert_eq!(decode(&encode(&[row(1, "", 9, false), row(1, "a/b", -1, true)], &[])), None, "a slot twice");
+        assert_eq!(decode(&encode(&[row(12, "", 9, false)], &[])), None, "no such slot");
     }
 
     #[test]

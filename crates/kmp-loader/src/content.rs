@@ -1111,6 +1111,11 @@ pub fn layer_id_of_type(ty: i32) -> Option<String> {
     lock(&REG).active().iter().find(|d| d.skipped.is_none() && d.mod_type == ty && d.layer.is_some()).map(id_of)
 }
 
+/// The usable entries that may be in a session (their net id blocks are scanned by steeds.rs).
+pub fn shared_defs() -> Vec<SteedDef> {
+    lock(&REG).active().iter().filter(|d| d.skipped.is_none() && d.shared).cloned().collect()
+}
+
 /// Base type of a mod type (unchanged for any other value).
 pub fn to_base(ty: i32) -> i32 {
     if !(MOD_TYPE_BASE..=MOD_TYPE_MAX).contains(&ty) {
