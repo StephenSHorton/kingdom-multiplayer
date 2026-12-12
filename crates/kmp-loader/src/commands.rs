@@ -28,6 +28,8 @@ pub fn register_builtin() {
     for c in cmds {
         ctl::register(c);
     }
+    crate::mods::register_commands();
+    crate::players::register_commands();
 }
 
 fn ping(_: &Json) -> Json {

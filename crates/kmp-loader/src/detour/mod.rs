@@ -6,6 +6,7 @@
 //! RIP-relative operands and rel32 calls/jumps are re-encoded for the trampoline address;
 //! rel8 branches, traps, returns and undecodable bytes inside the stolen range make us refuse.
 
+pub mod chain;
 pub mod decode;
 
 use crate::win::*;
@@ -17,12 +18,18 @@ use std::sync::Mutex;
 const PATCH_LEN: usize = 5;
 const ABS_JMP_LEN: usize = 14; // FF 25 00000000 + abs64
 const RANGE: usize = 0x7000_0000; // keep well inside +-2 GB
+/// Relay: `jmp [rip+2]`, two `int3`, then the hook address in an 8-byte-aligned cell at +8, so the
+/// hook multiplexer can swap a chain's head with one atomic store ([`chain`]).
+const RELAY_LEN: usize = 16;
+pub(crate) const RELAY_CELL: usize = 8;
 
 #[derive(Debug)]
 pub enum HookError {
     Null,
     Unreadable,
     AlreadyPatched,
+    /// The hook multiplexer refused the link (see [`chain::ChainError`]); nothing was written.
+    Chain(chain::ChainError),
     Undecodable { offset: usize, bytes: [u8; 8] },
     TooShort { offset: usize },
     Rel8Branch { offset: usize },
@@ -185,6 +192,13 @@ pub unsafe fn install(target: usize, hook: usize) -> Result<Hook, HookError> {
     install_inner(target, hook, None)
 }
 
+/// Hooks `target` through the multiplexer ([`chain`]) as a plain wrap of priority 0 owned by
+/// `owner` (a mod id). The handler calls on through `slot`, exactly as with [`install_into`]:
+/// alone on the target, `slot` holds the trampoline; in a chain, the next handler.
+pub unsafe fn hook(target: usize, owner: &'static str, hook: usize, slot: &'static AtomicUsize) -> Result<Hook, HookError> {
+    chain::register(target, chain::Link::wrap(owner, 0, hook, slot))
+}
+
 /// Like [`install`], but publishes the trampoline into `slot` BEFORE the target is patched, so a
 /// thread that enters the hook the instant the jump is written already finds a valid trampoline.
 pub unsafe fn install_into(target: usize, hook: usize, slot: &AtomicUsize) -> Result<Hook, HookError> {
@@ -209,11 +223,11 @@ unsafe fn install_inner(target: usize, hook: usize, slot: Option<&AtomicUsize>) 
     let tramp = mem;
     let (stolen, tbytes) = relocate(&code, target, tramp)?;
     let relay = tramp + ((tbytes.len() + 15) & !15);
-    if relay + ABS_JMP_LEN > mem + 64 + ABS_JMP_LEN {
+    if relay + RELAY_LEN > mem + 64 + ABS_JMP_LEN || relay % 8 != 0 {
         return Err(HookError::NoNearMemory);
     }
-    let mut rbytes = Vec::new();
-    write_abs_jmp(&mut rbytes, hook);
+    let mut rbytes = vec![0xFF, 0x25, 0x02, 0x00, 0x00, 0x00, 0xCC, 0xCC];
+    rbytes.extend_from_slice(&(hook as u64).to_le_bytes());
     std::ptr::copy_nonoverlapping(tbytes.as_ptr(), tramp as *mut u8, tbytes.len());
     std::ptr::copy_nonoverlapping(rbytes.as_ptr(), relay as *mut u8, rbytes.len());
     FlushInstructionCache(GetCurrentProcess(), tramp as *const c_void, 64 + ABS_JMP_LEN);

@@ -39,6 +39,8 @@ pub struct Config {
     pub local_port: i64,
     /// M6 `[rules]` / `[difficulty]` (rules.rs).
     pub rules: crate::rules::RulesConfig,
+    /// `[mods]`: `<mod id> = true|false` per mod (ECOSYSTEM R4). A mod not listed is on.
+    pub mods: BTreeMap<String, bool>,
     pub warnings: Vec<String>,
 }
 
@@ -82,6 +84,7 @@ impl Default for Config {
             max_players: DEFAULT_MAX_PLAYERS,
             local_port: DEFAULT_LOCAL_PORT,
             rules: crate::rules::RulesConfig::default(),
+            mods: BTreeMap::new(),
             warnings: Vec::new(),
         }
     }
@@ -188,6 +191,9 @@ impl Config {
                     c.max_players = (*i).min(hard);
                 }
                 ("local_port", Value::Int(i)) if (0..=65535).contains(i) => c.local_port = *i,
+                (k, Value::Bool(b)) if k.strip_prefix("mods.").is_some_and(|id| !id.is_empty()) => {
+                    c.mods.insert(k[5..].to_string(), *b);
+                }
                 (k, v) if crate::rules::RulesConfig::is_key(k) => {
                     if !c.rules.apply(k, v) {
                         warnings.push(format!("unknown or mistyped key '{k}'"));
@@ -198,6 +204,11 @@ impl Config {
         }
         c.warnings = warnings;
         c
+    }
+
+    /// Whether `[mods]` leaves mod `id` on (the default).
+    pub fn mod_enabled(&self, id: &str) -> bool {
+        self.mods.get(id).copied().unwrap_or(true)
     }
 
     /// Effective control port: env `KMP_CTL_PORT` (if a valid port) wins over `ctl_port`.
@@ -269,6 +280,24 @@ mod tests {
         assert!(c.mute_audio);
         assert!(c.enabled);
         assert_eq!(c.warnings.len(), 2);
+    }
+
+    #[test]
+    fn mods_section_enables_and_disables_by_id() {
+        let c = Config::from_text("[mods]\nriders = false\ncoop-rules = true\n");
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        assert_eq!(c.mods.get("riders"), Some(&false));
+        assert_eq!(c.mods.get("coop-rules"), Some(&true));
+        assert!(Config::from_text("").mods.is_empty(), "default: nothing listed, every mod on");
+        assert_eq!(Config::from_text("[mods]\nriders = 0\n").warnings.len(), 1, "a non-bool value warns");
+    }
+
+    /// `true` unless `[mods]` turns the mod off.
+    #[test]
+    fn mod_enabled_defaults_on() {
+        let c = Config::from_text("[mods]\nriders = false\n");
+        assert!(!c.mod_enabled("riders"));
+        assert!(c.mod_enabled("multiplayer"));
     }
 
     #[test]

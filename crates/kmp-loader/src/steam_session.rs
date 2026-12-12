@@ -1134,7 +1134,7 @@ pub unsafe fn install(rt: &Runtime) -> Vec<String> {
     }
     let mut report = Vec::new();
     for (s, p) in specs.iter().zip(ptrs) {
-        match crate::detour::install_into(p, s.hook, s.slot) {
+        match crate::detour::hook(p, crate::mods::MULTIPLAYER, s.hook, s.slot) {
             Ok(h) => {
                 let line = format!("{}.{} at GameAssembly+0x{:X} (stole {})", s.class, s.method, p - rt.base, h.stolen);
                 info!("steam: hooked {line}");

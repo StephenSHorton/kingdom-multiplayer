@@ -21,7 +21,9 @@ mod exports;
 pub mod il2cpp;
 /// JSON lives in its own crate (kmp-json) so the rig and the MCP views share it.
 pub use kmp_json as json;
+pub mod mods;
 pub mod nplayer;
+pub mod players;
 pub mod riders;
 pub mod rules;
 pub mod steam_session;
@@ -354,21 +356,13 @@ fn post_init(via: &str, ret: i32) {
             }
         }
     }
-    // `mp`, not just `layout_ok`: a build missing a required contract entry gets no seam hooks.
-    let mut seam = false;
-    if mp && (test || cfg.coop_hooks) {
-        match unsafe { coop::install(&shared.rt) } {
-            Ok(n) => {
-                seam = true;
-                info!("coop seam: {n} hooks installed (pass-through until host/join)");
-            }
-            Err(e) => error!("coop seam: install failed: {e}; host/join disabled"),
-        }
-    } else if layout_ok && (test || cfg.coop_hooks) {
-        error!("coop seam: not installed, required contract entries missing: {:?}", report.missing_required);
-    } else if !cfg.coop_hooks && !test {
-        info!("coop seam: off (coop_hooks = false in kmp.toml); the game runs vanilla");
-    }
+    // Mods (ECOSYSTEM R4): resolve, then `on_load` in order. `multiplayer` installs the co-op
+    // seam only when `mp` (not just `layout_ok`: a build missing a required contract entry gets
+    // no seam hooks) and `test || coop_hooks`; `coop-rules` and `riders` need it.
+    players::init(shared.cfg.rules.difficulty_params());
+    let cx = mods::LoadCx { rt: &shared.rt, cfg: &shared.cfg, mp, test, layout_ok, missing_required: &report.missing_required };
+    unsafe { mods::load_all(&cx) };
+    let seam = mods::is_on(mods::MULTIPLAYER);
     // The main-thread pump drives co-op (admission, leaves, rules, Steam lobby flow) as well as
     // the control channel: without it a normal launch could host but never admit anyone.
     let pump = pump_wanted(layout_ok, test, ctl_port, seam);
@@ -642,8 +636,9 @@ fn on_tick(i: usize) {
                     testmode::tick(&s.rt);
                 }
                 commands::maybe_quit(&s.rt);
-                coop::tick(&s.rt);
+                mods::tick(&s.rt);
             }
+            players::players().poll();
         }
         if !s.cfg.tick_hooks && !test {
             return; // pump-only: no counter log lines
