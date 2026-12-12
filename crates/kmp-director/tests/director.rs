@@ -804,3 +804,45 @@ fn plan_dawn_forecast() {
     assert_eq!(p.pips, want);
     assert_eq!(p.target.e, E_REF_DEFAULT[10]);
 }
+
+#[test]
+fn first_contact_comes_on_the_intro_night_with_a_small_d() {
+    // Dusk night 5, D about 7 credits (the sim's reference crew): a 4-credit Sapper still comes
+    let wave = vec![(Kind::TrollWeak, 9)];
+    let plan = purchase::plan_purchases(&purchase_in(TierId::Dusk, 5, NightType::Standard, 7.0, &wave, &[], 3));
+    assert_eq!(plan.first_contacts, vec![Kind::Sapper]);
+    let n = plan.purchases.iter().filter(|p| p.action == Action::FirstContact).count();
+    assert_eq!(n, 1, "the second unit waits for 15% of D");
+}
+
+#[test]
+fn every_kind_meets_the_reference_crew_near_its_intro_night() {
+    // feed the sim's own per-night D and vanilla wave (as trolls and tough trolls, plus the
+    // blood moon boss) through the purchase planner, Gloam so Dusk Runner is on the ladder
+    use kmp_director::sim::{self, Crew};
+    let cfg = sim::cal_default();
+    let rows = sim::run(&cfg, TierId::Gloam.index(), Crew::Ref, 2, 1.0);
+    let t = tier(TierId::Gloam);
+    let mut seen: Vec<Kind> = Vec::new();
+    let mut met = Vec::new();
+    for r in &rows {
+        let mut wave = vec![(Kind::TrollWeak, (r.w_v * 0.6) as u32), (Kind::ToughTroll, (r.w_v * 0.4 / 5.0) as u32)];
+        if r.night == NightType::Blood {
+            wave.push((Kind::Boss, 1));
+        }
+        let x = PurchaseIn { tier: t, n: r.n, night: r.night, credits: r.dd, vanilla: &wave, seen: &seen, next_surge: None, shares: [0.0; Axis::COUNT], entity_room: 100, weight_override: &[], seed: 9 };
+        let plan = purchase::plan_purchases(&x);
+        for k in plan.first_contacts {
+            met.push((k, r.n));
+            seen.push(k);
+        }
+    }
+    eprintln!("first contact nights (Gloam, ref crew): {met:?}");
+    for k in Kind::NEW {
+        let intro = purchase::intro_night(k, t).unwrap();
+        let n = met.iter().find(|(m, _)| *m == k).map(|(_, n)| *n).unwrap_or_else(|| panic!("{k:?} never met"));
+        // Broodmother needs a Surge or blood moon with a vanilla boss in the wave
+        let slack = if k == Kind::Broodmother { 12 } else { 0 };
+        assert!(n >= intro && n <= intro + slack, "{k:?}: intro {intro}, met on {n}");
+    }
+}

@@ -306,13 +306,19 @@ pub fn elite_mult(mods: &[Modifier]) -> f64 {
     }
 }
 
+/// What making a unit elite costs the director: `(elite_mult - 1) x base`. The base unit is
+/// already paid (in `W_v`, or as an append), as a conversion pays only `variant - base`.
+pub fn elite_extra(mods: &[Modifier]) -> f64 {
+    elite_mult(mods) - 1.0
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     /// A kind's first appearance, at the front of the wave (§5.3).
     FirstContact,
     /// A vanilla blueprint re-tagged as this kind (Route A, count-neutral).
     Convert { from: Kind },
-    /// An existing unit made elite.
+    /// An existing unit made elite; `credits` is the extra over its base price.
     Elite { mods: Vec<Modifier> },
     /// Director levels on a vanilla boss.
     BossLevels { levels: u8 },
@@ -398,15 +404,18 @@ pub fn plan_purchases(x: &PurchaseIn) -> PurchasePlan {
         w
     };
 
-    // 1. first contact, at most 15% of D in all
-    let mut fc_budget = 0.15 * total;
+    // 1. first contact: one unit whenever D affords it (§5.3 promises the kind on its first
+    //    eligible night), a second only while first contacts stay within 15% of D
+    let fc_cap = 0.15 * total;
+    let mut fc_spent = 0.0;
     for k in Kind::NEW {
         if x.seen.contains(&k) || !first_contact_due(k, t, x.n, x.night, x.next_surge) {
             continue;
         }
-        // Broodmother is a converted vanilla boss, so it needs one in the wave.
+        // Broodmother is a converted vanilla boss: it needs one in the wave and costs the delta
+        let cost = if k == Kind::Broodmother { k.credits() - Kind::Boss.credits() } else { k.credits() };
         let mut bought = 0;
-        while bought < 2 && k.credits() <= fc_budget && k.credits() <= budget {
+        while bought < 2 && cost <= budget && (bought == 0 || fc_spent + cost <= fc_cap) {
             if k == Kind::Broodmother {
                 match units.iter().position(|u| u.vanilla && u.kind == Kind::Boss) {
                     Some(i) => {
@@ -415,21 +424,17 @@ pub fn plan_purchases(x: &PurchaseIn) -> PurchasePlan {
                     }
                     None => break,
                 }
-                let cost = k.credits() - Kind::Boss.credits();
-                fc_budget -= k.credits();
-                budget -= cost;
-                out.push(Purchase { kind: k, action: Action::FirstContact, credits: cost, overflow: false });
             } else {
                 if k.bodies() > room {
                     break;
                 }
                 room -= k.bodies();
                 added += k.bodies();
-                fc_budget -= k.credits();
-                budget -= k.credits();
                 units.insert(0, Unit { kind: k, elite: false, vanilla: false });
-                out.push(Purchase { kind: k, action: Action::FirstContact, credits: k.credits(), overflow: false });
             }
+            fc_spent += cost;
+            budget -= cost;
+            out.push(Purchase { kind: k, action: Action::FirstContact, credits: cost, overflow: false });
             bought += 1;
         }
         if bought > 0 {
@@ -560,11 +565,12 @@ fn buy_elites(
     out: &mut Vec<Purchase>,
 ) {
     let mut made = units.iter().filter(|u| u.elite).count();
+    let cheapest = if mods.contains(&Modifier::Gilded) { elite_extra(&[Modifier::Gilded]) } else { elite_extra(&[Modifier::Plated]) };
     while made < cap {
         let cands: Vec<usize> = (0..units.len())
             .filter(|i| {
                 let u = &units[*i];
-                !u.elite && !u.kind.is_crown_carrier() && !u.kind.is_boss() && u.kind.credits() * 3.0 <= *budget
+                !u.elite && !u.kind.is_crown_carrier() && !u.kind.is_boss() && u.kind.credits() * cheapest <= *budget
             })
             .collect();
         if cands.is_empty() || mods.is_empty() {
@@ -575,19 +581,19 @@ fn buy_elites(
         let mut count = 1 + rng.below(t.max_mods.max(1) as u64) as usize;
         count = count.min(mods.len());
         let mut chosen = pick_mods(rng, mods, count);
-        while base * elite_mult(&chosen) > *budget && chosen.len() > 1 {
+        while base * elite_extra(&chosen) > *budget && chosen.len() > 1 {
             chosen.pop();
         }
-        if base * elite_mult(&chosen) > *budget {
+        if base * elite_extra(&chosen) > *budget {
             // a lone Gilded (x3) is the cheapest elite
             if mods.contains(&Modifier::Gilded) {
                 chosen = vec![Modifier::Gilded];
             }
-            if base * elite_mult(&chosen) > *budget {
+            if base * elite_extra(&chosen) > *budget {
                 return;
             }
         }
-        let cost = base * elite_mult(&chosen);
+        let cost = base * elite_extra(&chosen);
         *budget -= cost;
         units[ui].elite = true;
         made += 1;

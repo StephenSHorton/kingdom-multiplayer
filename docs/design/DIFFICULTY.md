@@ -607,7 +607,8 @@ Where this doc was loose, the code takes these readings. The sim's behaviour, wh
   - A forced Surge on a blood moon makes the blood moon spend the bank as a Surge would.
 - **Bank and Surge spend against T0**, T before `m_night`. That is what makes "a Surge is at most 1.25·T" true.
   - A blood moon banks at `spend_std`.
-  - The library re-applies the cap against each night's T0 before planning (`bank_cap_each_night`, on by default). The sim caps only when it adds to the bank. Its parity config turns the option off, because the per-night cap changes one weak-crew night in the sim.
+  - The library re-applies the cap against each night's T0 before planning (`bank_cap_each_night`, on by default). The sim caps only when it adds to the bank, so its parity config turns the option off.
+  - Measured with the option on: 42 of 9,600 sim nights change, in 7 of 120 runs (six weak-crew runs and one reference run at N=8). The §3.6 table does not change.
 - **Quiet after stress**: a high-stress Surge night does not buy a Quiet night, because the Surge was the warned night. This follows the sim.
   - "Two high-stress nights in a row" lengthens the current Surge interval by one night.
   - Last Light's "at most once per 12 nights" counts from the last stress-relief Quiet night.
@@ -616,15 +617,20 @@ Where this doc was loose, the code takes these readings. The sim's behaviour, wh
 - **The first dawn's EMA** takes P as it is.
 - **Seeded RNG**: SplitMix64, seeded from `run_seed XOR n` with a separate stream tag for remainder rolls, purchases and Surges. Adding a roll to one stream never shifts another.
 - **Purchases**:
-  - First contact buys at most 2 units, and only while they fit in 15% of D. If even one unit does not fit, contact waits for a richer night.
+  - First contact (§5.3 promises the kind on its first eligible night):
+    - It always buys one unit when D can pay for it. The 15% cap applies only to the second unit.
+    - With the sim's own D (reference crew, Gloam, N=2), every kind first appears on its intro night. The exception is Broodmother, which waits for the first blood moon with a vanilla boss, on night 43.
   - Broodmother is bought only by converting a vanilla Boss (Route A: Boss fields), so it adds no boss body.
   - Conversions are capped at `convert_max` of the TrollWeak/ToughTroll count. Broodmother conversions are capped by the vanilla Boss count instead.
-  - Each elite rolls 1 to `max_mods` modifiers, uniformly, from those its step unlocks. A lone Gilded costs ×3. If the budget is short, the elite drops modifiers.
+  - Each elite rolls 1 to `max_mods` modifiers, uniformly, from those its step unlocks. If the budget is short, the elite drops modifiers.
+  - An elite costs D `(elite_mult − 1) × base`: ×3, ×11 or ×29 extra, or ×2 for a lone Gilded. The base unit is already paid for, in `W_v` or as an append, just as a conversion pays only `variant − base`. The sim also charges ×3 extra for an elite.
   - Boss levels (+1 or +2, 15 credits a level) are bought in step 3, after the elites. Appends never include boss bodies.
   - Last Light's +1 starting level is a ladder field (`boss_start_levels`) for the hook glue to apply. The director does not pay for it.
   - Credits left after the entity cap ran out buy more elites, past `elite_share`, marked `overflow`.
   - A Splitter takes 4 places under `entity_cap`, because its 3 greedlings count.
   - Default append weights are placeholders until `[director.kinds]` exists: troll kinds 1, Squid 0.5, Crusher/Knight/Archer 0.3, new kinds 1, and Lurker 0 outside its home biome.
-- **Headcount**: Greed Knight and Archer use the boss category (rate 0.15, DECISIONS 12). The director's stealer dial is 1.0 (DECISIONS 16).
+- **Headcount**: Greed Knight and Archer use the boss category (rate 0.15, DECISIONS 12). DECISIONS 12 is about the vanilla count factor only, so the director may still append Knights and Archers as ordinary kinds. The director's stealer dial is 1.0 (DECISIONS 16).
   - The sim keeps its own stealer dial of 2.0 and its credit-blended `cap_total`, for parity. Both are listed in DIFFICULTY-SIM §4.
-- **Ported scope**: only the sim's calibrated (CAL) config. Its legacy DOC config, the values before calibration, was not ported.
+- **Greedmark re-plan by day** (§3.4): `Rhythm::plan` changes the rhythm state. The hook glue keeps a copy of the state from before the dawn plan, adds the forced Surge or the Toll to it, and plans again from that copy.
+- **Crate layout**: `crates/kmp-director` is the pure library. The game mod in ECOSYSTEM's layout (`kmp-mod-director`, D5) will depend on it and holds the hooks.
+- **Ported scope**: only the sim's calibrated (CAL) config. Its legacy DOC config, the values before calibration, was not ported. The sim keeps the Python's crude split of credits into bodies and elites; `plan_purchases` is tested on its own, outside the sim.
