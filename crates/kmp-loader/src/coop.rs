@@ -847,7 +847,7 @@ fn retire_for_shutdown() {
 
 // ------------------------------------------------------------------ game access helpers (main thread)
 
-unsafe fn singleton(rt: &Runtime, class: &str) -> Option<Ptr> {
+pub(crate) unsafe fn singleton(rt: &Runtime, class: &str) -> Option<Ptr> {
     let k = rt.class(ACS, "", class)?;
     if let Some(m) = rt.method(k, "get_Inst", 0) {
         if let Ok(p) = rt.invoke(m, std::ptr::null_mut(), &mut []) {

@@ -21,6 +21,7 @@ mod exports;
 pub mod il2cpp;
 pub mod json;
 pub mod nplayer;
+pub mod riders;
 pub mod rules;
 pub mod steam_session;
 pub mod testmode;

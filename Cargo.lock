@@ -11,7 +11,7 @@ dependencies = [
 
 [[package]]
 name = "kmp-loader"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "kmp-net",
 ]
