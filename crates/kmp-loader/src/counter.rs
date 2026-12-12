@@ -610,10 +610,12 @@ pub fn layout(cells: &[(i32, i32, i32)], glyph_h: i32) -> (Vec<CellPos>, (i32, i
 // ------------------------------------------------------------------ backdrop
 
 /// Full darkness reaches this far past the counts, then fades to nothing over `BACK_FADE`.
-const BACK_PAD: i32 = 6;
-const BACK_FADE: i32 = 30;
+const BACK_PAD: i32 = 4;
+const BACK_FADE: i32 = 48;
+/// Near black, a touch blue like the game's night: the text outline's brown lit up dark scenes.
+const BACK_TONE: [u8; 3] = [6, 7, 11];
 /// Opacity in the middle (of 255).
-const BACK_ALPHA: f32 = 190.0;
+const BACK_ALPHA: f32 = 240.0;
 /// The block's size is rounded up to this, so a digit more does not mean a new picture.
 const BACK_STEP: i32 = 16;
 
@@ -630,8 +632,7 @@ fn back_alpha(x: i32, y: i32, w: i32, h: i32) -> u8 {
 /// The backdrop on screen: (width, height, GC handle of its Sprite).
 static BACK: Mutex<Option<(i32, i32, usize)>> = Mutex::new(None);
 
-/// The backdrop for a `bw` x `bh` block: our own picture, one texel per game pixel, in the dark
-/// tone of the game's own text outline. Returns it with its size, and the one it replaces (to be
+/// The backdrop for a `bw` x `bh` block: our own picture, one texel per game pixel. Returns it with its size, and the one it replaces (to be
 /// freed once the new one is on screen).
 unsafe fn ensure_back(rt: &Runtime, bw: i32, bh: i32) -> Result<(Ptr, i32, i32, Option<Ptr>), String> {
     let up = |v: i32| (v + BACK_STEP - 1) / BACK_STEP * BACK_STEP + 2 * (BACK_PAD + BACK_FADE);
@@ -647,8 +648,7 @@ unsafe fn ensure_back(rt: &Runtime, bw: i32, bh: i32) -> Result<(Ptr, i32, i32, 
         *g = None;
         old = Some(s);
     }
-    let dark = overlay::text_palette(rt).1.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
-    let px: Vec<[u8; 4]> = (0..h).flat_map(|y| (0..w).map(move |x| [dark[0], dark[1], dark[2], back_alpha(x, y, w, h)])).collect();
+    let px: Vec<[u8; 4]> = (0..h).flat_map(|y| (0..w).map(move |x| [BACK_TONE[0], BACK_TONE[1], BACK_TONE[2], back_alpha(x, y, w, h)])).collect();
     let s = overlay::sprite_from_soft_pixels(rt, "kmp counter backdrop", w, h, &px)?;
     *g = Some((w, h, (rt.api.il2cpp_gchandle_new)(s, false)));
     Ok((s, w, h, old))
@@ -910,7 +910,7 @@ mod tests {
 
     #[test]
     fn the_backdrop_is_even_inside_and_gone_at_the_rim() {
-        let (w, h) = (140, 100);
+        let (w, h) = (180, 140);
         assert_eq!(back_alpha(w / 2, h / 2, w, h), BACK_ALPHA as u8);
         assert_eq!(back_alpha(BACK_FADE, BACK_FADE, w, h), BACK_ALPHA as u8, "the counts' corner is fully dark");
         for x in 0..w {
