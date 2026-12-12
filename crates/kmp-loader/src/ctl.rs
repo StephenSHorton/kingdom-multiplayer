@@ -83,7 +83,11 @@ fn note(msg: &str) {
     crate::log::write("INFO", format_args!("{msg}"));
 }
 #[cfg(test)]
-fn note(_: &str) {}
+static NOTES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+#[cfg(test)]
+fn note(msg: &str) {
+    lock(&NOTES).push(msg.to_string());
+}
 
 // ------------------------------------------------------------------ command table
 
@@ -222,8 +226,11 @@ fn random_token() -> String {
 }
 
 /// Writes the token to `<dir>/ctl-token.txt` for local clients (agents, the rig).
-pub fn write_token_file(dir: &Path) -> std::io::Result<PathBuf> {
+/// Also writes `<dir>/ctl-token-<port>.txt`: two instances outside the rig share one home, and the
+/// second launch overwrites `ctl-token.txt`, so the per-port file is the one that always matches.
+pub fn write_token_file(dir: &Path, port: u16) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join(format!("ctl-token-{port}.txt")), token())?;
     let p = dir.join(TOKEN_FILE);
     std::fs::write(&p, token())?;
     Ok(p)
@@ -325,6 +332,12 @@ fn dispatch(req: &Json) -> Json {
     let Some(c) = find(name) else {
         return Json::obj().with("ok", false).with("error", format!("unknown command '{name}'"));
     };
+    // A line that names its source (`"src": "rig"` from `kmp-rig mcp`) is logged like REST and
+    // MCP calls; plain lines (recipes, drive.py) stay unlogged so kmp.log is unchanged for them.
+    if let Some(src) = req.str("src") {
+        let src: String = src.chars().filter(|c| c.is_ascii_graphic()).take(40).collect();
+        note(&format!("ctl {src}: {}", full_name(&c)));
+    }
     run_command(c, req)
 }
 
@@ -707,6 +720,15 @@ mod tests {
         let c = find("t_ns_none").unwrap();
         assert_eq!(full_name(&c), "t_ns_none");
         assert_eq!(input_schema(&c).str("type"), Some("object"));
+    }
+
+    #[test]
+    fn line_with_src_is_logged_and_plain_lines_are_not() {
+        register(Command { name: "t_src", main_thread: false, handler: echo, help: "x" });
+        assert_eq!(handle_line(r#"{"cmd":"t_src","id":2,"src":"rig","x":"a"}"#).dump(), r#"{"id":2,"ok":true,"echo":"a"}"#);
+        assert_eq!(handle_line(r#"{"cmd":"t_src","id":3,"x":"b"}"#).dump(), r#"{"id":3,"ok":true,"echo":"b"}"#);
+        let notes: Vec<String> = lock(&NOTES).iter().filter(|n| n.ends_with(": t_src")).cloned().collect();
+        assert_eq!(notes, vec!["ctl rig: t_src".to_string()]);
     }
 
     #[test]

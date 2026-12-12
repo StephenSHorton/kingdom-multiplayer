@@ -221,10 +221,12 @@ impl RigTools {
             Ok(v) => v,
             Err(e) => return ToolResult::err(e),
         };
-        let mut req = Json::obj().with("cmd", name);
+        // `src` makes the loader log the call as coming from the rig (ECOSYSTEM 2.3); loaders that
+        // predate it ignore the extra key.
+        let mut req = Json::obj().with("cmd", name).with("src", "rig");
         if let Json::Obj(m) = args {
             for (k, v) in m {
-                if k != "cmd" && k != "instance" {
+                if k != "cmd" && k != "instance" && k != "src" {
                     req.set(k, v.clone());
                 }
             }
@@ -777,7 +779,7 @@ mod tests {
         let res = result(&r[3]);
         let Some(Json::Arr(reps)) = res.get("structuredContent").unwrap().get("replies") else { panic!("{}", res.dump()) };
         assert_eq!(reps.len(), 2);
-        assert!(seen0.lock().unwrap().iter().any(|l| l == r#"{"cmd":"move","dx":5,"timeout_ms":100}"#), "{:?}", seen0.lock().unwrap());
+        assert!(seen0.lock().unwrap().iter().any(|l| l == r#"{"cmd":"move","src":"rig","dx":5,"timeout_ms":100}"#), "{:?}", seen0.lock().unwrap());
         assert!(seen1.lock().unwrap().iter().any(|l| l.starts_with(r#"{"cmd":"move""#)));
         // a ctl failure is a tool error, not a protocol error
         assert_eq!(result(&r[4]).bool("isError"), Some(true));
@@ -786,7 +788,7 @@ mod tests {
         assert!(result(&r[5]).get("content").unwrap().dump().contains("slot: required"));
         assert_eq!(seen0.lock().unwrap().iter().filter(|l| l.contains("crownloss")).count(), 1);
         assert_eq!(result(&r[6]).bool("isError"), Some(true));
-        assert!(seen0.lock().unwrap().iter().any(|l| l == r#"{"cmd":"brandnew","a":1}"#));
+        assert!(seen0.lock().unwrap().iter().any(|l| l == r#"{"cmd":"brandnew","src":"rig","a":1}"#));
         let _ = std::fs::remove_dir_all(&run);
     }
 
