@@ -6,6 +6,9 @@ use crate::limits::{channel, Reliability, CHANNEL_COUNT};
 use crate::wire::{kind, Envelope, MAX_HELLO, MAX_PAYLOAD};
 use std::collections::HashMap;
 
+/// Largest MOD_STATE payload (mod id header included).
+pub const MAX_MOD_STATE: usize = crate::limits::MAX_UNRELIABLE - crate::wire::HEADER_LEN - crate::mux::FWD_HEADER;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rate {
     pub msgs_per_s: f64,
@@ -58,6 +61,11 @@ impl Default for Rules {
         add(kind::GAME, channel::GAME, R, MAX_PAYLOAD, true, true, Rate::new(4000.0, 8000.0, 8e6, 16e6));
         add(kind::BULK, channel::BULK, R, MAX_PAYLOAD, true, true, Rate::new(500.0, 1000.0, 128e6, 256e6));
         add(kind::STATE, channel::STATE, U, crate::limits::MAX_UNRELIABLE - crate::wire::HEADER_LEN, true, true, Rate::new(500.0, 1000.0, 2e6, 4e6));
+        // Mod channels: both carry `mod id str | body` (wire::encode_mod_msg).
+        add(kind::MOD_RELIABLE, channel::BULK, R, MAX_PAYLOAD, true, true, Rate::new(500.0, 1000.0, 16e6, 32e6));
+        // Host -> clients only. The cap leaves room for the mux forward header, so a message to a
+        // second copy forwarded through another client still fits one datagram.
+        add(kind::MOD_STATE, channel::STATE, U, MAX_MOD_STATE, false, true, Rate::new(200.0, 400.0, 1e6, 2e6));
         r
     }
 }

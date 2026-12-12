@@ -11,7 +11,8 @@ pub const MAX_PAYLOAD: usize = MAX_MESSAGE - HEADER_LEN;
 
 /// Our session protocol version (the handshake's `proto`). Bump on any wire change.
 /// 2: forward frames (mux.rs) for a second game copy per PC.
-pub const PROTO: u16 = 2;
+/// 3: mods list + hash in HELLO and WELCOME, mod channel kinds MOD_RELIABLE / MOD_STATE.
+pub const PROTO: u16 = 3;
 
 /// The game's `NetworkBigBoss.NetworkProtocolVersion` on build 27314101 (vanilla handshake).
 pub const VANILLA_GAME_PROTO: i32 = 9;
@@ -43,6 +44,10 @@ pub mod kind {
     pub const BULK: u8 = 33;
     /// Unreliable state, e.g. monarch positions (STATE channel).
     pub const STATE: u8 = 34;
+    /// Mod channel, reliable ordered (BULK channel), both directions. Payload: [`encode_mod_msg`].
+    pub const MOD_RELIABLE: u8 = 35;
+    /// Mod channel, latest value (STATE channel, unreliable), host -> clients only.
+    pub const MOD_STATE: u8 = 36;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,8 +139,59 @@ fn put_str(v: &mut Vec<u8>, s: &str) {
 
 // ---- handshake -------------------------------------------------------------------
 
+/// Most mods one peer may list in the handshake.
+pub const MAX_MODS: usize = 32;
+/// Largest encoded [`ModList`].
+pub const MAX_MODLIST: usize = 32 + 1 + MAX_MODS * (2 * 256);
 /// Largest HELLO payload the host accepts before the peer is admitted.
-pub const MAX_HELLO: usize = 2 + 32 + 1 + 255 + 1 + 255;
+pub const MAX_HELLO: usize = 2 + 32 + 1 + 255 + 1 + 255 + MAX_MODLIST;
+
+/// One mod a peer runs, as it says in the handshake.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ModEntry {
+    pub id: String,
+    pub version: String,
+}
+
+/// The mods a peer runs and their hash (computed by the sender; kmp-net only carries it).
+/// Encoded: `hash [32] | count u8 | (id str | version str) * count`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModList {
+    pub hash: [u8; 32],
+    pub mods: Vec<ModEntry>,
+}
+
+impl ModList {
+    fn put(&self, v: &mut Vec<u8>) {
+        v.extend_from_slice(&self.hash);
+        let n = self.mods.len().min(MAX_MODS);
+        v.push(n as u8);
+        for m in &self.mods[..n] {
+            put_str(v, &m.id);
+            put_str(v, &m.version);
+        }
+    }
+    fn read(r: &mut R) -> Result<Self, DecodeError> {
+        let hash = r.take(32)?.try_into().unwrap();
+        let n = r.u8()? as usize;
+        if n > MAX_MODS {
+            return Err(DecodeError::Malformed);
+        }
+        let mut mods = Vec::with_capacity(n);
+        for _ in 0..n {
+            let id = r.str()?;
+            let version = r.str()?;
+            mods.push(ModEntry { id, version });
+        }
+        Ok(ModList { hash, mods })
+    }
+}
+
+/// The `proto` field of a HELLO payload, read before anything else so a peer on another
+/// protocol (another HELLO layout) is refused as `Protocol`, not as `Malformed`.
+pub fn peek_proto(hello_payload: &[u8]) -> Option<u16> {
+    (hello_payload.len() >= 2).then(|| u16::from_le_bytes([hello_payload[0], hello_payload[1]]))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hello {
@@ -145,6 +201,8 @@ pub struct Hello {
     pub mod_version: String,
     /// Display name (informational; never used for identity).
     pub name: String,
+    /// The mods this peer runs (PROTO 3).
+    pub mods: ModList,
 }
 
 impl Hello {
@@ -154,6 +212,7 @@ impl Hello {
         v.extend_from_slice(&self.game_build_hash);
         put_str(&mut v, &self.mod_version);
         put_str(&mut v, &self.name);
+        self.mods.put(&mut v);
         v
     }
     pub fn decode(b: &[u8]) -> Result<Self, DecodeError> {
@@ -162,8 +221,9 @@ impl Hello {
         let game_build_hash = r.take(32)?.try_into().unwrap();
         let mod_version = r.str()?;
         let name = r.str()?;
+        let mods = ModList::read(&mut r)?;
         r.end()?;
-        Ok(Hello { proto, game_build_hash, mod_version, name })
+        Ok(Hello { proto, game_build_hash, mod_version, name, mods })
     }
 }
 
@@ -180,6 +240,8 @@ pub struct Welcome {
     pub max_peers: u16,
     /// Everyone already in the session, host included.
     pub peers: Vec<PeerEntry>,
+    /// The mods the host runs (PROTO 3).
+    pub host_mods: ModList,
 }
 
 impl Welcome {
@@ -193,6 +255,7 @@ impl Welcome {
             v.extend_from_slice(&p.peer.to_le_bytes());
             put_str(&mut v, &p.name);
         }
+        self.host_mods.put(&mut v);
         v
     }
     pub fn decode(b: &[u8]) -> Result<Self, DecodeError> {
@@ -207,8 +270,9 @@ impl Welcome {
             let name = r.str()?;
             peers.push(PeerEntry { peer, name });
         }
+        let host_mods = ModList::read(&mut r)?;
         r.end()?;
-        Ok(Welcome { peer, session, max_peers, peers })
+        Ok(Welcome { peer, session, max_peers, peers, host_mods })
     }
 }
 
@@ -279,6 +343,23 @@ pub fn decode_peer_joined(b: &[u8]) -> Result<PeerEntry, DecodeError> {
     r.end()?;
     Ok(PeerEntry { peer, name })
 }
+/// MOD_RELIABLE / MOD_STATE payload: `mod id str | body`. The id is a string, not an index
+/// into a shared list, because peers with different mod lists may share a session.
+pub fn encode_mod_msg(mod_id: &str, body: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(1 + mod_id.len() + body.len());
+    put_str(&mut v, mod_id);
+    v.extend_from_slice(body);
+    v
+}
+/// `(mod id, body)` of a MOD_RELIABLE / MOD_STATE payload.
+pub fn decode_mod_msg(b: &[u8]) -> Result<(String, &[u8]), DecodeError> {
+    let mut r = R(b);
+    let id = r.str()?;
+    if id.is_empty() {
+        return Err(DecodeError::Malformed);
+    }
+    Ok((id, r.0))
+}
 pub fn decode_u16(b: &[u8]) -> Result<u16, DecodeError> {
     let mut r = R(b);
     let v = r.u16()?;
@@ -316,10 +397,11 @@ mod tests {
 
     #[test]
     fn handshake_roundtrip() {
-        let h = Hello { proto: PROTO, game_build_hash: [7; 32], mod_version: "0.1.0".into(), name: "Ünïcode".into() };
+        let mods = ModList { hash: [3; 32], mods: vec![ModEntry { id: "counter".into(), version: "0.2.0".into() }] };
+        let h = Hello { proto: PROTO, game_build_hash: [7; 32], mod_version: "0.1.0".into(), name: "Ünïcode".into(), mods: mods.clone() };
         assert_eq!(Hello::decode(&h.encode()).unwrap(), h);
         assert!(h.encode().len() <= MAX_HELLO);
-        let w = Welcome { peer: 3, session: 99, max_peers: 8, peers: vec![PeerEntry { peer: 1, name: "host".into() }] };
+        let w = Welcome { peer: 3, session: 99, max_peers: 8, peers: vec![PeerEntry { peer: 1, name: "host".into() }], host_mods: mods };
         assert_eq!(Welcome::decode(&w.encode()).unwrap(), w);
         let r = Reject { reason: RejectReason::Full, detail: "full".into() };
         assert_eq!(Reject::decode(&r.encode()).unwrap(), r);
@@ -329,6 +411,44 @@ mod tests {
         assert!(Hello::decode(&e).is_err());
         assert!(Hello::decode(&h.encode()[..10]).is_err());
         assert_eq!(RejectReason::from_u8(200), RejectReason::Unknown);
+    }
+
+    #[test]
+    fn full_mod_list_fits_and_too_many_is_malformed() {
+        let long = "m".repeat(300);
+        let mods = ModList { hash: [1; 32], mods: (0..MAX_MODS + 5).map(|i| ModEntry { id: format!("{long}{i}"), version: long.clone() }).collect() };
+        let h = Hello { proto: PROTO, game_build_hash: [0; 32], mod_version: long.clone(), name: long.clone(), mods };
+        let e = h.encode();
+        assert!(e.len() <= MAX_HELLO, "{} > {}", e.len(), MAX_HELLO);
+        // The encoder keeps the first MAX_MODS.
+        assert_eq!(Hello::decode(&e).unwrap().mods.mods.len(), MAX_MODS);
+        // A count above MAX_MODS on the wire is refused.
+        let mut bad = Hello { proto: PROTO, game_build_hash: [0; 32], mod_version: String::new(), name: String::new(), mods: ModList::default() }.encode();
+        let at = bad.len() - 1;
+        bad[at] = (MAX_MODS + 1) as u8;
+        assert!(Hello::decode(&bad).is_err());
+    }
+
+    #[test]
+    fn proto_is_readable_from_any_hello_layout() {
+        // A PROTO 2 HELLO (no mod list) still shows its proto.
+        let mut old = 2u16.to_le_bytes().to_vec();
+        old.extend_from_slice(&[0; 32]);
+        put_str(&mut old, "0.2.0");
+        put_str(&mut old, "old");
+        assert_eq!(peek_proto(&old), Some(2));
+        assert!(Hello::decode(&old).is_err());
+        assert_eq!(peek_proto(&[1]), None);
+    }
+
+    #[test]
+    fn mod_messages_roundtrip() {
+        let b = encode_mod_msg("counter", b"\x01\x02");
+        assert_eq!(decode_mod_msg(&b).unwrap(), ("counter".to_string(), &b"\x01\x02"[..]));
+        assert_eq!(decode_mod_msg(&encode_mod_msg("x", b"")).unwrap().1, b"");
+        assert!(decode_mod_msg(&[]).is_err());
+        assert!(decode_mod_msg(&[0, 1]).is_err(), "empty id");
+        assert!(decode_mod_msg(&[5, b'a']).is_err(), "short id");
     }
 
     #[test]

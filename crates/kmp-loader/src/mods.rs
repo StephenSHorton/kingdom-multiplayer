@@ -63,6 +63,11 @@ pub trait Mod: Sync {
     fn deps(&self) -> &'static [Dep] {
         &[]
     }
+    /// Whether the mod is in the kmp handshake's mods list (R7). Local tools that never touch
+    /// shared state (the debug mod) say false, like ECOSYSTEM 2.5's `local_only`.
+    fn in_handshake(&self) -> bool {
+        true
+    }
     /// Main thread, after il2cpp is up and before game code runs. `Err` = failed (logged by the mod).
     unsafe fn on_load(&self, cx: &LoadCx) -> Result<Loaded, String>;
     /// Main thread, every pumped frame, only while the mod is on.
@@ -283,6 +288,11 @@ fn load_in_order(mods: &[&'static dyn Mod], enabled: impl Fn(&str) -> bool, mut 
     Ok(done)
 }
 
+/// `(id, version)` of every mod that is on and takes part in the handshake, in load order.
+pub fn handshake_mods() -> Vec<(&'static str, &'static str)> {
+    LOADED.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|e| e.state == State::On && e.m.in_handshake()).map(|e| (e.m.id(), e.m.version())).collect()
+}
+
 pub fn is_on(id: &str) -> bool {
     LOADED.lock().unwrap_or_else(|p| p.into_inner()).iter().any(|e| e.m.id() == id && e.state == State::On)
 }
@@ -298,7 +308,7 @@ pub unsafe fn tick(rt: &Runtime) {
 // ------------------------------------------------------------------ ctl
 
 pub fn register_commands() {
-    crate::ctl::register(crate::ctl::Command { name: "mods", main_thread: false, handler: cmd_mods, help: "mod list in load order: id, version, state (on/off/failed/disabled/skipped), detail, deps, hook targets per mod; total and shared hook targets" });
+    crate::ctl::register(crate::ctl::Command { name: "mods", main_thread: false, handler: cmd_mods, help: "mod list in load order: id, version, state (on/off/failed/disabled/skipped), detail, deps, hook targets per mod; total and shared hook targets; net: our handshake mods list + hash, each peer's (host) or the host's (client) with the differences by name, mod channel counters" });
 }
 
 fn cmd_mods(_: &Json) -> Json {
@@ -323,6 +333,7 @@ fn cmd_mods(_: &Json) -> Json {
         .with("hook_targets", chains.len())
         .with("shared_targets", crate::detour::chain::shared_targets())
         .with("players", crate::players::players().count())
+        .with("net", crate::modnet::status_json())
 }
 
 #[cfg(test)]

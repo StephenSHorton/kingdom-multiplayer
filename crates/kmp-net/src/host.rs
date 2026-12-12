@@ -6,12 +6,13 @@ use crate::rng::Rng;
 use crate::session::{LeaveReason, SessionConfig, SessionError, Target};
 use crate::transport::{ConnId, Transport, TransportEvent};
 use crate::validate::{PeerValidator, SeqOut, Verdict, Violation};
-use crate::wire::{self, kind, Hello, PeerEntry, PeerId, Reject, RejectReason, Welcome, HOST_PEER, MAX_HELLO};
+use crate::wire::{self, kind, Hello, ModList, PeerEntry, PeerId, Reject, RejectReason, Welcome, HOST_PEER, MAX_HELLO};
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostEvent {
-    PeerJoined { peer: PeerId, name: String, mod_version: String },
+    /// `mods`: what the peer says it runs (PROTO 3). A different list never refuses the join.
+    PeerJoined { peer: PeerId, name: String, mod_version: String, mods: ModList },
     PeerLeft { peer: PeerId, reason: LeaveReason },
     /// An application message from a joined peer. `from` comes from the connection.
     Message { from: PeerId, kind: u8, payload: Vec<u8> },
@@ -33,6 +34,7 @@ struct Peer {
     state: State,
     name: String,
     mod_version: String,
+    mods: ModList,
     caught_up: bool,
     last_recv: u64,
     last_ping: u64,
@@ -47,6 +49,7 @@ pub struct PeerInfo {
     pub peer: PeerId,
     pub name: String,
     pub mod_version: String,
+    pub mods: ModList,
     pub caught_up: bool,
     pub rtt_ms: Option<u64>,
 }
@@ -111,7 +114,7 @@ impl<T: Transport> HostSession<T> {
             .values()
             .filter_map(|c| self.peers.get(c))
             .filter(|p| p.state == State::Joined)
-            .map(|p| PeerInfo { peer: p.id, name: p.name.clone(), mod_version: p.mod_version.clone(), caught_up: p.caught_up, rtt_ms: p.rtt_ms })
+            .map(|p| PeerInfo { peer: p.id, name: p.name.clone(), mod_version: p.mod_version.clone(), mods: p.mods.clone(), caught_up: p.caught_up, rtt_ms: p.rtt_ms })
             .collect()
     }
 
@@ -274,11 +277,16 @@ impl<T: Transport> HostSession<T> {
         if env.kind != kind::HELLO || ch != channel::CONTROL || rel != Reliability::ReliableOrdered || env.session != 0 || env.seq != 0 || env.payload.len() > MAX_HELLO {
             return self.reject(c, RejectReason::Malformed, "expected hello");
         }
+        // The proto first: another protocol may lay HELLO out differently (PROTO 3 added the
+        // mods list), and such a peer must hear Protocol, not Malformed.
+        let mine = self.cfg.identity.proto;
+        match wire::peek_proto(env.payload) {
+            Some(p) if p != mine => return self.reject(c, RejectReason::Protocol, &format!("proto {p} != {mine}")),
+            None => return self.reject(c, RejectReason::Malformed, "bad hello"),
+            _ => {}
+        }
         let Ok(h) = Hello::decode(env.payload) else { return self.reject(c, RejectReason::Malformed, "bad hello") };
         let me = &self.cfg.identity;
-        if h.proto != me.proto {
-            return self.reject(c, RejectReason::Protocol, &format!("proto {} != {}", h.proto, me.proto));
-        }
         if h.game_build_hash != me.game_build_hash {
             return self.reject(c, RejectReason::GameBuild, "game build differs");
         }
@@ -305,15 +313,16 @@ impl<T: Transport> HostSession<T> {
             p.state = State::Joined;
             p.name = h.name.clone();
             p.mod_version = h.mod_version.clone();
+            p.mods = h.mods.clone();
             p.caught_up = false;
             p.last_ping = self.now;
             p.val.accept_hello();
         }
         self.by_id.insert(id, c);
-        let w = Welcome { peer: id, session: self.session, max_peers: self.max_peers, peers: list };
+        let w = Welcome { peer: id, session: self.session, max_peers: self.max_peers, peers: list, host_mods: self.cfg.identity.mods.clone() };
         self.send_internal(c, kind::WELCOME, &w.encode());
         self.broadcast_internal(kind::PEER_JOINED, &wire::encode_peer_joined(&PeerEntry { peer: id, name: h.name.clone() }), Some(c));
-        self.events.push(HostEvent::PeerJoined { peer: id, name: h.name, mod_version: h.mod_version });
+        self.events.push(HostEvent::PeerJoined { peer: id, name: h.name, mod_version: h.mod_version, mods: h.mods });
     }
 
     fn on_message(&mut self, c: ConnId, ch: u8, rel: Reliability, data: Vec<u8>) {
@@ -368,6 +377,7 @@ impl<T: Transport> HostSession<T> {
                         state: State::Handshaking { since: now },
                         name: String::new(),
                         mod_version: String::new(),
+                        mods: ModList::default(),
                         caught_up: false,
                         last_recv: now,
                         last_ping: now,

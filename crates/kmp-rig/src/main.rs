@@ -111,6 +111,23 @@ struct LaunchOpts {
     /// `local_port` per instance (kmp.toml); instances past the list get 0 (off), so rig runs
     /// never use the players' default port.
     local_ports: Vec<u16>,
+    /// `[mods] <id> = false` per instance (`--mods-off 1:riders,2:counter`): peers with different
+    /// mod lists, for the handshake's mods log (R7).
+    mods_off: Vec<(usize, String)>,
+}
+
+fn parse_mods_off(v: Option<&str>) -> Result<Vec<(usize, String)>, String> {
+    let mut out = Vec::new();
+    for e in v.unwrap_or("").split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let (i, id) = e.split_once(':').ok_or_else(|| format!("bad --mods-off entry '{e}' (want <instance>:<mod id>)"))?;
+        let i = i.trim().parse::<usize>().map_err(|_| format!("bad --mods-off instance in '{e}'"))?;
+        let id = id.trim();
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return Err(format!("bad --mods-off mod id in '{e}'"));
+        }
+        out.push((i, id.to_string()));
+    }
+    Ok(out)
 }
 
 fn parse_list<T: std::str::FromStr>(v: Option<&str>, name: &str) -> Result<Vec<T>, String> {
@@ -134,6 +151,7 @@ fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
         profile_prefix: opt(args, "--profile-prefix").unwrap_or("rig").to_string(),
         second_copy: parse_list(opt(args, "--second-copy"), "--second-copy")?,
         local_ports: parse_list(opt(args, "--local-ports"), "--local-ports")?,
+        mods_off: parse_mods_off(opt(args, "--mods-off"))?,
         dll: match opt(args, "--dll") {
             Some(p) => {
                 let p = std::fs::canonicalize(p).map_err(|e| format!("--dll {p}: {e}"))?;
@@ -160,6 +178,9 @@ fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
     }
     if o.local_ports.len() > o.count {
         return Err("--local-ports: more entries than instances".into());
+    }
+    if let Some((i, _)) = o.mods_off.iter().find(|(i, _)| *i >= o.count) {
+        return Err(format!("--mods-off {i}: no such instance (count {})", o.count));
     }
     Ok(o)
 }
@@ -196,6 +217,10 @@ fn launch_args(o: &LaunchOpts, run: &Path) -> Vec<String> {
         v.push("--local-ports".into());
         v.push(o.local_ports.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(","));
     }
+    if !o.mods_off.is_empty() {
+        v.push("--mods-off".into());
+        v.push(o.mods_off.iter().map(|(i, id)| format!("{i}:{id}")).collect::<Vec<_>>().join(","));
+    }
     if let Some(d) = &o.dll {
         v.push("--dll".into());
         v.push(d.to_string_lossy().into_owned());
@@ -208,10 +233,25 @@ fn steam_dll_sha() -> String {
 }
 
 fn new_run_dir() -> PathBuf {
-    let t = now_unix();
-    let d = state::rig_root().join(format!("run-{t}"));
-    let _ = std::fs::create_dir_all(&d);
-    d
+    new_run_dir_in(&state::rig_root(), now_unix())
+}
+
+/// A run folder no other launch has: `run-<unix>`, or `run-<unix>-<n>` when another launcher took
+/// that second. The folder is created exclusively (`create_dir`, not `create_dir_all`): two agents
+/// launching in the same second used to share one folder, and the loser's supervisor, failing on
+/// the rig mutex, overwrote the winner's state.txt (phase failed, no instances), so the winner's
+/// `kmp-rig status` / `kill` lost track of its own game (seen live 2026-12-12).
+fn new_run_dir_in(root: &Path, t: u64) -> PathBuf {
+    let _ = std::fs::create_dir_all(root);
+    for n in 1..1000u32 {
+        let d = if n == 1 { root.join(format!("run-{t}")) } else { root.join(format!("run-{t}-{n}")) };
+        match std::fs::create_dir(&d) {
+            Ok(()) => return d,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return d,
+        }
+    }
+    root.join(format!("run-{t}-{}", std::process::id()))
 }
 
 // ------------------------------------------------------------------ launch (client side)
@@ -544,6 +584,13 @@ fn supervise(o: &LaunchOpts, run: &Path) -> i32 {
             toml.push_str(&format!("max_players = {}\n", o.max_players));
         }
         toml.push_str(&format!("local_port = {}\n", o.local_ports.get(k).copied().unwrap_or(0)));
+        let off: Vec<&str> = o.mods_off.iter().filter(|(i, _)| *i == k).map(|(_, id)| id.as_str()).collect();
+        if !off.is_empty() {
+            toml.push_str("[mods]\n");
+            for id in &off {
+                toml.push_str(&format!("{id} = false\n"));
+            }
+        }
         let second = o.second_copy.contains(&k);
         let _ = std::fs::write(home.join("kmp.toml"), toml);
         let port = o.base_port + k as u16;
@@ -939,6 +986,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn run_dirs_in_the_same_second_are_distinct() {
+        let root = std::env::temp_dir().join(format!("kmp-rig-rundir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let a = new_run_dir_in(&root, 1797073995);
+        let b = new_run_dir_in(&root, 1797073995);
+        let c = new_run_dir_in(&root, 1797073995);
+        assert_eq!(a, root.join("run-1797073995"));
+        assert_eq!(b, root.join("run-1797073995-2"));
+        assert_eq!(c, root.join("run-1797073995-3"));
+        assert!(a.is_dir() && b.is_dir() && c.is_dir());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn known_builds_listed_for_the_rig() {
         let b = known_game_builds(KNOWN_BUILDS);
         assert!(!b.is_empty());
@@ -964,5 +1025,17 @@ mod tests {
         assert!(parse_launch(&args("--count 2 --second-copy 2")).is_err());
         assert!(parse_launch(&args("--count 2 --local-ports 1,2,3")).is_err());
         assert!(parse_launch(&args("--count 2 --local-ports 1,x")).is_err());
+    }
+
+    #[test]
+    fn mods_off_parses_and_round_trips_to_the_supervisor() {
+        let o = parse_launch(&args("--count 3 --mods-off 1:riders,2:counter,2:coop-rules")).unwrap();
+        assert_eq!(o.mods_off, vec![(1, "riders".to_string()), (2, "counter".to_string()), (2, "coop-rules".to_string())]);
+        let back = parse_launch(&launch_args(&o, Path::new("x"))[1..]).unwrap();
+        assert_eq!(back.mods_off, o.mods_off);
+        assert!(parse_launch(&args("--count 2")).unwrap().mods_off.is_empty());
+        assert!(parse_launch(&args("--count 2 --mods-off 2:riders")).is_err());
+        assert!(parse_launch(&args("--count 2 --mods-off riders")).is_err());
+        assert!(parse_launch(&args("--count 2 --mods-off 1:a=b")).is_err());
     }
 }

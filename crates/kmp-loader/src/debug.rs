@@ -30,6 +30,10 @@ impl crate::mods::Mod for DebugMod {
     fn id(&self) -> &'static str {
         ID
     }
+    /// A local test tool: not in the handshake's mods list.
+    fn in_handshake(&self) -> bool {
+        false
+    }
     unsafe fn on_load(&self, cx: &crate::mods::LoadCx) -> Result<crate::mods::Loaded, String> {
         use crate::mods::Loaded;
         if !cx.layout_ok {

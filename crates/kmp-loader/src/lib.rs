@@ -24,6 +24,7 @@ pub mod il2cpp;
 /// JSON lives in its own crate (kmp-json) so the rig and the MCP views share it.
 pub use kmp_json as json;
 pub mod mods;
+pub mod modnet;
 pub mod nplayer;
 pub mod overlay;
 pub mod players;
