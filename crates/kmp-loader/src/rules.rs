@@ -775,7 +775,7 @@ fn err(e: impl Into<String>) -> Json {
 fn register_commands() {
     for c in [
         Command { name: "rules", main_thread: true, handler: cmd_rules, help: "{set?:{key:value}, force_n?}: M6 rules state (config, session players, wave factors, crowns, has_lost, counters); set changes the runtime config (keys as in kmp.toml without the section)" },
-        Command { name: "wavecalc", main_thread: true, handler: cmd_wavecalc, help: "{players?:[1,3], name?}: builds the same wave with EnemyManager.GetEnemies for each player count (no spawn) and lists the enemies per type" },
+        Command { name: "wavecalc", main_thread: true, handler: cmd_wavecalc, help: "{players?:[1,3], name?, director?:{n?, tier?, power?}}: builds the same wave with EnemyManager.GetEnemies for each player count (no spawn) and lists the enemies per type; with director (mod on) prices tonight's scheduled wave with the threat director's product and shows the plan it would make (dry run)" },
         Command { name: "wavespawn", main_thread: true, handler: cmd_wavespawn, help: "{name?}: spawns a wave now (EnemyManager.SpawnWaveImmediate; debug wave or the named/first regular wave)" },
         Command { name: "crownloss", main_thread: true, handler: cmd_crownloss, help: "{slot, phase: drop|steal}: host only. drop = the slot's monarch loses its crown (Player.LoseCrownDebug); steal = FORCED: a foe takes the nearest dropped crown (set_heldByFoe) and the game's Enemy.HandleCrownLoss runs" },
         Command { name: "boat", main_thread: true, handler: cmd_boat, help: "{force_boat?}: every BoatSailPosition: sail x, pay distance, per-slot distance, vanilla and ruled CanPay(host)" },

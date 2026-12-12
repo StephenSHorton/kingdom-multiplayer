@@ -544,6 +544,9 @@ struct Campaign {
     snap: Option<Snap>,
     dirty: bool,
     land: Option<i32>,
+    /// `CampaignSaveData.reign` the counters belong to (a lost crown starts a new reign and its
+    /// day count from 1 again).
+    reign: i32,
 }
 
 /// Tonight's frozen plan and what happened to it.
@@ -942,6 +945,7 @@ fn camp_json(c: &Campaign) -> Json {
         .with("tier_name", c.tier.name())
         .with("seed", format!("{:016x}", c.seed))
         .with("last_n", c.last_n)
+        .with("reign", c.reign)
         .with("ema", c.ema.value.map(fin))
         .with("rhythm", rhythm_json(&c.rhythm))
         .with("seen", c.seen.iter().map(|k| Json::from(kind_name(*k))).collect::<Vec<_>>())
@@ -967,6 +971,7 @@ fn camp_from(j: &Json, key: &str, s: &Settings) -> Campaign {
         snap: None,
         dirty: false,
         land: None,
+        reign: j.num("reign").map(|x| x as i32).unwrap_or(0),
     }
 }
 
@@ -1002,7 +1007,20 @@ fn new_campaign(key: &str, s: &Settings, tier: TierId) -> Campaign {
         snap: None,
         dirty: true,
         land: None,
+        reign: 0,
     }
+}
+
+/// A sidecar left by an older campaign in the same save slot: the campaign key is the slot's
+/// start day of year and biome (`CampaignSaveData.realStartDateTime` is a day number, not a
+/// time), so a slot restarted on the same day finds the old file. Its counters are then ahead of
+/// the game's: a later reign, or the same reign further on than today.
+/// Nights a sidecar may be ahead of the game and still belong to it: it is written at dawn as
+/// well as after a game save, so a reloaded save can be a little behind it.
+pub const STALE_SLACK: u32 = 3;
+
+pub fn stale_sidecar(saved_reign: i32, saved_n: u32, reign: i32, n: u32) -> bool {
+    saved_reign > reign || (saved_reign == reign && saved_n > n + STALE_SLACK)
 }
 
 const PROFILE_KEY: &str = "profile";
@@ -1412,7 +1430,7 @@ unsafe fn tonight_wave(rt: &Runtime) -> Result<TonightWave, String> {
             return Ok(TonightWave { wave, name: wave_name(rt, wave), td, md, days, sides, wtype: rt.get_field::<i32>(wave, "type").unwrap_or(-1), from, today });
         }
     }
-    Err(format!("no wave event for today (scheduler day {sched:?}, island day {island:?}, {} events)", evs.len()))
+    Err(format!("no wave event for today (scheduler day {sched:?}, island day {island:?})"))
 }
 
 /// Dry run of `GetEnemies` (product and seeded rolls as at dusk), counts by type name.
@@ -1565,6 +1583,9 @@ fn freeze(st: &mut State, s: &Settings, n: u32, how: &'static str, w: (&str, usi
     c.last_n = n;
     c.snap = Some(inp.m.snap.clone());
     c.dirty = true;
+    // Dawn write: the game's save-completed callbacks did not fire in rig profiles (no game save
+    // happened there at all), so the state is also written once per planned night.
+    flush_now(c, "dawn");
     let nf = crate::players::players().wave_factors();
     let p_total = inp.p_used.total();
     let line = Json::obj()
@@ -1765,6 +1786,7 @@ unsafe fn poll(rt: &Runtime) {
     let d = managers_field(rt, "director").unwrap_or(std::ptr::null_mut());
     let reign = call_i32(rt, d, "get_TotalDaysInReign").unwrap_or(0).max(0) as u32;
     let land = call_i32(rt, cs, "get_CurrentLand");
+    let reign_no = rt.get_field::<i32>(cs, "reign").unwrap_or(0);
     // Campaign change: load its sidecar, or opt a new one in.
     let changed = with_state(|st| st.camp.as_ref().map(|c| c.key != key).unwrap_or(true));
     if changed {
@@ -1774,6 +1796,15 @@ unsafe fn poll(rt: &Runtime) {
             load_unlocks(st);
             st.plan = None;
             st.camp = match &loaded {
+                Ok(Some(j)) if stale_sidecar(j.num("reign").map(|x| x as i32).unwrap_or(0), j.num("last_n").map(|x| x.max(0.0) as u32).unwrap_or(0), reign_no, reign) => {
+                    let opt = s.opt_in_new && reign <= 1;
+                    warn!("director: campaign {key}: sidecar belongs to an older campaign in this slot (it is at reign {:?} day {:?}, the game at reign {reign_no} day {reign}); starting over, opted in {opt}", j.num("reign"), j.num("last_n"));
+                    let mut c = new_campaign(&key, &s, s.tier);
+                    c.opted_in = opt;
+                    c.reign = reign_no;
+                    flush_now(&mut c, "stale sidecar replaced");
+                    Some(c)
+                }
                 Ok(Some(j)) => {
                     let c = camp_from(j, &key, &s);
                     info!("director: campaign {key}: sidecar loaded (opted in {}, tier {}, n {}, bank {:.2})", c.opted_in, c.tier.name(), c.last_n, c.rhythm.bank);
@@ -1797,9 +1828,23 @@ unsafe fn poll(rt: &Runtime) {
             };
             if let Some(c) = st.camp.as_mut() {
                 c.land = land;
+                if c.reign == 0 {
+                    c.reign = reign_no;
+                }
             }
         });
     }
+    // A new reign (the crown was lost and an heir took over): the reign's day count starts again.
+    with_state(|st| {
+        if let Some(c) = st.camp.as_mut().filter(|c| c.opted_in && reign_no > c.reign) {
+            info!("director: new reign {reign_no} (was {}): night counter restarts", c.reign);
+            c.reign = reign_no;
+            c.last_n = 0;
+            c.snap = None;
+            c.dirty = true;
+            st.plan = None;
+        }
+    });
     let opted = with_state(|st| st.camp.as_ref().map(|c| c.opted_in).unwrap_or(false));
     if !opted {
         undo_very_hard(Some(rt), "campaign not opted in");
@@ -1920,12 +1965,7 @@ impl crate::mods::Mod for DirectorMod {
         let _ = catch_unwind(AssertUnwindSafe(|| poll(rt)));
     }
     fn register_commands(&self) {
-        ctl::register(Command {
-            name: "director",
-            main_thread: true,
-            handler: cmd_director,
-            help: "{set?:{key:value}, dump_plan?, probe?, force_power?, replan?}: threat director state (settings, campaign, tier, unlocks, power now, tonight's plan, counters); set changes the runtime config (opt_in: true opts this campaign in; tier is locked once opted in)",
-        });
+        ctl::register(Command { name: "director", main_thread: true, handler: cmd_director, help: "{set?:{key:value}, dump_plan?, probe?, force_power?, replan?}: threat director state (settings, campaign, tier, unlocks, power now, tonight's plan, counters); set changes the runtime config (opt_in: true opts this campaign in; tier is locked once opted in)" });
     }
 }
 
@@ -2379,6 +2419,17 @@ mod tests {
         assert_eq!(back.rhythm, r);
         assert_eq!(back.ema.value, Some(41.25));
         assert_eq!(back.seen, vec![Kind::Sapper]);
+    }
+
+    #[test]
+    fn a_sidecar_ahead_of_the_game_is_stale() {
+        assert!(!stale_sidecar(1, 0, 1, 1), "new campaign file at day 0");
+        assert!(!stale_sidecar(1, 12, 1, 12), "same day (reload)");
+        assert!(!stale_sidecar(1, 12, 1, 13));
+        assert!(!stale_sidecar(1, 12, 1, 9), "a reloaded save up to three nights behind the dawn write");
+        assert!(!stale_sidecar(1, 12, 2, 1), "a later reign of this campaign");
+        assert!(stale_sidecar(1, 12, 1, 1), "slot restarted: day 1 again");
+        assert!(stale_sidecar(3, 2, 1, 5), "older campaign had more reigns");
     }
 
     #[test]

@@ -452,3 +452,4 @@ class  opt Assembly-CSharp.dll - Pikeman
 class  opt Assembly-CSharp.dll - Worker
 method opt Assembly-CSharp.dll - CloudSaveManager OnFilerFileSavedNoCloud 2
 method opt Assembly-CSharp.dll - CloudSaveManager OnFilerFileSavedWithCloud 2
+field  opt Assembly-CSharp.dll - CampaignSaveData reign
