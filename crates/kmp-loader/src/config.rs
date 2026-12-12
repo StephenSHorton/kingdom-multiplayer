@@ -41,6 +41,8 @@ pub struct Config {
     pub rules: crate::rules::RulesConfig,
     /// `[counter]` (counter.rs): villager counter on or off, screen corner.
     pub counter: crate::counter::CounterConfig,
+    /// `[offscreen]` (offscreen.rs): off-screen player markers on or off, distance hint, dim look.
+    pub offscreen: crate::offscreen::OffscreenConfig,
     /// `[mods]`: `<mod id> = true|false` per mod (ECOSYSTEM R4). A mod not listed is on.
     pub mods: BTreeMap<String, bool>,
     pub warnings: Vec<String>,
@@ -87,6 +89,7 @@ impl Default for Config {
             local_port: DEFAULT_LOCAL_PORT,
             rules: crate::rules::RulesConfig::default(),
             counter: crate::counter::CounterConfig::default(),
+            offscreen: crate::offscreen::OffscreenConfig::default(),
             mods: BTreeMap::new(),
             warnings: Vec::new(),
         }
@@ -197,6 +200,11 @@ impl Config {
                 (k, Value::Bool(b)) if k.strip_prefix("mods.").is_some_and(|id| !id.is_empty()) => {
                     c.mods.insert(k[5..].to_string(), *b);
                 }
+                (k, v) if crate::offscreen::OffscreenConfig::is_key(k) => {
+                    if !c.offscreen.apply(k, v) {
+                        warnings.push(format!("unknown or mistyped key '{k}'"));
+                    }
+                }
                 (k, v) if crate::counter::CounterConfig::is_key(k) => {
                     if !c.counter.apply(k, v) {
                         warnings.push(format!("unknown or mistyped key '{k}'"));
@@ -234,7 +242,7 @@ impl Config {
             Ok(t) => Config::from_text(&t),
             Err(_) => {
                 let _ = std::fs::create_dir_all(crate::log::home_dir());
-                let _ = std::fs::write(&path, format!("{DEFAULT_TEXT}{}{}", crate::rules::DEFAULT_TEXT, crate::counter::DEFAULT_TEXT));
+                let _ = std::fs::write(&path, format!("{DEFAULT_TEXT}{}{}{}", crate::rules::DEFAULT_TEXT, crate::counter::DEFAULT_TEXT, crate::offscreen::DEFAULT_TEXT));
                 Config::from_text(DEFAULT_TEXT)
             }
         }
@@ -306,6 +314,24 @@ mod tests {
         let c = Config::from_text("[counter]\nposition = \"middle\"\nsize = 3\n");
         assert_eq!(c.warnings.len(), 2, "{:?}", c.warnings);
         assert_eq!(c.counter.position, crate::overlay::Anchor::TopRight);
+    }
+
+    #[test]
+    fn offscreen_section_defaults_and_parses() {
+        let full = format!("{DEFAULT_TEXT}{}{}{}", crate::rules::DEFAULT_TEXT, crate::counter::DEFAULT_TEXT, crate::offscreen::DEFAULT_TEXT);
+        let c = Config::from_text(&full);
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        assert_eq!(c.offscreen, crate::offscreen::OffscreenConfig::default());
+        let c = Config::from_text("[offscreen]\nenabled = false\ndistance = false\ndim = \"dither\"\nnear = 40\n");
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        assert!(!c.offscreen.enabled);
+        assert_eq!(c.offscreen.distance, crate::offscreen::Distance::Off);
+        assert_eq!(c.offscreen.dim, crate::offscreen::Dim::Dither);
+        assert_eq!(c.offscreen.near, 40.0);
+        let c = Config::from_text("[offscreen]\ndim = \"half\"\ndistance = \"arrow\"\n");
+        assert_eq!(c.warnings.len(), 1, "{:?}", c.warnings);
+        assert_eq!(c.offscreen.distance, crate::offscreen::Distance::Arrow);
+        assert_eq!(c.offscreen.dim, crate::offscreen::Dim::Palette);
     }
 
     #[test]

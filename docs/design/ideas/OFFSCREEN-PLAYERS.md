@@ -1,5 +1,7 @@
 # Mod idea: off-screen player markers (Stephen, 2026-12-11)
 
+**Status (2026-12-12): built** as the `offscreen` mod (`crates/kmp-loader/src/offscreen.rs`); proof and open items in STATUS.md "Off-screen player markers".
+
 At the left and right screen edges, show a small image of each player who is off screen on that side, and maybe how far away they are.
 
 ## Keep it uncluttered (Stephen's rule)

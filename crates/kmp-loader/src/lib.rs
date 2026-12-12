@@ -25,6 +25,7 @@ pub mod il2cpp;
 pub use kmp_json as json;
 pub mod mods;
 pub mod nplayer;
+pub mod offscreen;
 pub mod overlay;
 pub mod players;
 pub mod riders;

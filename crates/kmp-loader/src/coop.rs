@@ -864,7 +864,7 @@ impl crate::mods::Mod for MultiplayerMod {
             match install(cx.rt) {
                 Ok(n) => {
                     info!("coop seam: {n} hooks installed (pass-through until host/join)");
-                    crate::players::players().set_source(crate::players::Source { owner: crate::mods::MULTIPLAYER, count: players_count, list: players_list });
+                    crate::players::players().set_source(crate::players::Source { owner: crate::mods::MULTIPLAYER, count: players_count, list: players_list, seen: crate::nplayer::seen_monarchs });
                     Ok(Loaded::On)
                 }
                 Err(e) => {
