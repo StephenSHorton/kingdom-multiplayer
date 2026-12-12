@@ -2,6 +2,10 @@
 
 Usage: python -I tools/rig/drive.py <scenario> [args...]
   join N [--skin-offset K] [--host-loaded]   newgame on 0..N-1 (1..N-1 with --host-loaded: i0 booted a seeded save), host on 0, serial joins 1..N-1 (docs/TESTING.md)
+  packs N                    host sends its content packs (launch with --packs 0:<worktree>/packs/steeds-extra,
+                             no KMP_PACKS): newgame on 0..N-1, host on 0; i1 joins once per content.pack_tamper
+                             mode (flip, oversize, badfile, escape) and must be refused each time; then tamper
+                             off and serial joins 1..N-1, each checked for the downloaded pack (PACKS.md section 8)
   cmd I '<json>'             one request, pretty reply
   players                    status.coop.players on every instance (slot, x, coins, model)
   counts                     Player.log/kmp.log line counts of the known trouble lines per instance
@@ -97,6 +101,65 @@ def join(n, skin_offset=0, host_loaded=False):
             return 1
         log(f"slot {k} caught up")
     return 0
+
+
+def packs_of(i):
+    return cmd(i, {"cmd": "status"}).get("coop", {}).get("packs") or {}
+
+
+def packs(n):
+    for i in range(n):
+        log(f"newgame i{i}: {cmd(i, {'cmd': 'newgame'}).get('ok')}")
+    for i in range(n):
+        if not wait_count(i, r"newgame done", 1, deadline_s=240):
+            return 1
+    for i in range(n):
+        log(f"i{i} installed packs: {json.dumps(cmd(i, {'cmd': 'content.packs'}).get('packs'))}")
+    log(f"host: {cmd(0, {'cmd': 'host', 'port': 47300})}")
+    offers = packs_of(0).get("offers", [])
+    log(f"host offers: {json.dumps(offers)}")
+    if not offers:
+        print("FAIL: the host offers no pack (launch with --packs 0:<pack folder>)")
+        return 1
+    ok = True
+    for mode in ("flip", "oversize", "badfile", "escape"):
+        log(f"tamper {mode}: {cmd(0, {'cmd': 'content.pack_tamper', 'mode': mode})}")
+        before = count(1, r"join refused by the host")
+        log(f"join i1: {cmd(1, {'cmd': 'join', 'port': 47300})}")
+        if not wait_count(1, r"join refused by the host", before + 1, deadline_s=60, what=f"refusal ({mode})"):
+            log(f"i1 packs: {json.dumps(packs_of(1))}")
+            return 1
+        refused = cmd(0, {"cmd": "status"}).get("coop", {}).get("mods", {}).get("refused", [])
+        log(f"{mode}: host refused[0] {json.dumps(refused[0] if refused else None)}")
+        if not refused or not any("pack" in x for x in refused[0].get("only_host", [])):
+            print(f"FAIL: {mode}: no pack refusal on the host")
+            ok = False
+        time.sleep(2)
+    log(f"tamper off: {cmd(0, {'cmd': 'content.pack_tamper', 'mode': 'off'})}")
+    for k in range(1, n):
+        before = count(k, r"Successfully caught up to host!", True)
+        nd = count(k, r"newgame done")
+        cu = count(0, rf"slot {k} caught up")
+        log(f"join i{k}: {cmd(k, {'cmd': 'join', 'port': 47300})}")
+        if not wait_count(k, r"Successfully caught up to host!", before + 1, True, 300, "catch-up"):
+            log(f"i{k} packs: {json.dumps(packs_of(k))}")
+            return 1
+        pk = packs_of(k)
+        log(f"i{k} packs after the join: {json.dumps(pk)}")
+        got = {p.get("id"): p.get("hash") for p in pk.get("packs", [])}
+        if pk.get("state") != "ready" or any(got.get(o["id"]) != o["hash"] for o in offers):
+            print(f"FAIL: i{k} does not run the host's packs")
+            ok = False
+        log(f"newgame (skin) i{k}: {cmd(k, {'cmd': 'newgame', 'skin': k % 5}).get('ok')}")
+        if not wait_count(k, r"newgame done", nd + 1, deadline_s=150, what="skin select done"):
+            log(f"i{k}: skin select wait timed out; continuing")
+        if not wait_count(0, rf"slot {k} caught up", cu + 1, deadline_s=120, what=f"slot {k} caught up"):
+            return 1
+        log(f"slot {k} caught up")
+    log(f"host packs: {json.dumps(packs_of(0))}")
+    for k in range(1, n):
+        log(f"i{k} content.packs session_packs: {json.dumps(cmd(k, {'cmd': 'content.packs'}).get('session_packs'))}")
+    return 0 if ok else 1
 
 
 def twopc(host_port=47300):
@@ -260,6 +323,8 @@ def main():
         return join(int(a[1]), off, "--host-loaded" in a)
     if a[0] == "twopc":
         return twopc()
+    if a[0] == "packs":
+        return packs(int(a[1]))
     if a[0] == "twopc-play":
         return twopc_play()
     if a[0] == "cmd":
