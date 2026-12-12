@@ -7,10 +7,12 @@ type = "steed"
 name = "Chain-gun steed"
 
 [base]
-# Clone source; keeps its component set (ECOSYSTEM 2.5.1). A SteedType name, or
-# "probe:spit_ability" until the live probe picks a prefab that carries SpitSteedAbility
-# (research/STEED-PREFABS.md section 8). validate_packs.py --strict refuses the probe value.
-prefab = "probe:spit_ability"
+# Clone source; keeps its component set (ECOSYSTEM 2.5.1). Resolved by the live probe
+# (research/STEED-PREFABS.md section 9): no warhorse carries SpitSteedAbility (both warhorses carry
+# BuffUnitsSteedAbility), and a clone of a spit steed would need the runtime frame remap to show
+# the warhorse body, which is not built. So the chain gun clones the warhorse and fires from its
+# own code (mod 4), not through a spit ability.
+prefab = "P1Warhorse"
 
 [look]
 # Decision 19: the vanilla warhorse body, recoloured by the game at runtime.

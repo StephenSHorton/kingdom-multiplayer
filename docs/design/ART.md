@@ -57,3 +57,19 @@ The rules are in `CLAUDE.md`. This file records what was measured in the game.
 - Dim: `palette` maps every colour to the picture's own colour nearest to half its brightness (no new colours); `dither` is a 50% checkerboard of the picture's darkest colour on whole pixels; no alpha anywhere.
 - Placement: 2 px from the screen edge; farther tiers step inward by the widest portrait + 3 px; count digits 1 px above the portrait, distance digits (the counter's 3x5 digits, game text colours) or the stepped arrow (outline + fill, 2 px + 2 per 20 units, max 16 px) under it.
 - Checked 1:1 and at 6x nearest in run-1797075796 (`shot-i0/i1/i2-1797075942.bmp`, `-1797075978`, `-1797075994`): all edges on the 1-px grid next to the game's sprites.
+## Steed recolour (content mod 3c; 2026-12-12, build 27314101)
+- The warhorse body (`player_warhorse_idle_0`, 47x36 rect at 32 ppu) is drawn at **1 screen
+  pixel per game pixel** in a 960x540 rig window, like the rest of the world. A content steed is
+  a clone of the vanilla prefab, so it keeps the same sprite, material (`Pow-Recolor`, shader
+  `Custom/PowerSprite2`, `PIXELSNAP_ON`) and point filtering. No texture of ours is drawn.
+- The recolour is the game's own: `Steed.maneColor` -> channel A (caparison), `coatColor` ->
+  channel B (coat, legs, tail, mane), `coatColor2` -> channel C (nothing visible on the
+  warhorse). The shader multiplies a grey key texel by the channel colour and the biome light
+  (white key x pure green gave (5, 198, 11) on screen, #aaaaaa key (5, 135, 11)). Details and
+  the measured run in research/STEED-PREFABS.md section 9.
+- Palette rule for packs: take `[look]` colours from the game's own steed colours (the list in
+  STEED-PREFABS §9). The example grey warhorse uses the regular horse's coat #979cab and the
+  Norselands reindeer's mane #a11717, with the coat-of-arms override off.
+- Checked 1:1 and at 3-4x nearest-neighbour in rig shots (run-1797068962): the recoloured
+  warhorse keeps hard pixel edges and the game's shading steps; the armour and head keep the
+  vanilla colours.

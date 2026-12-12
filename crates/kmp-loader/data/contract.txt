@@ -484,3 +484,71 @@ class  opt Assembly-CSharp.dll - Pikeman
 class  opt Assembly-CSharp.dll - Worker
 method opt Assembly-CSharp.dll - GlobalSaveData SaveAsync 1
 field  opt Assembly-CSharp.dll - CampaignSaveData reign
+# --- content mod (ECOSYSTEM mod 3c: content packs, single player)
+method opt Assembly-CSharp.dll - BiomeSpecificAssets GetSteedByType 1
+method opt Assembly-CSharp.dll - CampaignSaveData GetPlayerSteedType 1
+method opt Assembly-CSharp.dll - CampaignSaveData ApplyAppearance 10
+method opt Assembly-CSharp.dll - CampaignSaveData GetSteedStatus 1
+method opt Assembly-CSharp.dll - CampaignSaveData SetSteedStatus 4
+method opt Assembly-CSharp.dll - CampaignSaveData GetSteedUnlocked 1
+method opt Assembly-CSharp.dll - CampaignSaveData SetSteedUsed 2
+method opt Assembly-CSharp.dll - NetworkPostbox SteedTypeToCode 1
+method opt Assembly-CSharp.dll - NetworkPostbox get_Instance 0
+method opt Assembly-CSharp.dll - NetworkPostbox GetObjectFromID 2
+method opt Assembly-CSharp.dll - SteedX GetPrefabPath 1
+method opt Assembly-CSharp.dll - Steed RetrieveData 0
+method opt Assembly-CSharp.dll - Steed ApplyData 1
+method opt Assembly-CSharp.dll - IslandSaveData TryCreateOrFind 1
+method opt Assembly-CSharp.dll - GlobalSaveData get_loaded 0
+method opt Assembly-CSharp.dll - GlobalSaveData get_currentCampaign 0
+field  opt Assembly-CSharp.dll - SteedData steedType
+field  opt Assembly-CSharp.dll - Steed steedType
+field  opt Assembly-CSharp.dll - Steed recolorToCoatOfArms
+field  opt Assembly-CSharp.dll - Steed coatColor
+field  opt Assembly-CSharp.dll - Steed maneColor
+field  opt Assembly-CSharp.dll - Steed coatColor2
+field  opt Assembly-CSharp.dll - Steed _spriteFX
+field  opt Assembly-CSharp.dll - Steed walkSpeed
+field  opt Assembly-CSharp.dll - Steed runSpeed
+field  opt Assembly-CSharp.dll - Steed forestSpeedMultiplier
+field  opt Assembly-CSharp.dll - Steed walkStaminaRate
+field  opt Assembly-CSharp.dll - Steed runStaminaRate
+field  opt Assembly-CSharp.dll - Steed glideStaminaRate
+field  opt Assembly-CSharp.dll - Steed standStaminaRate
+field  opt Assembly-CSharp.dll - Steed reserveStamina
+field  opt Assembly-CSharp.dll - Steed rearingDuration
+field  opt Assembly-CSharp.dll - Steed rearingCooldown
+field  opt Assembly-CSharp.dll - Steed eatDuration
+field  opt Assembly-CSharp.dll - Steed wellFedDuration
+field  opt Assembly-CSharp.dll - Steed tiredDuration
+field  opt Assembly-CSharp.dll - Steed wanderRange
+field  opt Assembly-CSharp.dll - Steed canEat
+field  opt Assembly-CSharp.dll - Steed onlyEatsAtNight
+field  opt Assembly-CSharp.dll - Steed attractsDeer
+class  opt Assembly-CSharp.dll - SpriteRendererFX
+method opt Assembly-CSharp.dll - SpriteRendererFX set_recolorA 1
+method opt Assembly-CSharp.dll - SpriteRendererFX set_recolorB 1
+method opt Assembly-CSharp.dll - SpriteRendererFX set_recolorC 1
+field  opt Assembly-CSharp.dll - BaseSpriteFX _recolorA
+field  opt Assembly-CSharp.dll - BaseSpriteFX _recolorB
+field  opt Assembly-CSharp.dll - BaseSpriteFX _recolorC
+field  opt Assembly-CSharp.dll - BaseSpriteFX _deviatesFromSharedMaterial
+field  opt Assembly-CSharp.dll - BaseSpriteFX _sharedMaterial
+field  opt Assembly-CSharp.dll - BaseSpriteFX _instancedMaterial
+class  opt Assembly-CSharp.dll - SpitSteedAbility
+field  opt Assembly-CSharp.dll - SpitSteedAbility _spitPrefab
+field  opt Assembly-CSharp.dll - SpitSteedAbility _spitOffset
+field  opt Assembly-CSharp.dll - SpitSteedAbility _ignoreAnimation
+field  opt Assembly-CSharp.dll - SpitSteedAbility _useForce
+class  opt Assembly-CSharp.dll - BuffUnitsSteedAbility
+class  opt Assembly-CSharp.dll - SteedAbility
+method opt UnityEngine.CoreModule.dll UnityEngine Object DontDestroyOnLoad 1
+method opt UnityEngine.CoreModule.dll UnityEngine Object Instantiate 3
+method opt UnityEngine.CoreModule.dll UnityEngine Object set_name 1
+method opt UnityEngine.CoreModule.dll UnityEngine Object get_name 0
+method opt UnityEngine.CoreModule.dll UnityEngine Material HasProperty 1
+method opt UnityEngine.CoreModule.dll UnityEngine Material GetColor 1
+method opt UnityEngine.CoreModule.dll UnityEngine Material IsKeywordEnabled 1
+method opt UnityEngine.CoreModule.dll UnityEngine Material get_shader 0
+method opt UnityEngine.CoreModule.dll UnityEngine Material get_shaderKeywords 0
+# IslandSaveData.ObjectData (private nested class): field `name` read by name at runtime

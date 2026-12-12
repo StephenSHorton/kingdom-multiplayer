@@ -13,6 +13,7 @@ pub mod log;
 pub mod builds;
 pub mod commands;
 pub mod config;
+pub mod content;
 pub mod contract;
 pub mod coop;
 pub mod counter;
@@ -235,7 +236,7 @@ fn attach(h: HMODULE, missing_exports: usize) {
 
 static PENDING_CFG: OnceLock<config::Config> = OnceLock::new();
 /// Path of this loader DLL (for its own build hash).
-static SELF_PATH: OnceLock<String> = OnceLock::new();
+pub(crate) static SELF_PATH: OnceLock<String> = OnceLock::new();
 static SELF_SHA: OnceLock<String> = OnceLock::new();
 
 unsafe extern "system" fn dll_notification(reason: u32, data: *const LdrDllNotificationData, _ctx: *mut c_void) {

@@ -1,0 +1,30 @@
+# Grey warhorse (ECOSYSTEM mod 3c, the first content-pack proof): the vanilla warhorse body,
+# recoloured at runtime (decision 19), with tuned numbers. No art files: recolour only.
+
+[entry]
+key = "grey_warhorse"
+type = "steed"
+name = "Grey warhorse"
+
+[base]
+prefab = "P1Warhorse"
+
+[look]
+body = "P1Warhorse"
+# The warhorse's coat (tail, legs, mane: recolour channel B). The game's own colour: the
+# coatColor of the regular horse (P1Default), read live (research/STEED-PREFABS.md section 9).
+coat_color = "#979cab"
+# The caparison (channel A). The game's own colour: the maneColor of the Norselands reindeer.
+mane_color = "#a11717"
+# The vanilla warhorse paints the caparison in the coat of arms; this one keeps its own red.
+recolor_to_coat_of_arms = false
+
+[stats]
+# Multipliers of the warhorse's own values. Placeholder numbers, not balanced.
+run_speed = 1.1
+walk_speed = 1.05
+run_stamina_rate = 0.9
+
+[power]
+# P_steed in docs/design/DIFFICULTY.md section 3.
+power_weight = 3

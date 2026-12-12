@@ -36,6 +36,9 @@ STEED_TYPES = frozenset(
     "Pegasus Donkey MolossianHound Chimera RainbowPony Camel Crocodile LargeBlackCat Scarab "
     "Scorpion ChariotEgypt SkeletonHorse".split())
 PROBE_VALUES = {"probe:spit_ability"}
+# Steed colour fields a pack may set ([look]); each feeds one _Recolor channel (STEED-PREFABS 9).
+LOOK_COLOURS = ("coat_color", "mane_color", "coat_color2")
+HEX_COLOUR = re.compile(r"#[0-9a-f]{6}")
 
 ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,47}$")
 KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
@@ -523,10 +526,20 @@ def check_steed(pack, e, p, rep, strict, info):
     if prefab is not None:
         _steed_name(prefab, p, rep, "[base] prefab", strict, allow_probe=True)
     look = e.get("look")
-    _unknown(look, {"body", "weapon_layer", "mount", "weapon_recolour"}, p, rep, "look")
+    _unknown(look, {"body", "weapon_layer", "mount", "weapon_recolour", "recolor_to_coat_of_arms"} | set(LOOK_COLOURS), p, rep, "look")
     body = _get(look, "body", str, p, rep, "look")
     if body is not None:
         _steed_name(body, p, rep, "[look] body", strict, allow_probe=False)
+    # Body recolour (decision 19; key rule in research/STEED-PREFABS.md section 9): the Steed's own
+    # colour fields, written on the clone before Awake hands them to the renderer.
+    if isinstance(look, dict):
+        for k in LOOK_COLOURS:
+            v = look.get(k)
+            if v is not None and not (isinstance(v, str) and HEX_COLOUR.fullmatch(v)):
+                rep.err(p, f"[look] {k} must be a colour \"#rrggbb\" (taken from the game's own colours)")
+        coa = look.get("recolor_to_coat_of_arms")
+        if coa is not None and not isinstance(coa, bool):
+            rep.err(p, "[look] recolor_to_coat_of_arms must be true or false")
     layer = _get(look, "weapon_layer", str, p, rep, "look", required=False)
     if layer is not None:
         mount = _get(look, "mount", str, p, rep, "look")
@@ -848,10 +861,17 @@ def self_test():
     S = "src/chaingun_weapon.toml"
     B = "content/chaingun_bullet.toml"
     M = "mod.toml"
+    G = "content/grey_warhorse.toml"
     cases = [
         # (name, edits [(file, old, new)], extra action, strict, expect errors?, message fragment)
         ("example pack passes", [], None, False, False, None),
-        ("strict refuses probe", [], None, True, True, "unresolved"),
+        ("strict passes the example", [], None, True, False, None),
+        ("strict refuses probe", [(W, 'prefab = "P1Warhorse"', 'prefab = "probe:spit_ability"')], None, True, True, "unresolved"),
+        ("probe is a warning", [(W, 'prefab = "P1Warhorse"', 'prefab = "probe:spit_ability"')], None, False, False, None),
+        ("bad recolour value", [(G, 'coat_color = "#979cab"', 'coat_color = "grey"')], None, False, True, "#rrggbb"),
+        ("upper-case hex refused", [(G, 'coat_color = "#979cab"', 'coat_color = "#979CAB"')], None, False, True, "#rrggbb"),
+        ("unknown look key", [(G, 'coat_color = "#979cab"', 'coat_colour = "#979cab"')], None, False, True, "unknown"),
+        ("coat of arms flag type", [(G, "recolor_to_coat_of_arms = false", 'recolor_to_coat_of_arms = "no"')], None, False, True, "true or false"),
         ("fire_rate mismatch", [(W, "fire_rate = 10", "fire_rate = 12")], None, False, True, "decision 25"),
         ("fire_rate decimal exact", [(W, "fire_rate = 10", "fire_rate = 10.0")], None, False, False, None),
         ("inline table", [(W, 'body = "P1Warhorse"', 'body = { name = "P1Warhorse" }')], None, False, True, "inline tables"),
@@ -950,6 +970,8 @@ def self_test():
             msgs = " | ".join(m for _, _, m in rep.errors)
             ok = got_err == want_err and (frag is None or frag in msgs)
             if not want_err and ok and name == "example pack passes":
+                ok = len(rep.warnings) == 0
+            if not want_err and ok and name == "probe is a warning":
                 ok = len(rep.warnings) == 1 and "unresolved" in rep.warnings[0][2]
             passed += ok
             if not ok:

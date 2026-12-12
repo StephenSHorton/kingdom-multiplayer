@@ -73,7 +73,9 @@ Every entry starts with:
 | Table | Key | Rule |
 |---|---|---|
 | `[base]` | `prefab` | the clone source, whose component set the clone keeps (ECOSYSTEM 2.5.1): a `SteedType` name (STEED-PREFABS §1), or `"probe:spit_ability"` while a live probe still has to pick a prefab that carries `SpitSteedAbility`. The probe value is a warning, and an error under `--strict` (an export must resolve it) |
-| `[look]` | `body` | the `SteedType` whose vanilla frames show on screen (decision 19: `P1Warhorse`, recoloured by the game). It may differ from `prefab`: then 3c remaps the clone's sprites to the body's frames at runtime |
+| `[look]` | `body` | the `SteedType` whose vanilla frames show on screen (decision 19: `P1Warhorse`, recoloured by the game). It may differ from `prefab` only once the runtime frame remap exists; the 3c loader skips such an entry ("frame remap is not built") |
+| | `coat_color`, `mane_color`, `coat_color2` | optional body recolour, `"#rrggbb"` in lower case: written into the clone's `Steed` fields of the same name before `Awake`, which hands them to the renderer's channels B, A and C. On the warhorse, `mane_color` (A) paints the caparison and `coat_color` (B) the coat, legs, tail and mane; C shows nothing (STEED-PREFABS §9). Take values from the game's own steed colours (the list in STEED-PREFABS §9) |
+| | `recolor_to_coat_of_arms` | optional bool: whether the game paints channel A in the kingdom's coat of arms (the vanilla warhorse: true). Set false to keep `mane_color` |
 | | `weapon_layer` | optional; `src/<asset>.toml`, a spec with `kind = "weapon_layer"` |
 | | `mount` | with a weapon layer: `rider_offset_anchor` or `passenger`; must match the spec's `[asset] mount` |
 | | `weapon_recolour` | with a weapon layer: must be `"off"` until the `_RecolorA/B/C` key rule is decoded (decision 24; 3a could not decode it from code) |
@@ -159,16 +161,17 @@ Where the emit point becomes a world position is mod 4 work. The dump shows that
 
 A placeholder, filled in for the chain-gun steed with numbers only and no art:
 - `mod.toml`: `client_required`, depends on `content >=0.1.0`.
-- `content/chaingun.toml`: steed; `[base] prefab = "probe:spit_ability"` (unresolved, see below); `[look] body = "P1Warhorse"` with the weapon layer on the rider anchor, recolour off; speed and stamina multipliers; `power_weight = 8`; `mounted_gun` chain gun, `fire_rate = 10`, `range_px = 192`, overheat after 4 s, cool 2.5 s. All placeholder numbers, not balanced.
+- `content/grey_warhorse.toml`: steed, the 3c proof: base and body `P1Warhorse`, `coat_color` #979cab (the regular horse's coat), `mane_color` #a11717 (the Norselands reindeer's mane) on the caparison, `recolor_to_coat_of_arms = false`, three stat multipliers, `power_weight = 3`. No art.
+- `content/chaingun.toml`: steed; `[base] prefab = "P1Warhorse"` (resolved by the 3c probe: no warhorse carries `SpitSteedAbility`, so mod 4 fires from its own code); `[look] body = "P1Warhorse"` with the weapon layer on the rider anchor, recolour off; speed and stamina multipliers; `power_weight = 8`; `mounted_gun` chain gun, `fire_rate = 10`, `range_px = 192`, overheat after 4 s, cool 2.5 s. All placeholder numbers, not balanced.
 - `content/chaingun_bullet.toml`: projectile from `arrow`, `hit_damage = 1`.
 - `src/chaingun_weapon.toml`: weapon layer canvas 32x16, pivot (8, 0). References are the hammer and bow gallop items for scale, catapult, bomb and barrel for colour, and ballista, bomb, coin and flicker loops for motion. The five chain-gun sequences: `fire` is 4 keys over 6 ticks at 30 Hz, emitting `muzzle_l` and `muzzle_r` once each, so 2 rounds per 0.2 s = 10 per second, matching `fire_rate`. Emit points are `muzzle_l`, `muzzle_r` and `vent`.
 - `src/chaingun_bullet.toml`: projectile 8x4, pivot (4, 2), donor `arrow`.
 
-`python -I tools/validate_packs.py` passes it with one warning (the probe value). `--strict` fails it until the probe is resolved.
+`python -I tools/validate_packs.py --strict` passes it with no warnings. The 3c loader loads `grey_warhorse` and skips `chaingun` (its ability and weapon layer are mod 4).
 
 ## 8. Open
 
-- **Which prefab the chain gun clones.** Decision 19 keeps the warhorse look, but mod 4 wants a clone that carries `SpitSteedAbility`. The asset research lists `BuffUnitsSteedAbility` on the warhorse, not spit. Either clone a spit steed and remap its frames to the warhorse body (frame counts and Transform bindings of the two controllers must then fit, SPRITE-STUDIO §8), or clone the warhorse and fire from our own code without the spit ability. A live `GetComponentsInChildren` probe in 3c/mod 4 decides, and the pack's `[base] prefab` then gets a `SteedType` name.
+- ~~Which prefab the chain gun clones~~: resolved by the 3c probe (STEED-PREFABS §9): the warhorse carries `BuffUnitsSteedAbility`, not spit, so the chain gun clones `P1Warhorse` and mod 4 fires from its own code. Cloning a spit steed with warhorse frames would need the frame remap (SPRITE-STUDIO §8).
 - **Loader parser.** It needs integer arrays before 3c reads `src/`-derived data at runtime.
-- **The recolour key rule** (`_RecolorA/B/C`) is not in code; it needs a live read. Until then weapon-layer recolour stays `"off"`.
+- **The recolour key rule** (`_RecolorA/B/C`): which `Steed` colour paints which body part is known live (STEED-PREFABS §9) and packs use it through `[look] coat_color` and friends. Which texel value selects a channel inside the shader is not decoded, so weapon-layer recolour stays `"off"`.
 - **Mint takes over.** When `kmp-mint` S6/S8 exist they implement this schema in Rust; these Python tools then become thin wrappers or are retired, with their self-test fixtures moved into Mint's tests.
