@@ -22,30 +22,20 @@ The mod doesn't touch your saves, but this is a test build, so keep a copy anywa
 1. Press **Win + R**, paste `%USERPROFILE%\AppData\LocalLow\noio`, and press Enter.
 2. Copy the `KingdomTwoCrowns` folder you see there to your Desktop.
 
-## 2. Build and install the mod
+## 2. Install the mod
 
-1. Install **Git for Windows** (git-scm.com) and **Rust** (rustup.rs: run `rustup-init.exe` and
-   take the default). If rustup asks to install the Visual Studio C++ build tools, say yes.
-2. Open a **new** PowerShell window and run:
-
-   ```
-   git clone https://github.com/StephenSHorton/kingdom-multiplayer
-   cd kingdom-multiplayer
-   git checkout 68977e8
-   powershell -NoProfile -ExecutionPolicy Bypass -File tools\build.ps1 build --release -p kmp-loader
-   ```
-
-   It should end with `Finished release`. `68977e8` (0.1.0 plus the join, client-stall and exit-crash fixes) works with the host's 0.1.0. Newer
-   work on master may not connect to it.
-3. Close Kingdom Two Crowns, then double-click **`Install.bat`** in the `kingdom-multiplayer`
-   folder.
+1. Download **`kingdom-multiplayer-0.1.1.zip`** from the
+   [latest release](https://github.com/StephenSHorton/kingdom-multiplayer/releases/latest).
+   Everyone in the session needs this same release.
+2. Close Kingdom Two Crowns, unzip the file anywhere, and double-click **`Install.bat`**.
    - If Windows says "Windows protected your PC", click **More info**, then **Run anyway**.
    - If your antivirus complains about `version.dll`, that's the mod file. Allow it, or stop and
      tell Stephen.
-4. The window should end with a green line:
-   `kingdom-multiplayer 0.1.0 installed. Start the game through Steam as usual.`
+3. The window should end with a green line:
+   `kingdom-multiplayer 0.1.1 installed. Start the game through Steam as usual.`
    - If it says something else, such as "another mod owns version.dll" or "game is running",
      take a screenshot, send it to Stephen and stop here.
+4. If you installed an earlier test build, this replaces it; nothing else to do.
 
 ## 3. Check the mod loads (2 minutes)
 
@@ -56,7 +46,7 @@ The mod doesn't touch your saves, but this is a test build, so keep a copy anywa
    - `contract check: 239/239 ok`
    - `build gate: OK`
    - `coop pump: ` followed by a number above 0 and `main-thread hooks`
-   - `NetworkProtocolVersion 9 -> 1263337993` (0.2.0; 0.1.0 showed 1263337737)
+   - `NetworkProtocolVersion 9 -> 1263337737`
 
    If any of them is missing, send Stephen that `kmp.log` before going on.
 
@@ -105,7 +95,7 @@ The logs contain your Steam ID and Windows user name. Send them only to Stephen.
 ## 7. Remove the mod
 
 1. Close the game.
-2. Double-click **`Uninstall.bat`** in the `kingdom-multiplayer` folder.
+2. Double-click **`Uninstall.bat`** in the unzipped `kingdom-multiplayer-0.1.1` folder.
 
 Your game is back to normal. If you ever want to remove it by hand, delete `version.dll` from
 the game folder: in Steam, right-click Kingdom Two Crowns, then Manage > Browse local files.
