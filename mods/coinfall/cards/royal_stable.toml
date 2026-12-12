@@ -16,6 +16,7 @@ class = "Steed"
 field = "walkStaminaRate"
 value = 0.75
 reapply = "Player.Ride"
+cap = "steed_walk_stamina"
 
 [effect_2]
 verb = "field_mul"
@@ -23,6 +24,7 @@ class = "Steed"
 field = "runStaminaRate"
 value = 0.75
 reapply = "Player.Ride"
+cap = "steed_run_stamina"
 
 [effect_3]
 verb = "field_mul"
@@ -30,3 +32,4 @@ class = "SteedAbility"
 field = "_cooldown"
 value = 0.75
 reapply = "Player.Ride"
+cap = "steed_ability_cooldown"

@@ -8,6 +8,7 @@ scope = "kingdom"
 banner = "sheaf"
 text = "Fields yield more."
 set = "launch"
+seals = 2
 
 [effect_1]
 verb = "field_add"
@@ -16,4 +17,5 @@ field = "coinYield"
 value = 1
 prefab = "Holder.farmlandPrefab"
 reapply = "OnEnable"
+cap = "field_yield"
 

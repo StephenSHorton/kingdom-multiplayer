@@ -8,6 +8,7 @@ scope = "kingdom"
 banner = "sheaf"
 text = "Each farmhouse tills one more field."
 set = "launch"
+seals = 3
 
 [effect_1]
 verb = "field_add"
@@ -15,4 +16,5 @@ class = "Farmhouse"
 field = "maxFarmlands"
 value = 1
 reapply = ["OnEnable", "PayableUpgrade.OnPayableUpgraded"]
+cap = "farm_plots"
 

@@ -17,7 +17,16 @@
 //! - Crew Crown screens draw kingdom and all-scope Crowns only (a personal Crown has no owner
 //!   there). Reroll counters are per owner (each player, and the crew screen) per draft, so a
 //!   solo monarch gets one free reroll on each of their two screens.
-//! - No duplicates per reign covers the whole crew, and a retired writ is never re-offered.
+//! - Writs are kept for the whole reign: no hand cap, nothing retires (Stephen, 2026-12-12).
+//!   A unique writ is held once by the whole crew. A sealed writ comes back: drawing it again
+//!   adds a seal to the holder's copy (each player's own for personal and area writs, the
+//!   kingdom's for kingdom and all-scope writs), until its last seal or, for a standing writ,
+//!   for ever. A seal that would add nothing (its cap groups are full) is never offered.
+//! - Banner counts and thresholds count distinct writs, not seals.
+//! - Each seal adds weight to the power measure: the full weight on a capped writ, a fading
+//!   weight (at least 1) on a standing writ.
+//! - A Greedmark may be taken again on a later island: each one at most once per island.
+//! - A standing writ cannot be banished, so screens can never run dry (AUGMENTS §2.5).
 //! - Skipping an empty screen (no cards, no Greedmark) pays nothing.
 //! - Greed's Wager's dawn payout is one crew Crown screen. A gamble is charged even when the
 //!   pool cannot improve the screen (the host may refuse it first).
@@ -141,9 +150,6 @@ pub enum Face {
 pub enum ActError {
     NoScreen,
     BadIndex,
-    /// The personal hand is full: pick again naming a writ to retire.
-    HandFull,
-    BadRetire,
     /// Nothing left to draw for that slot (nothing is charged).
     NoReplacement,
     NotAllowed(&'static str),
@@ -153,7 +159,8 @@ pub enum ActError {
 pub struct PickResult {
     pub card: CardIx,
     pub to_kingdom: bool,
-    pub retired: Option<CardIx>,
+    /// Seals on the holder's copy after this pick (1 = newly held).
+    pub seals: u32,
     /// Bonus screens this pick opened at once.
     pub opened: Vec<u32>,
     /// Greedmark prices for the threat director (C3 hands them over).
@@ -164,7 +171,10 @@ pub struct PickResult {
 
 #[derive(Clone, Debug, Default)]
 struct PlayerState {
+    /// Distinct writs held, in pick order.
     hand: Vec<CardIx>,
+    /// Seals per held writ.
+    seals: std::collections::BTreeMap<CardIx, u32>,
     banished: BTreeSet<CardIx>,
     rerolls_used: u32,
 }
@@ -185,9 +195,12 @@ pub struct Reign {
     pub step: Step,
     players: Vec<PlayerState>,
     kingdom: Vec<CardIx>,
+    kingdom_seals: std::collections::BTreeMap<CardIx, u32>,
     kingdom_banished: BTreeSet<CardIx>,
     crew_rerolls_used: u32,
     held_ever: BTreeSet<CardIx>,
+    /// Greedmarks taken on this island (each repeats at most once per island).
+    greedmarks_island: BTreeSet<CardIx>,
     rng: Rng,
     island: u32,
     island_draft: u32,
@@ -212,9 +225,11 @@ impl Reign {
             step,
             players: vec![PlayerState::default(); players],
             kingdom: Vec::new(),
+            kingdom_seals: Default::default(),
             kingdom_banished: BTreeSet::new(),
             crew_rerolls_used: 0,
             held_ever: BTreeSet::new(),
+            greedmarks_island: BTreeSet::new(),
             rng: Rng::new(seed),
             island: 0,
             island_draft: 0,
@@ -269,6 +284,36 @@ impl Reign {
     pub fn held(&self, ix: CardIx) -> bool {
         self.held_ever.contains(&ix)
     }
+    /// Who holds `c` when `owner` takes it: the kingdom for kingdom and all-scope writs and
+    /// Greedmarks, else the picking player.
+    pub fn holder(&self, owner: Owner, c: CardIx) -> Owner {
+        let card = &self.cards[c];
+        if owner == Owner::Crew || card.tier == Tier::Greedmark || matches!(card.scope, Scope::Kingdom | Scope::All) {
+            Owner::Crew
+        } else {
+            owner
+        }
+    }
+    /// Seals on a holder's copy of `c` (0 = not held). `Owner::Crew` is the kingdom.
+    pub fn seals(&self, holder: Owner, c: CardIx) -> u32 {
+        let m = match holder {
+            Owner::Player(p) => &self.players[p].seals,
+            Owner::Crew => &self.kingdom_seals,
+        };
+        m.get(&c).copied().unwrap_or(0)
+    }
+    /// Seals the holder would have after taking the offer.
+    pub fn next_seal(&self, owner: Owner, c: CardIx) -> u32 {
+        self.seals(self.holder(owner, c), c) + 1
+    }
+    /// Total seals held by a player (their personal and area writs).
+    pub fn player_seals(&self, p: usize) -> u32 {
+        self.players[p].seals.values().sum()
+    }
+    /// Total seals in the kingdom (Greedmarks included, once per take).
+    pub fn kingdom_seals_total(&self) -> u32 {
+        self.kingdom_seals.values().sum()
+    }
 
     /// The Gem chance an `R` slot would roll right now (base + pity).
     pub fn gem_chance_now(&self) -> f64 {
@@ -313,9 +358,14 @@ impl Reign {
             Threshold::Full => self.rules.banner_full_weight,
         }
     }
-    /// Kingdom writs plus kingdom-wide Banner thresholds (Saddle is booked per player).
+    fn held_weight(&self, holder: Owner, c: CardIx) -> u32 {
+        let card = &self.cards[c];
+        card.seals.total_weight(card.power_weight, self.seals(holder, c).max(1))
+    }
+    /// Kingdom writs (every seal) plus kingdom-wide Banner thresholds (Saddle is booked per
+    /// player).
     pub fn kingdom_weight(&self) -> u32 {
-        let cards: u32 = self.kingdom.iter().map(|c| self.cards[*c].power_weight).sum();
+        let cards: u32 = self.kingdom.iter().map(|c| self.held_weight(Owner::Crew, *c)).sum();
         let banners: u32 = crate::card::Banner::ALL
             .iter()
             .filter(|b| **b != crate::card::Banner::Saddle)
@@ -325,7 +375,7 @@ impl Reign {
     }
     /// A player's personal writs plus their own Saddle threshold.
     pub fn personal_weight(&self, p: usize) -> u32 {
-        let cards: u32 = self.players[p].hand.iter().map(|c| self.cards[*c].power_weight).sum();
+        let cards: u32 = self.players[p].hand.iter().map(|c| self.held_weight(Owner::Player(p), *c)).sum();
         cards + self.threshold_weight(self.threshold(self.player_count(p, crate::card::Banner::Saddle)))
     }
     /// The draft's share of the director's power measure, `P_card`: kingdom weight in full
@@ -360,6 +410,7 @@ impl Reign {
         // Pity belongs to an island's sequence: a new island starts with none (AUGMENTS §2.3
         // implementation notes).
         self.copper_streak = 0;
+        self.greedmarks_island.clear();
         self.world.portal_destroyed = false;
         let seqs = rules::sequences(self.island);
         self.seq = self.rng.below(seqs.len());
@@ -606,14 +657,75 @@ impl Reign {
         self.all_held().filter(|c| self.cards[*c].has_tag(Tag::Loud)).count()
     }
 
-    /// Whether `c` may sit on an owner's screen at all, ignoring tier and gates: not held this
-    /// reign, not banished by the owner, not excluded by a held writ, within the Loud cap,
-    /// not multiplayer-only in solo.
-    fn offerable(&self, owner: Owner, c: CardIx) -> bool {
+    /// Whether one more seal of `c` for `holder` adds anything: below its last seal, and, if it
+    /// writes capped fields, at least one of those groups still has room. The totals a group
+    /// sees are the kingdom's writs plus, for a player, that player's own.
+    pub fn seal_live(&self, holder: Owner, c: CardIx) -> bool {
         let card = &self.cards[c];
-        if self.held_ever.contains(&c) {
+        let s = self.seals(holder, c);
+        if card.seals.max().is_some_and(|m| s >= m) {
             return false;
         }
+        let writes = card.capped_writes();
+        if writes.is_empty() {
+            return true;
+        }
+        let mut held: Vec<(CardIx, u32)> = self.kingdom.iter().map(|k| (*k, self.seals(Owner::Crew, *k))).collect();
+        if let Owner::Player(p) = holder {
+            held.extend(self.players[p].hand.iter().map(|h| (*h, self.seals(holder, *h))));
+        }
+        writes.iter().any(|(g, _)| {
+            let total = |extra: u32| -> f64 {
+                let mut t = g.kind.neutral();
+                let mut mine = false;
+                for (h, hs) in &held {
+                    let hs = if *h == c {
+                        mine = true;
+                        hs + extra
+                    } else {
+                        *hs
+                    };
+                    let hc = &self.cards[*h];
+                    for (g2, w2) in hc.capped_writes() {
+                        if g2.id == g.id {
+                            let x = crate::card::contribution(w2, hc.seals.strength(hs));
+                            t = if g.kind.is_mul() { t * x } else { t + x };
+                        }
+                    }
+                }
+                if !mine && extra > 0 {
+                    for (g2, w2) in card.capped_writes() {
+                        if g2.id == g.id {
+                            let x = crate::card::contribution(w2, card.seals.strength(extra));
+                            t = if g.kind.is_mul() { t * x } else { t + x };
+                        }
+                    }
+                }
+                t
+            };
+            let (now, after) = (total(0), total(1));
+            g.kind.within(after) || (g.kind.clip(after) - g.kind.clip(now)).abs() > 1e-9
+        })
+    }
+
+    /// Whether `c` may sit on an owner's screen at all, ignoring tier and gates: a unique writ
+    /// not held this reign, a sealed writ with a live next seal for its holder, a Greedmark not
+    /// taken this island; not banished by the owner, not excluded by a held writ, within the
+    /// Loud cap, not multiplayer-only in solo.
+    fn offerable(&self, owner: Owner, c: CardIx) -> bool {
+        let card = &self.cards[c];
+        if card.tier == Tier::Greedmark {
+            if self.greedmarks_island.contains(&c) {
+                return false;
+            }
+        } else if card.seals.is_unique() {
+            if self.held_ever.contains(&c) {
+                return false;
+            }
+        } else if !self.seal_live(self.holder(owner, c), c) {
+            return false;
+        }
+        let already = self.all_held().any(|h| h == c);
         // A crew banish removes the writ from the kingdom pool, so a kingdom or all-scope
         // writ it banished is gone from players' Crown screens too.
         let kingdom_writ = matches!(card.scope, Scope::Kingdom | Scope::All);
@@ -624,10 +736,10 @@ impl Reign {
         if banished || (self.solo() && card.multiplayer_only) {
             return false;
         }
-        if self.all_held().any(|h| self.excludes(c, h)) {
+        if self.all_held().any(|h| h != c && self.excludes(c, h)) {
             return false;
         }
-        if card.has_tag(Tag::Loud) && self.loud_held() >= self.rules.loud_cap {
+        if card.has_tag(Tag::Loud) && !already && self.loud_held() >= self.rules.loud_cap {
             return false;
         }
         true
@@ -684,7 +796,12 @@ impl Reign {
     }
 
     fn free_rerolls(&self, owner: Owner) -> u32 {
-        self.rules.free_rerolls + self.owner_rule_cards(owner).iter().map(|c| self.cards[*c].free_rerolls()).sum::<u32>()
+        self.rules.free_rerolls
+            + self
+                .owner_rule_cards(owner)
+                .iter()
+                .map(|c| self.cards[*c].free_rerolls() * self.seals(self.holder(owner, *c), *c).max(1))
+                .sum::<u32>()
     }
 
     /// What the next reroll on this owner's screens costs.
@@ -757,6 +874,9 @@ impl Reign {
             return Err(ActError::BadIndex);
         }
         let card = s.offers[k].card;
+        if self.cards[card].seals.is_endless() {
+            return Err(ActError::NotAllowed("a standing writ cannot be banished"));
+        }
         match s.owner {
             Owner::Player(p) => {
                 self.players[p].banished.insert(card);
@@ -834,8 +954,8 @@ impl Reign {
         redrawn
     }
 
-    /// Takes a writ. A personal writ into a full hand needs `retire` (an index into the hand).
-    pub fn pick(&mut self, id: u32, choice: Choice, retire: Option<usize>) -> Result<PickResult, ActError> {
+    /// Takes a writ. It is kept for the reign; a sealed writ already held gains a seal.
+    pub fn pick(&mut self, id: u32, choice: Choice) -> Result<PickResult, ActError> {
         let si = self.screen_ix(id)?;
         let s = &self.screens[si];
         let card = match choice {
@@ -846,21 +966,23 @@ impl Reign {
         let c = &self.cards[card];
         let to_kingdom = c.tier == Tier::Greedmark || owner == Owner::Crew || matches!(c.scope, Scope::Kingdom | Scope::All);
         let mut res = PickResult { card, to_kingdom, ..PickResult::default() };
-        if !to_kingdom {
-            let Owner::Player(p) = owner else { unreachable!() };
-            let hand = &mut self.players[p].hand;
-            if hand.len() >= self.rules.hand_cap {
-                let r = retire.ok_or(ActError::HandFull)?;
-                if r >= hand.len() {
-                    return Err(ActError::BadRetire);
-                }
-                res.retired = Some(hand.remove(r));
+        let (list, seals) = match self.holder(owner, card) {
+            Owner::Player(p) => {
+                let ps = &mut self.players[p];
+                (&mut ps.hand, &mut ps.seals)
             }
-            hand.push(card);
-        } else {
-            self.kingdom.push(card);
+            Owner::Crew => (&mut self.kingdom, &mut self.kingdom_seals),
+        };
+        let n = seals.entry(card).or_insert(0);
+        *n += 1;
+        res.seals = *n;
+        if *n == 1 {
+            list.push(card);
         }
         self.held_ever.insert(card);
+        if self.cards[card].tier == Tier::Greedmark {
+            self.greedmarks_island.insert(card);
+        }
         self.screens.remove(si);
 
         // Other open screens: any card no longer offerable (taken, or now excluded) is redrawn.
@@ -890,7 +1012,7 @@ impl Reign {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::card::{Banner, FieldTable, Gate, SetKind};
+    use crate::card::{Banner, FieldOp, FieldTable, FieldValue, FieldWrite, Gate, Seals, SetKind};
 
     fn mk(id: &str, tier: Tier, scope: Scope, banners: &[Banner]) -> Card {
         Card {
@@ -910,8 +1032,67 @@ mod tests {
             exclusive_group: None,
             multiplayer_only: false,
             solo: None,
+            seals: Seals::Unique,
             effects: vec![],
         }
+    }
+
+    /// A writ with one capped write and the given seals.
+    #[allow(clippy::too_many_arguments)]
+    fn mk_capped(id: &str, scope: Scope, banner: Banner, class: &str, field: &str, op: FieldOp, value: f64, cap: &str, seals: Seals) -> Card {
+        let mut c = mk(id, Tier::Copper, scope, &[banner]);
+        c.seals = seals;
+        c.effects = vec![Effect::Field(FieldWrite {
+            op,
+            class: class.into(),
+            field: field.into(),
+            value: FieldValue::Num(value),
+            cap: Some(cap.into()),
+            min: None,
+            max: None,
+            per_player_over: None,
+            per_player_add: None,
+            prefab: vec![],
+            reapply: vec![],
+        })];
+        c
+    }
+
+    /// Opens drafts until `owner`'s screen shows `want`, takes it there and skips the rest.
+    fn take(r: &mut Reign, owner: Owner, want: &str) -> PickResult {
+        let w = r.index_of(want).unwrap();
+        for _ in 0..80 {
+            let ids = r.open_draft();
+            let mut res = None;
+            for id in ids {
+                let s = r.screen(id).unwrap().clone();
+                match s.offers.iter().position(|o| o.card == w) {
+                    Some(k) if s.owner == owner && res.is_none() => res = Some(r.pick(id, Choice::Offer(k)).unwrap()),
+                    _ => {
+                        r.skip(id).unwrap();
+                    }
+                }
+            }
+            if let Some(x) = res {
+                return x;
+            }
+        }
+        panic!("{want} never offered to {owner:?}");
+    }
+
+    /// Plays every open screen: takes the first card, else skips. Returns (screens, empty).
+    fn play_all(r: &mut Reign) -> (usize, usize) {
+        let (mut screens, mut empty) = (0, 0);
+        while let Some(s) = r.screens().first().cloned() {
+            screens += 1;
+            if s.offers.is_empty() {
+                empty += 1;
+                r.skip(s.id).unwrap();
+            } else {
+                r.pick(s.id, Choice::Offer(0)).unwrap();
+            }
+        }
+        (screens, empty)
     }
 
     fn launch() -> Vec<Card> {
@@ -947,7 +1128,7 @@ mod tests {
                         let s = r.screen(id).unwrap().clone();
                         out.push(ids(&r, &s));
                         if !s.offers.is_empty() {
-                            r.pick(id, Choice::Offer(0), Some(0)).unwrap();
+                            r.pick(id, Choice::Offer(0)).unwrap();
                         } else {
                             r.skip(id).unwrap();
                         }
@@ -1047,7 +1228,11 @@ mod tests {
                         let mut seen = BTreeSet::new();
                         for o in &s.offers {
                             assert!(seen.insert(o.card), "duplicate on a screen");
-                            assert!(!r.held(o.card), "held writ offered");
+                            let c = r.card(o.card);
+                            assert!(!r.held(o.card) || !c.seals.is_unique(), "held unique writ offered");
+                            if !c.seals.is_unique() {
+                                assert!(r.seal_live(r.holder(s.owner, o.card), o.card), "dead seal offered");
+                            }
                         }
                         if let Some(g) = s.greedmark {
                             assert!(!seen.contains(&g));
@@ -1056,19 +1241,26 @@ mod tests {
                         if s.offers.is_empty() {
                             r.skip(s.id).unwrap();
                         } else {
-                            r.pick(s.id, Choice::Offer(0), Some(0)).unwrap();
+                            r.pick(s.id, Choice::Offer(0)).unwrap();
                         }
                     }
                 }
             }
+            // Each holder lists a writ once (seals count the repeats); a unique writ has one
+            // holder in the whole crew, a sealed one may have one copy per player.
             let mut all: Vec<CardIx> = r.kingdom().to_vec();
             for p in 0..r.players() {
+                let mut h = r.hand(p).to_vec();
+                h.sort();
+                h.dedup();
+                assert_eq!(h.len(), r.hand(p).len(), "a writ listed twice in one hand");
                 all.extend_from_slice(r.hand(p));
             }
-            let n = all.len();
-            all.sort();
-            all.dedup();
-            assert_eq!(all.len(), n, "a writ held twice");
+            let mut unique: Vec<CardIx> = all.into_iter().filter(|c| r.card(*c).seals.is_unique()).collect();
+            let n = unique.len();
+            unique.sort();
+            unique.dedup();
+            assert_eq!(unique.len(), n, "a unique writ held twice");
         }
     }
 
@@ -1087,8 +1279,8 @@ mod tests {
         assert_eq!(s.offers.len(), 2);
         assert_eq!(s.short(), 1);
         assert_eq!(s.fills(), 1, "the Gem came in as a fill on a Copper screen");
-        r.pick(ids[0], Choice::Offer(0), None).unwrap();
-        r.pick(ids[1], Choice::Offer(0), None).unwrap();
+        r.pick(ids[0], Choice::Offer(0)).unwrap();
+        r.pick(ids[1], Choice::Offer(0)).unwrap();
         let ids = r.open_draft();
         assert_eq!(r.screen(ids[0]).unwrap().offers.len(), 1);
         assert!(r.screen(ids[1]).unwrap().offers.is_empty(), "crew pool used up: an empty screen, no panic");
@@ -1097,27 +1289,209 @@ mod tests {
     }
 
     #[test]
-    fn hand_cap_and_retire() {
-        let mut cards: Vec<Card> = (0..9).map(|i| mk(&format!("p{i}"), Tier::Copper, Scope::Personal, &[Banner::Saddle])).collect();
+    fn writs_are_kept_for_the_reign() {
+        let mut cards: Vec<Card> = (0..12).map(|i| mk(&format!("p{i}"), Tier::Copper, Scope::Personal, &[Banner::Saddle])).collect();
         cards.push(mk("k", Tier::Copper, Scope::Kingdom, &[Banner::Yew]));
         let mut r = Reign::new(cards, 1, Step::Dusk, 5, Rules::default());
         r.start_island();
-        for _ in 0..7 {
+        let mut taken = Vec::new();
+        for _ in 0..10 {
             let id = r.open_draft()[0];
-            r.pick(id, Choice::Offer(0), None).unwrap();
+            let res = r.pick(id, Choice::Offer(0)).unwrap();
+            assert_eq!(res.seals, 1);
+            taken.push(res.card);
         }
-        assert_eq!(r.hand(0).len(), 7);
-        assert_eq!(r.personal_count(0, Banner::Saddle), 7);
+        assert_eq!(r.hand(0), &taken[..], "no hand cap: every writ stays, in pick order");
+        assert_eq!(r.personal_count(0, Banner::Saddle), 10);
+        assert_eq!(r.personal_weight(0), 30 + 8, "ten Coppers plus the Full Saddle threshold");
         let id = r.open_draft()[0];
-        assert_eq!(r.pick(id, Choice::Offer(0), None).unwrap_err(), ActError::HandFull);
-        assert_eq!(r.pick(id, Choice::Offer(0), Some(9)).unwrap_err(), ActError::BadRetire);
-        let first = r.hand(0)[0];
-        let res = r.pick(id, Choice::Offer(0), Some(0)).unwrap();
-        assert_eq!(res.retired, Some(first));
-        assert_eq!(r.hand(0).len(), 7);
-        assert!(r.held(first), "a retired writ is never offered again this reign");
+        assert!(r.screen(id).unwrap().offers.iter().all(|o| !taken.contains(&o.card)), "a unique writ never returns");
+    }
+
+    #[test]
+    fn capped_seals_stack_then_leave_the_pool() {
+        let mut cards = wide_pool();
+        cards.push(mk_capped("rein", Scope::Personal, Banner::Saddle, "Steed", "rearingCooldown", FieldOp::Mul, 0.5, "steed_rearing_cooldown", Seals::Max(2)));
+        let mut r = Reign::new(cards, 1, Step::Dusk, 3, Rules::default());
+        r.start_island();
+        let me = Owner::Player(0);
+        assert_eq!(take(&mut r, me, "rein").seals, 1);
+        let rein = r.index_of("rein").unwrap();
+        assert_eq!(r.next_seal(me, rein), 2);
+        assert_eq!(take(&mut r, me, "rein").seals, 2);
+        assert_eq!(r.hand(0).iter().filter(|c| **c == rein).count(), 1, "one copy, two seals");
+        let saddle_writs = r.hand(0).iter().filter(|c| r.card(**c).has_banner(Banner::Saddle)).count() as u32;
+        assert_eq!(r.personal_count(0, Banner::Saddle), saddle_writs, "Banner counts distinct writs, not seals");
+        assert_eq!(r.held_weight(me, rein), 6, "each capped seal carries the full weight");
+        assert!(!r.seal_live(me, rein), "at its last seal");
+        for _ in 0..30 {
+            for id in r.open_draft() {
+                assert!(r.screen(id).unwrap().offers.iter().all(|o| o.card != rein));
+                r.skip(id).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_seal_that_adds_nothing_is_never_offered() {
+        // Two writs on one floor group (0.25). Once their product reaches the floor, neither's
+        // next seal adds anything.
+        let mut cards = wide_pool();
+        cards.push(mk_capped("a", Scope::Personal, Banner::Saddle, "Steed", "rearingCooldown", FieldOp::Mul, 0.5, "steed_rearing_cooldown", Seals::Max(2)));
+        cards.push(mk_capped("b", Scope::Personal, Banner::Saddle, "Steed", "rearingCooldown", FieldOp::Mul, 0.6, "steed_rearing_cooldown", Seals::Max(3)));
+        let mut r = Reign::new(cards, 1, Step::Dusk, 9, Rules::default());
+        r.start_island();
+        let me = Owner::Player(0);
+        let (a, b) = (r.index_of("a").unwrap(), r.index_of("b").unwrap());
+        take(&mut r, me, "a");
+        assert!(r.seal_live(me, a) && r.seal_live(me, b));
+        take(&mut r, me, "b");
+        // 0.5 × 0.6 = 0.30: some room left, so both still add something.
+        assert!(r.seal_live(me, a) && r.seal_live(me, b));
+        take(&mut r, me, "a");
+        // 0.25 × 0.6 = 0.15, clipped at 0.25: the group is full.
+        assert!(!r.seal_live(me, a) && !r.seal_live(me, b));
+        // A player's groups are their own: a second monarch starts empty.
+        let mut cards = wide_pool();
+        cards.push(mk_capped("a", Scope::Personal, Banner::Saddle, "Steed", "rearingCooldown", FieldOp::Mul, 0.5, "steed_rearing_cooldown", Seals::Max(2)));
+        let mut r = Reign::new(cards, 2, Step::Dusk, 9, Rules::default());
+        r.start_island();
+        take(&mut r, Owner::Player(0), "a");
+        take(&mut r, Owner::Player(0), "a");
+        let a = r.index_of("a").unwrap();
+        assert!(!r.seal_live(Owner::Player(0), a));
+        assert!(r.seal_live(Owner::Player(1), a), "seals are per holder: player 1 may still draw it");
+        assert_eq!(take(&mut r, Owner::Player(1), "a").seals, 1);
+    }
+
+    #[test]
+    fn standing_writs_fade_but_never_stop() {
+        let fade = 0.5;
+        let mut cards = wide_pool();
+        cards.push(mk_capped("quiver", Scope::Kingdom, Banner::Yew, "Archer", "walkSpeed", FieldOp::Mul, 1.2, "archer_walk_speed", Seals::Endless { fade }));
+        let mut r = Reign::new(cards, 1, Step::Dusk, 4, Rules::default());
+        r.start_island();
+        let q = r.index_of("quiver").unwrap();
+        for k in 1..=12 {
+            assert_eq!(take(&mut r, Owner::Crew, "quiver").seals, k);
+            assert!(r.seal_live(Owner::Crew, q), "a standing writ is live at seal {k}");
+        }
+        // Weight: 3, then 3·0.5 = 1.5 -> 2, 0.75 -> 1, then 1 a seal for ever.
+        let c = r.card(q);
+        assert_eq!((1..=5).map(|k| c.seals.seal_weight(3, k)).collect::<Vec<_>>(), vec![3, 2, 1, 1, 1]);
+        assert_eq!(c.seals.total_weight(3, 12), 3 + 2 + 10);
+        assert_eq!(r.held_weight(Owner::Crew, q), 15);
+        // Strength climbs toward 1 / (1 - fade) = 2 printed effects: 1.2^2 = 1.44, under 1.6.
+        let st = c.seals.strength(12);
+        assert!(st < 2.0 && st > 1.99, "{st}");
+    }
+
+    #[test]
+    fn standing_writs_keep_a_tiny_pool_full_for_hundreds_of_drafts() {
+        // Three standing writs per screen class and nothing else: every screen of 300 drafts at
+        // 1-4 players still shows three cards.
+        for players in 1..=4 {
+            let mut cards = Vec::new();
+            for i in 0..3 {
+                cards.push(mk_capped(&format!("p{i}"), Scope::Personal, Banner::Saddle, "Steed", "wellFedDuration", FieldOp::Mul, 1.2, "steed_well_fed", Seals::Endless { fade: 0.6 }));
+                cards.push(mk_capped(&format!("k{i}"), Scope::Kingdom, Banner::Camp, "Beggar", "walkSpeed", FieldOp::Mul, 1.05, "beggar_walk_speed", Seals::Endless { fade: 0.6 }));
+            }
+            let mut r = Reign::new(cards, players, Step::Dusk, 11, Rules::default());
+            for _ in 0..50 {
+                r.start_island();
+                for _ in 0..6 {
+                    for id in r.open_draft() {
+                        let s = r.screen(id).unwrap();
+                        assert_eq!(s.offers.len(), 3, "players {players} island {}", r.island());
+                    }
+                    play_all(&mut r);
+                }
+            }
+            assert!(r.kingdom_seals_total() >= 300);
+        }
+    }
+
+    #[test]
+    fn launch_pack_screens_never_run_dry() {
+        for players in 1..=4 {
+            for seed in 0..4 {
+                let mut r = Reign::new(launch(), players, Step::Dusk, seed, Rules { set: Some(SetKind::Launch), ..Rules::default() });
+                for _ in 0..15 {
+                    r.start_island();
+                    for _ in 0..7 {
+                        r.dawn(seed % 2 == 0);
+                        r.open_draft();
+                        let (n, empty) = play_all(&mut r);
+                        assert!(n > players);
+                        assert_eq!(empty, 0, "players {players} seed {seed} island {}", r.island());
+                    }
+                }
+                // Power keeps rising for the whole reign.
+                assert!(r.p_card() > 400.0, "{}", r.p_card());
+            }
+        }
+    }
+
+    #[test]
+    fn standing_writs_cannot_be_banished() {
+        let mut cards = Vec::new();
+        for i in 0..4 {
+            cards.push(mk_capped(&format!("p{i}"), Scope::Personal, Banner::Saddle, "Steed", "wellFedDuration", FieldOp::Mul, 1.2, "steed_well_fed", Seals::Endless { fade: 0.6 }));
+        }
+        let mut r = Reign::new(cards, 1, Step::Dusk, 2, Rules::default());
+        r.start_island();
         let id = r.open_draft()[0];
-        assert!(r.screen(id).unwrap().offers.iter().all(|o| o.card != first));
+        assert!(matches!(r.banish(id, 0), Err(ActError::NotAllowed(_))));
+    }
+
+    #[test]
+    fn greedmarks_repeat_once_per_island() {
+        let mut r = Reign::new(launch(), 1, Step::Blackwater, 21, Rules::default());
+        let wager = r.index_of("greeds_wager").unwrap();
+        let mut taken_per_island = Vec::new();
+        for _ in 0..12 {
+            r.start_island();
+            let mut n = 0;
+            for _ in 0..8 {
+                r.dawn(true);
+                r.open_draft();
+                while let Some(s) = r.screens().first().cloned() {
+                    if s.greedmark == Some(wager) {
+                        r.pick(s.id, Choice::Greedmark).unwrap();
+                        n += 1;
+                    } else if s.offers.is_empty() {
+                        r.skip(s.id).unwrap();
+                    } else {
+                        r.pick(s.id, Choice::Offer(0)).unwrap();
+                    }
+                    if n > 0 {
+                        assert!(r.screens().iter().all(|o| o.greedmark != Some(wager)), "taken once this island");
+                    }
+                }
+            }
+            taken_per_island.push(n);
+        }
+        assert!(taken_per_island.iter().all(|n| *n <= 1));
+        assert!(taken_per_island.iter().filter(|n| **n == 1).count() >= 2, "{taken_per_island:?}");
+        assert!(r.seals(Owner::Crew, wager) >= 2, "taken again on a later island");
+    }
+
+    #[test]
+    fn free_rerolls_grow_with_seals() {
+        let mut cards = wide_pool();
+        let mut bones = mk("bones", Tier::Copper, Scope::Personal, &[]);
+        bones.tags = vec![Tag::Meta];
+        bones.seals = Seals::Max(2);
+        bones.effects = vec![Effect::DraftRule { free_rerolls: 1, screen_size: None }];
+        cards.push(bones);
+        let mut r = Reign::new(cards, 1, Step::Dusk, 8, Rules::default());
+        r.start_island();
+        let me = Owner::Player(0);
+        assert_eq!(r.free_rerolls(me), 1);
+        take(&mut r, me, "bones");
+        assert_eq!(r.free_rerolls(me), 2);
+        take(&mut r, me, "bones");
+        assert_eq!(r.free_rerolls(me), 3);
     }
 
     #[test]
@@ -1211,7 +1585,7 @@ mod tests {
         assert_eq!(s0.fills(), 2, "one Crown plus two Gem fills");
         let k = s0.offers.iter().position(|o| o.card == 0).unwrap();
         assert!(s1.offers.iter().any(|o| o.card == 0), "both players see the one Crown");
-        let res = r.pick(a[0], Choice::Offer(k), None).unwrap();
+        let res = r.pick(a[0], Choice::Offer(k)).unwrap();
         assert!(res.to_kingdom, "a kingdom Crown on a personal screen joins the kingdom");
         assert_eq!(res.redrawn.len(), 1);
         let s1 = r.screen(a[1]).unwrap();
@@ -1351,7 +1725,7 @@ mod tests {
         let toll = r.index_of("many_crowned_toll").unwrap();
         let id = r.open_draft()[3];
         r.screens.iter_mut().find(|s| s.id == id).unwrap().greedmark = Some(toll);
-        let res = r.pick(id, Choice::Greedmark, None).unwrap();
+        let res = r.pick(id, Choice::Greedmark).unwrap();
         assert!(res.to_kingdom);
         assert_eq!(res.director, vec![DirectorEvent::NightMult { mult: 1.15 }]);
         assert_eq!(res.opened.len(), 3);
@@ -1368,7 +1742,7 @@ mod tests {
             r.held_ever.remove(&wager);
             let id = r.open_draft()[3];
             r.screens.iter_mut().find(|s| s.id == id).unwrap().greedmark = Some(wager);
-            let res = r.pick(id, Choice::Greedmark, None).unwrap();
+            let res = r.pick(id, Choice::Greedmark).unwrap();
             assert_eq!(res.director, vec![DirectorEvent::ForcedSurge { nights: 1 }]);
             assert!(res.opened.is_empty());
             r.screens.clear();

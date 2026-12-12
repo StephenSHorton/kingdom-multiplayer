@@ -8,16 +8,20 @@ scope = "personal"
 banner = "saddle"
 text = "You pay faster."
 set = "launch"
+seals = "endless"
+fade = 0.5
 
 [effect_1]
 verb = "field_mul"
 class = "Player"
 field = "timeBetweenCoins"
 value = 0.6
+cap = "purse_coin_gap"
 
 [effect_2]
 verb = "field_mul"
 class = "Player"
 field = "timeBeforeTransaction"
 value = 0.6
+cap = "purse_transaction_delay"
 

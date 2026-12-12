@@ -8,6 +8,8 @@ scope = "kingdom"
 banner = "yew"
 text = "Archers hold their ground longer."
 set = "launch"
+seals = "endless"
+fade = 0.5
 
 [effect_1]
 verb = "field_mul"
@@ -15,3 +17,4 @@ class = "Archer"
 field = "fleeRange"
 value = 0.7
 reapply = ["OnEnable", "Character.Promote"]
+cap = "archer_flee_range"

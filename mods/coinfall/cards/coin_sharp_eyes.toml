@@ -8,6 +8,8 @@ scope = "kingdom"
 banner = "camp"
 text = "Wanderers spot a thrown coin from further."
 set = "launch"
+seals = "endless"
+fade = 0.5
 
 [effect_1]
 verb = "field_mul"
@@ -15,3 +17,4 @@ class = "Beggar"
 field = "coinSpotRange"
 value = 1.5
 reapply = ["OnEnable"]
+cap = "beggar_spot_range"

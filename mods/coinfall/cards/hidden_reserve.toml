@@ -8,6 +8,8 @@ scope = "personal"
 banner = "saddle"
 text = "A tired steed finds its reserve more often."
 set = "launch"
+seals = "endless"
+fade = 0.5
 
 [effect_1]
 verb = "field_add"
@@ -16,3 +18,4 @@ field = "reserveProbability"
 value = 0.25
 reapply = "Player.Ride"
 max = 1.0
+cap = "steed_reserve_chance"

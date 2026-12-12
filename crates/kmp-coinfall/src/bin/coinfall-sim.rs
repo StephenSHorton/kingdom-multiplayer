@@ -2,18 +2,18 @@
 //! (AUGMENTS §5.6 `coinfall.sim`, build step C2). No game needed.
 //!
 //!   coinfall-sim [--runs N] [--players N] [--step 0-5] [--islands N] [--seed N] [--cards DIR]
-//!                [--set all|launch|later] [--full-hand swap|upgrade]
+//!                [--set all|launch|later]
 //!
 //! `key=value` works too (handy where a shell eats `--`). The crew policy is simple and
 //! scripted: take a held-Banner writ when offered, use the free reroll on a card of an
 //! unheld Banner half the time, gamble a gem now and then, take a Greedmark a third of the
 //! time, skip only an empty screen. World facts (statues, portals, walls) are random.
-//! `--set` drafts only that set (default all: every writ in the folder). `--full-hand`
-//! is what a player with a full personal hand does: `swap` (default) always takes the pick
-//! and retires the lightest writ; `upgrade` takes a personal writ only when it outweighs
-//! the lightest held one, and otherwise skips.
+//! `--set` drafts only that set (default all: every writ in the folder). Every pick is kept
+//! for the reign (no hand cap since 2026-12-12); a held sealed writ drawn again gains a seal.
+//! Per island the report shows how full screens are, how many picks were new writs versus
+//! seals on held ones, and the power curve (`P_card`).
 
-use kmp_coinfall::card::{Deity, FieldTable, Scope, SetKind, Tier};
+use kmp_coinfall::card::{Deity, FieldTable, SetKind};
 use kmp_coinfall::engine::{Choice, Owner, Reign, ScreenTier, SlotKind, Threshold, World};
 use kmp_coinfall::rng::Rng;
 use kmp_coinfall::rules::{Branch, Rules, Step};
@@ -27,11 +27,10 @@ struct Args {
     seed: u64,
     cards: std::path::PathBuf,
     set: Option<SetKind>,
-    upgrade_only: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut a = Args { runs: 2000, players: 2, step: Step::Dusk, islands: 3, seed: 1, cards: kmp_coinfall::default_cards_dir(), set: None, upgrade_only: false };
+    let mut a = Args { runs: 2000, players: 2, step: Step::Dusk, islands: 3, seed: 1, cards: kmp_coinfall::default_cards_dir(), set: None };
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < raw.len() {
@@ -50,20 +49,13 @@ fn parse_args() -> Result<Args, String> {
             "runs" => a.runs = v.parse().map_err(|_| bad("runs"))?,
             "players" => a.players = v.parse().ok().filter(|p| (1..=12).contains(p)).ok_or_else(|| bad("players (1-12)"))?,
             "step" => a.step = v.parse().ok().and_then(Step::from_index).ok_or_else(|| bad("step (0-5)"))?,
-            "islands" => a.islands = v.parse().ok().filter(|n| (1..=10).contains(n)).ok_or_else(|| bad("islands (1-10)"))?,
+            "islands" => a.islands = v.parse().ok().filter(|n| (1..=40).contains(n)).ok_or_else(|| bad("islands (1-40)"))?,
             "seed" => a.seed = v.parse().map_err(|_| bad("seed"))?,
             "cards" => a.cards = v.into(),
             "set" => {
                 a.set = match v.as_str() {
                     "all" => None,
                     o => Some(SetKind::parse(o).ok_or_else(|| bad("set (all, launch, later)"))?),
-                }
-            }
-            "full-hand" | "full_hand" => {
-                a.upgrade_only = match v.as_str() {
-                    "swap" => false,
-                    "upgrade" => true,
-                    _ => return Err(bad("full-hand (swap, upgrade)")),
                 }
             }
             _ => return Err(format!("unknown option {k}")),
@@ -126,7 +118,6 @@ struct Stats {
     gambles: u64,
     banishes: u64,
     skips: u64,
-    retires: u64,
     director_events: u64,
     raised: BTreeMap<String, u64>,
     full: BTreeMap<String, u64>,
@@ -135,6 +126,12 @@ struct Stats {
     p_card: BTreeMap<u32, f64>,
     tithe_pips: BTreeMap<u32, f64>,
     kingdom_writs: BTreeMap<u32, f64>,
+    personal_weight: BTreeMap<u32, f64>,
+    personal_writs: BTreeMap<u32, f64>,
+    personal_seals: BTreeMap<u32, f64>,
+    kingdom_seals: BTreeMap<u32, f64>,
+    // island -> (picks, picks that added a seal to a held writ, picks of a standing writ)
+    pick_kinds: BTreeMap<u32, [u64; 3]>,
 }
 
 fn main() {
@@ -145,7 +142,7 @@ fn main() {
                 eprintln!("coinfall-sim: {e}");
             }
             eprintln!(
-                "usage: coinfall-sim [--runs N] [--players N] [--step 0-5] [--islands N] [--seed N] [--cards DIR] [--set all|launch|later] [--full-hand swap|upgrade]"
+                "usage: coinfall-sim [--runs N] [--players N] [--step 0-5] [--islands N] [--seed N] [--cards DIR] [--set all|launch|later]"
             );
             std::process::exit(2);
         }
@@ -164,6 +161,9 @@ fn main() {
         std::process::exit(1);
     }
     let pool = pack.cards.iter().filter(|c| args.set.is_none_or(|s| c.set == s)).count();
+    for w in kmp_coinfall::pack::standing_supply_issues(&pack.cards, args.set) {
+        eprintln!("coinfall-sim: warning: {w}");
+    }
     let mut st = Stats::default();
     for run in 0..args.runs {
         simulate(&args, pack.cards.clone(), args.seed.wrapping_mul(1_000_003).wrapping_add(run), &mut st);
@@ -214,11 +214,16 @@ fn simulate(args: &Args, cards: Vec<kmp_coinfall::card::Card>, seed: u64, st: &m
                 gem_seen = true;
             }
             st.tiers.entry((r.island().min(3), d.min(6))).or_default()[t] += 1;
-            resolve_all(&mut r, args.upgrade_only, &mut world_rng, &mut gems, st);
+            resolve_all(&mut r, &mut world_rng, &mut gems, st);
         }
         st.islands += 1;
         st.gem_within_3 += u64::from(gem_seen);
-        let i = r.island().min(3);
+        let i = r.island();
+        let n = r.players() as f64;
+        *st.personal_weight.entry(i).or_default() += (0..r.players()).map(|p| r.personal_weight(p) as f64).sum::<f64>() / n;
+        *st.personal_writs.entry(i).or_default() += (0..r.players()).map(|p| r.hand(p).len() as f64).sum::<f64>() / n;
+        *st.personal_seals.entry(i).or_default() += (0..r.players()).map(|p| r.player_seals(p) as f64).sum::<f64>() / n;
+        *st.kingdom_seals.entry(i).or_default() += r.kingdom_seals_total() as f64;
         *st.kingdom_weight.entry(i).or_default() += r.kingdom_weight() as f64;
         *st.p_card.entry(i).or_default() += r.p_card();
         *st.tithe_pips.entry(i).or_default() += r.kingdom_tithe_pips(Branch::Band) as f64;
@@ -243,7 +248,7 @@ fn simulate(args: &Args, cards: Vec<kmp_coinfall::card::Card>, seed: u64, st: &m
 }
 
 /// Plays every open screen until none is left (bonus screens opened on the way included).
-fn resolve_all(r: &mut Reign, upgrade_only: bool, rng: &mut Rng, gems: &mut [u32], st: &mut Stats) {
+fn resolve_all(r: &mut Reign, rng: &mut Rng, gems: &mut [u32], st: &mut Stats) {
     let island = r.island();
     let mut guard = 0;
     while let Some(s) = r.screens().first().cloned() {
@@ -309,39 +314,19 @@ fn resolve_all(r: &mut Reign, upgrade_only: bool, rng: &mut Rng, gems: &mut [u32
                 rng.below(s.offers.len())
             }))
         };
-        // A full hand under `--full-hand upgrade`: a personal writ that does not outweigh the
-        // lightest held one is skipped instead of swapped in.
-        let choice = match (choice, s.owner) {
-            (Some(Choice::Offer(k)), Owner::Player(p)) if upgrade_only && r.hand(p).len() >= Rules::default().hand_cap => {
-                let c = r.card(s.offers[k].card);
-                let personal = c.tier != Tier::Greedmark && matches!(c.scope, Scope::Personal | Scope::Area);
-                let lightest = r.hand(p).iter().map(|h| r.card(*h).power_weight).min().unwrap_or(0);
-                if personal && c.power_weight <= lightest {
-                    None
-                } else {
-                    choice
-                }
-            }
-            _ => choice,
-        };
         let Some(choice) = choice else {
             r.skip(s.id).unwrap();
             st.skips += 1;
             continue;
         };
-        // Retire the lightest writ when the hand is full.
-        let retire = match s.owner {
-            Owner::Player(p) => {
-                let h = r.hand(p);
-                (0..h.len()).min_by_key(|i| r.card(h[*i]).power_weight)
-            }
-            Owner::Crew => None,
-        };
-        let res = r.pick(s.id, choice, retire).expect("policy picks are valid");
+        let res = r.pick(s.id, choice).expect("policy picks are valid");
+        let kinds = st.pick_kinds.entry(island).or_default();
+        kinds[0] += 1;
+        kinds[1] += u64::from(res.seals > 1);
+        kinds[2] += u64::from(r.card(res.card).seals.is_endless());
         if choice == Choice::Greedmark {
             st.greedmark_taken += 1;
         }
-        st.retires += u64::from(res.retired.is_some());
         st.director_events += res.director.len() as u64;
         st.bonus_screens += res.opened.len() as u64;
         *st.picks.entry(r.card(res.card).id.clone()).or_default() += 1;
@@ -351,7 +336,7 @@ fn resolve_all(r: &mut Reign, upgrade_only: bool, rng: &mut Rng, gems: &mut [u32
 fn report(a: &Args, ncards: usize, st: &Stats) {
     let runs = a.runs.max(1) as f64;
     println!(
-        "coinfall-sim: {} reigns, {} player(s), step {} ({}), {} island(s), seed {}, {} writs (set {}, full hand {}) from {}",
+        "coinfall-sim: {} reigns, {} player(s), step {} ({}), {} island(s), seed {}, {} writs (set {}) from {}",
         a.runs,
         a.players,
         a.step as u8,
@@ -360,7 +345,6 @@ fn report(a: &Args, ncards: usize, st: &Stats) {
         a.seed,
         ncards,
         a.set.map_or("all", |s| s.name()),
-        if a.upgrade_only { "upgrade" } else { "swap" },
         a.cards.display()
     );
     println!("\nDraft tier by island and draft (the shared roll as the crew screen saw it; draft 7 = 7th or later):");
@@ -411,26 +395,35 @@ fn report(a: &Args, ncards: usize, st: &Stats) {
         st.director_events as f64 / runs
     );
     println!(
-        "  per reign: rerolls {:.2} (coins {:.2}), gambles {:.2}, banishes {:.2}, skips {:.2}, retires {:.2}",
+        "  per reign: rerolls {:.2} (coins {:.2}), gambles {:.2}, banishes {:.2}, skips {:.2}",
         st.rerolls as f64 / runs,
         st.reroll_coins as f64 / runs,
         st.gambles as f64 / runs,
         st.banishes as f64 / runs,
-        st.skips as f64 / runs,
-        st.retires as f64 / runs
+        st.skips as f64 / runs
     );
 
-    println!("\nEnd of island (mean): kingdom writs, kingdom weight, P_card, kingdom Tithe pips (in the band):");
+    println!("\nEnd of island (mean). seal% / stand%: share of that island's picks that sealed a held writ again / were standing writs.");
+    println!(
+        "  {:<7} {:>8} {:>8} {:>8} {:>9} {:>9} {:>8} {:>8} {:>8} {:>7} {:>7}",
+        "island", "k.writs", "k.seals", "k.weight", "p.writs", "p.seals", "p.weight", "P_card", "pips", "seal%", "stand%"
+    );
     for (i, w) in &st.kingdom_weight {
-        let n = if *i >= 3 { runs * (a.islands.saturating_sub(2)) as f64 } else { runs };
-        let island = if *i >= 3 { "3+".to_string() } else { i.to_string() };
+        let k = st.pick_kinds.get(i).copied().unwrap_or_default();
+        let picks = k[0].max(1) as f64;
         println!(
-            "  island {:<3} writs {:>5.2}  weight {:>6.1}  P_card {:>6.1}  pips {:>5.2}",
-            island,
-            st.kingdom_writs[i] / n,
-            w / n,
-            st.p_card[i] / n,
-            st.tithe_pips[i] / n
+            "  {:<7} {:>8.1} {:>8.1} {:>8.1} {:>9.1} {:>9.1} {:>8.1} {:>8.1} {:>8.1} {:>7.1} {:>7.1}",
+            i,
+            st.kingdom_writs[i] / runs,
+            st.kingdom_seals.get(i).copied().unwrap_or(0.0) / runs,
+            w / runs,
+            st.personal_writs[i] / runs,
+            st.personal_seals.get(i).copied().unwrap_or(0.0) / runs,
+            st.personal_weight[i] / runs,
+            st.p_card[i] / runs,
+            st.tithe_pips[i] / runs,
+            100.0 * k[1] as f64 / picks,
+            100.0 * k[2] as f64 / picks
         );
     }
 

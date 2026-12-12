@@ -1,6 +1,6 @@
 //! A folder of writ files: load, validate each file, then check the set as a whole.
 
-use crate::card::{parse_card, Banner, Card, FieldTable, Scope, SetKind, Tier};
+use crate::card::{contribution, parse_card, Banner, Card, FieldTable, Scope, SetKind, Tier};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
@@ -106,7 +106,70 @@ pub fn load_texts(files: &[(String, String)], fields: &FieldTable) -> Pack {
             }
         }
     }
+    check_standing_groups(&mut pack, &file_of);
     pack
+}
+
+/// A standing (endless) writ must never hit a cap: every cap group it writes has to hold every
+/// writ in the pack at its top seal (a standing writ at its limit), or its later seals would
+/// one day add nothing and stop being offered (AUGMENTS §2.5).
+fn check_standing_groups(pack: &mut Pack, file_of: &BTreeMap<String, String>) {
+    let mut errs = Vec::new();
+    for c in pack.cards.iter().filter(|c| c.seals.is_endless()) {
+        let mut seen = BTreeSet::new();
+        for (g, _) in c.capped_writes() {
+            if !seen.insert(g.id) {
+                continue;
+            }
+            let mut total = g.kind.neutral();
+            for d in &pack.cards {
+                for (g2, w2) in d.capped_writes() {
+                    if g2.id == g.id {
+                        let x = contribution(w2, d.seals.top_strength());
+                        total = if g.kind.is_mul() { total * x } else { total + x };
+                    }
+                }
+            }
+            if !g.kind.within(total) {
+                errs.push(PackIssue {
+                    file: file_of[&c.id].clone(),
+                    line: 1,
+                    msg: format!(
+                        "standing writ: cap group '{}' can bind (every writ at its top seal gives {total:.3}, bound {:.3}); a standing writ's groups must never bind",
+                        g.id,
+                        g.kind.bound()
+                    ),
+                });
+            }
+        }
+    }
+    pack.errors.extend(errs);
+}
+
+/// Standing writs that can always fill a screen (AUGMENTS §2.5 "Never an empty screen"): at
+/// least `SCREEN` Copper or Gem standing writs for the personal screens (personal or area
+/// scope) and as many for the crew screen (kingdom or all scope), in the drafted set. With them
+/// every regular screen, and every Crown screen's Gem/Copper fill, always has three cards.
+pub const STANDING_PER_SCREEN: usize = 3;
+
+pub fn standing_supply(cards: &[Card], set: Option<SetKind>) -> (usize, usize) {
+    let ok = |c: &&Card| set.is_none_or(|s| c.set == s) && c.seals.is_endless() && matches!(c.tier, Tier::Copper | Tier::Gem);
+    let personal = cards.iter().filter(ok).filter(|c| matches!(c.scope, Scope::Personal | Scope::Area)).count();
+    let crew = cards.iter().filter(ok).filter(|c| matches!(c.scope, Scope::Kingdom | Scope::All)).count();
+    (personal, crew)
+}
+
+/// Problems with [`standing_supply`]; empty when screens can never run dry.
+pub fn standing_supply_issues(cards: &[Card], set: Option<SetKind>) -> Vec<String> {
+    let (p, k) = standing_supply(cards, set);
+    let mut v = Vec::new();
+    if p < STANDING_PER_SCREEN {
+        v.push(format!("only {p} standing personal/area writs (need {STANDING_PER_SCREEN}): personal screens can run dry"));
+    }
+    if k < STANDING_PER_SCREEN {
+        v.push(format!("only {k} standing kingdom/all writs (need {STANDING_PER_SCREEN}): crew screens can run dry"));
+    }
+    v
 }
 
 /// Counts for the launch-set shape check (AUGMENTS §3.9).
@@ -148,8 +211,48 @@ mod tests {
 
     fn card(id: &str, number: u32, extra: &str) -> String {
         format!(
-            "[card]\nid = \"{id}\"\nnumber = {number}\nname = \"N\"\ntier = \"copper\"\nscope = \"kingdom\"\nbanner = \"camp\"\ntext = \"t\"\nset = \"later\"\n{extra}\n[effect_1]\nverb = \"field_add\"\nclass = \"BeggarCamp\"\nfield = \"maxBeggars\"\nvalue = 1\n"
+            "[card]\nid = \"{id}\"\nnumber = {number}\nname = \"N\"\ntier = \"copper\"\nscope = \"kingdom\"\nbanner = \"camp\"\ntext = \"t\"\nset = \"later\"\n{extra}\n[effect_1]\nverb = \"field_add\"\nclass = \"BeggarCamp\"\nfield = \"maxBeggars\"\nvalue = 1\ncap = \"camp_size\"\n"
         )
+    }
+
+    fn walker(id: &str, scope: &str, value: f64, seals: &str) -> String {
+        let (class, banner) = if scope == "kingdom" { ("Beggar", "camp") } else { ("Steed", "saddle") };
+        let (field, cap) = if scope == "kingdom" { ("walkSpeed", "beggar_walk_speed") } else { ("wellFedDuration", "steed_well_fed") };
+        format!(
+            "[card]\nid = \"{id}\"\nname = \"N\"\ntier = \"copper\"\nscope = \"{scope}\"\nbanner = \"{banner}\"\ntext = \"t\"\nset = \"launch\"\n{seals}\n[effect_1]\nverb = \"field_mul\"\nclass = \"{class}\"\nfield = \"{field}\"\nvalue = {value}\ncap = \"{cap}\"\n"
+        )
+    }
+
+    #[test]
+    fn a_standing_writs_groups_never_bind() {
+        let ft = FieldTable::builtin();
+        // 1.2 standing at fade 0.6: limit 1.2^2.5 = 1.58, under 1.75. Alone it is fine.
+        let st = ("a.toml".to_string(), walker("a", "kingdom", 1.2, "seals = \"endless\""));
+        assert!(load_texts(std::slice::from_ref(&st), &ft).is_ok());
+        // A second writ on the group at 2 seals (1.1^2 = 1.21) takes the pack total to 1.91.
+        let other = ("b.toml".to_string(), walker("b", "kingdom", 1.1, "seals = 2"));
+        let p = load_texts(&[st.clone(), other], &ft);
+        assert!(p.errors.iter().any(|e| e.file == "a.toml" && e.msg.contains("can bind")), "{:?}", p.errors);
+        // A unique 1.05 still fits (1.58 × 1.05 = 1.66).
+        let small = ("b.toml".to_string(), walker("b", "kingdom", 1.05, ""));
+        assert!(load_texts(&[st, small], &ft).is_ok());
+    }
+
+    #[test]
+    fn standing_supply_counts_each_screen_class() {
+        let ft = FieldTable::builtin();
+        let mut files = Vec::new();
+        for i in 0..3 {
+            files.push((format!("p{i}.toml"), walker(&format!("p{i}"), "personal", 1.1, "seals = \"endless\"\nfade = 0.3")));
+        }
+        files.push(("k0.toml".to_string(), walker("k0", "kingdom", 1.05, "seals = \"endless\"\nfade = 0.3")));
+        let p = load_texts(&files, &ft);
+        assert!(p.is_ok(), "{:?}", p.errors);
+        assert_eq!(standing_supply(&p.cards, Some(SetKind::Launch)), (3, 1));
+        let issues = standing_supply_issues(&p.cards, Some(SetKind::Launch));
+        assert_eq!(issues.len(), 1);
+        assert!(issues[0].contains("crew screens can run dry"));
+        assert_eq!(standing_supply(&p.cards, Some(SetKind::Later)), (0, 0));
     }
 
     #[test]

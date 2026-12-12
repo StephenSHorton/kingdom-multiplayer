@@ -8,6 +8,7 @@ scope = "kingdom"
 banner = "bastion"
 text = "Each wall holds one more pikeman."
 set = "launch"
+seals = 2
 
 [effect_1]
 verb = "field_add"
@@ -15,3 +16,4 @@ class = "Kingdom"
 field = "maxPikemenPerWall"
 value = 1
 reapply = []
+cap = "pikes_per_wall"

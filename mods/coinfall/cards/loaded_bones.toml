@@ -8,6 +8,7 @@ scope = "personal"
 tags = "meta"
 text = "Fortune favours the prepared."
 set = "launch"
+seals = 2
 
 [effect_1]
 verb = "draft_rule"

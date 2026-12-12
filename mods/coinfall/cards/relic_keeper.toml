@@ -8,6 +8,8 @@ scope = "personal"
 banner = "saddle"
 text = "Your item of power recovers sooner."
 set = "launch"
+seals = "endless"
+fade = 0.6
 
 [effect_1]
 verb = "field_mul"
@@ -15,3 +17,4 @@ class = "ItemOfPower"
 field = "_itemCooldown"
 value = 0.7
 reapply = ["OnEnable"]
+cap = "relic_cooldown"

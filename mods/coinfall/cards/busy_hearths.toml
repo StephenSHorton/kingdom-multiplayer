@@ -8,6 +8,7 @@ scope = "kingdom"
 banner = "camp"
 text = "Houses send out new citizens sooner."
 set = "launch"
+seals = 2
 
 [effect_1]
 verb = "field_mul"
@@ -15,3 +16,4 @@ class = "CitizenHousePayable"
 field = "_cooldownOfSpawning"
 value = 0.7
 reapply = ["OnEnable", "PayableUpgrade.OnPayableUpgraded"]
+cap = "house_spawn_cooldown"

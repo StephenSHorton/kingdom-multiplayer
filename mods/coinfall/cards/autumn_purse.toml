@@ -8,6 +8,7 @@ scope = "area"
 banner = "sheaf"
 text = "When autumn comes, three coins wait at your feet."
 set = "launch"
+seals = 3
 
 [effect_1]
 verb = "on_event"

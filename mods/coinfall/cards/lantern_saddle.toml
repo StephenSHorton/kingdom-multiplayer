@@ -21,3 +21,4 @@ class = "SteedAbility"
 field = "_staminaCost"
 value = 0.5
 reapply = "Player.Ride"
+cap = "steed_ability_cost"

@@ -9,6 +9,7 @@ banner = "saddle"
 text = "Your steed recovers quickly."
 set = "launch"
 excludes = ["heralds_spurs"]
+seals = 2
 
 [effect_1]
 verb = "field_mul"
@@ -16,6 +17,7 @@ class = "Steed"
 field = "tiredDuration"
 value = 0.5
 reapply = "Player.Ride"
+cap = "steed_tired_duration"
 
 [effect_2]
 verb = "field_mul"
@@ -23,3 +25,4 @@ class = "Steed"
 field = "eatDuration"
 value = 0.5
 reapply = "Player.Ride"
+cap = "steed_eat_duration"

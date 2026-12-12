@@ -8,6 +8,8 @@ scope = "kingdom"
 banner = "camp"
 text = "Wanderers hurry to your coin."
 set = "launch"
+seals = "endless"
+fade = 0.6
 
 [effect_1]
 verb = "field_mul"
@@ -15,3 +17,4 @@ class = "Beggar"
 field = "walkSpeed"
 value = 1.25
 reapply = ["OnEnable"]
+cap = "beggar_walk_speed"

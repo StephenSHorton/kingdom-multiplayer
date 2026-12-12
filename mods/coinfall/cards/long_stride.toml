@@ -8,6 +8,7 @@ scope = "personal"
 banner = "saddle"
 text = "Your steed tires slower."
 set = "launch"
+seals = 3
 
 [effect_1]
 verb = "field_mul"
@@ -15,6 +16,7 @@ class = "Steed"
 field = "walkStaminaRate"
 value = 0.7
 reapply = "Player.Ride"
+cap = "steed_walk_stamina"
 
 [effect_2]
 verb = "field_mul"
@@ -22,6 +24,7 @@ class = "Steed"
 field = "runStaminaRate"
 value = 0.7
 reapply = "Player.Ride"
+cap = "steed_run_stamina"
 
 [effect_3]
 verb = "field_mul"
@@ -29,6 +32,7 @@ class = "Steed"
 field = "glideStaminaRate"
 value = 0.7
 reapply = "Player.Ride"
+cap = "steed_glide_stamina"
 
 [effect_4]
 verb = "field_mul"
@@ -36,4 +40,5 @@ class = "Steed"
 field = "standStaminaRate"
 value = 0.7
 reapply = "Player.Ride"
+cap = "steed_stand_stamina"
 

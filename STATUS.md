@@ -433,6 +433,25 @@ INSTALL STATE: game folder `version.dll` = sha256 97004c3c82feddec1961e5ddf5b9d9
 - Sim (Dusk, 3 islands, default policy, whole pack): personal screens empty 0.0 / 0.0 / 16.3 / 39.0% at 1-4 players (was 81-96%); crew screens never empty; Crown screens empty 0-21% (was 5-28%); Greedmarks on 19.8-20.0% of screens (was 6.6-14.4%); every Banner reaches Raised in 75-100% of 3-island reigns, and Full in 92-100% of 5-island reigns except Saddle (23-94%, lowest solo). With `--full-hand upgrade` personal screens stay full through 5 islands at 1-4 players, launch set alone included.
 - Open: AUGMENTS §7 Q19 (what a full-handed player does decides whether 3-4 player personal screens run dry on island 3). Thresholds now reached often (Saddle Full, Camp Full, Bounty) still have no built bonus (§3.11 "later") but already add Tithe weight in the engine.
 - Tests: kmp-coinfall 51 (with the dump). No loader change.
+## Coinfall seals pass: writs kept for the whole reign (no game, no rig; 2026-12-12)
+- Stephen's rule (12-12): monarchs keep every writ, with no hand cap and no retiring, for scaling across the whole playthrough. AUGMENTS §2.5 has the rule, §3.12 the writs, §2.9 the before and after tables, and §7 Q20-25 the questions for Stephen.
+- Engine: `Rules.hand_cap`, the `retire` argument to `pick`, and `HandFull` / `BadRetire` are gone. Writs stack by **seals**:
+  - unique (default): once per crew;
+  - sealed (`seals = N`): the effect is N times the printed one;
+  - standing (`seals = "endless"`, `fade`): each seal adds a fading share of the printed effect, with no last seal.
+  - Personal and area seals belong to each monarch; kingdom seals to the kingdom.
+  - A seal is offered only while one of its cap groups has room (`Reign::seal_live`).
+  - Banner counts count distinct writs. Weight is added per seal: full on a sealed writ, fading but at least 1 on a standing one.
+  - Greedmarks repeat once per island. Standing writs cannot be banished.
+- Validator: 46 more cap groups (50 in all; `MulCeil` added) for every field a sealed writ writes, plus the seal rules (§5.3). Per pack, a standing writ's groups must never bind (`check_standing_groups`), and `standing_supply_issues` asks for at least 3 standing writs per screen class.
+- Cards: 18 standing (8 personal, 10 kingdom) and 33 sealed launch writs; cap keys added where groups are new. No new game fields.
+- Sim: per-island tables up to 40 islands, seal and standing pick shares, `P_card` per island; `--full-hand` removed. Before: personal screens over 50% empty from island 9 / 5 / 4 / 3 at 1-4 players, crew screens from island 7, `P_card` flat after island 7. After: 0 empty screens of any kind through 30 islands at 1-4 players, launch set alone included. `P_card` keeps rising (532 / 704 / 877 / 1052 after island 12).
+- Tests: kmp-coinfall 65 (with the dump), 51 before. No loader change.
+- Open:
+  - The director's `E_ref` still assumes a 7-writ hand (DIFFICULTY-SIM §4, `tools/sim/director_sim.py`), so long reigns read as high rolls and can hit `ceil_hard`. It needs a refit to the no-cap curve (AUGMENTS §2.7).
+  - The cap group bounds are first guesses, for the live checks (C6) and the balance soak (C12).
+  - Card-face seal pips (§4.1) wait for the overlay (C7).
+
 ## R7 mod channel + counter 2c + idle counter icons (loader 0.2.0, PROTO 3, build 27314101)
 - kmp-net PROTO 2 -> 3 (game handshake value 0x4B4D0309 = 1263338249). HELLO and WELCOME carry a mods list (`hash [32] | count u8 | (id, version) * count`, at most 32). The host reads `proto` from the first two HELLO bytes before decoding the rest, so a 0.1.x (PROTO 1) or 0.2.0 (PROTO 2) client gets `Protocol`, not `Malformed` (tests/mods_channel.rs). A PROTO 3 client meeting an older host gets that host's `Malformed`; nothing is misread either way. New kinds `MOD_RELIABLE` 35 (BULK, both ways) and `MOD_STATE` 36 (STATE, host -> clients, cap 1180 so a forwarded copy still fits a datagram), payload `mod id str | body` (a string, not ECOSYSTEM's channel index, because lists may differ). docs/PROTOCOL.md updated.
 - kmp-loader `modnet.rs`: our list = mods that are on and `in_handshake` (debug says false), sorted, sha256 over `id\0version\n` (BCrypt, `builds::sha256_bytes`). Host logs one line per peer (`coop: peer 2 (r7d1) mods [...] hash da95ffbd: missing on peer 2: counter, riders`); a client logs the host's. **A different list is never refused** (policy open). `mods.net` and `status.coop.mods`: mine, each peer's list (host) / the host's (client) with `same_hash` and a by-name diff, latest states, counters. Mod API: `send_state`, `send_reliable`, `latest_state`, `take_reliable`, `join_gen`, `role`; a message for a mod that is off here is dropped and counted (`dropped_not_on`), never a session violation.

@@ -8,6 +8,7 @@ scope = "area"
 banner = "bounty"
 text = "When a portal crumbles, three coins fall at your feet."
 set = "launch"
+seals = 2
 
 # Host only (HasWorldAuth); serpent portals too (AUG-HOOKS §15.1).
 [effect_1]

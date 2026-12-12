@@ -8,6 +8,7 @@ scope = "kingdom"
 banner = ["camp", "yew"]
 text = "Now and then a recruit arrives holding a bow."
 set = "launch"
+seals = 2
 
 [effect_1]
 verb = "on_event"
