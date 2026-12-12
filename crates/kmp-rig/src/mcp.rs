@@ -486,7 +486,9 @@ pub fn problem_key(line: &str) -> String {
 }
 
 /// (line count, distinct problems with an occurrence after line `since`, in `seq` order).
+/// A `since` past the end means the log rotated (kmp.log at `log_max_kb`): start from line 0.
 pub fn problems(text: &str, since: usize) -> (usize, Vec<Problem>) {
+    let since = if since > text.lines().count() { 0 } else { since };
     let mut order: Vec<String> = Vec::new();
     let mut by_key: std::collections::HashMap<String, Problem> = std::collections::HashMap::new();
     let mut total = 0;
@@ -880,5 +882,7 @@ mod tests {
         assert_eq!(n, 4);
         assert_eq!(p, vec![Problem { seq: 2, last_line: 3, count: 2, new_count: 2, text: "WARN x 1".into() }]);
         assert!(problems("WARN x 1\n", 1).1.is_empty());
+        // rotated log: a cursor past the end reads from the start again
+        assert_eq!(problems("WARN x 1\n", 50).1.len(), 1);
     }
 }

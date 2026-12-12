@@ -194,7 +194,8 @@ pub fn port() -> u16 {
 // ------------------------------------------------------------------ token
 
 /// This launch's HTTP/MCP token: `KMP_CTL_TOKEN` when set (16+ visible ASCII characters, lets a
-/// rig hand each instance a known token), else 256 bits from std's OS-seeded hasher keys.
+/// rig hand each instance a known token), else 64 hex chars derived from std's OS-seeded hasher
+/// keys (128 bits of OS randomness).
 pub fn token() -> &'static str {
     static T: OnceLock<String> = OnceLock::new();
     T.get_or_init(|| match std::env::var("KMP_CTL_TOKEN") {
@@ -206,8 +207,8 @@ pub fn token() -> &'static str {
 fn random_token() -> String {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
-    // RandomState's keys come from the OS random source (std already links it: no new import in
-    // version.dll); each new state steps the key, so the four words differ.
+    // RandomState's keys come from the OS random source (the loader already uses std HashMaps,
+    // so no new import); each new state steps the key, so the four words differ.
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     (0..4u64)
         .map(|i| {
