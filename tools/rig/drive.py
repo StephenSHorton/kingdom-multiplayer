@@ -16,6 +16,9 @@ Usage: python -I tools/rig/drive.py <scenario> [args...]
   cmd I '<json>'             one request, pretty reply
   players                    status.coop.players on every instance (slot, x, coins, model)
   counts                     Player.log/kmp.log line counts of the known trouble lines per instance
+  steeds N                   the pack steeds every instance shows per slot (content.packs co_op), side by side;
+                             exits 1 when they differ from the host's (docs/TESTING.md "Pack steeds in co-op")
+  grant SLOT TYPE N          debug.grant_steed for SLOT on the host, then waits until all N show it
   twopc                      two copies per PC on one rig (docs/design/TWO-COPIES-PER-PC.md): launch with
                              --count 4 --second-copy 1,3 --local-ports 47391,47391,47392,47392; i0 hosts
                              (local copy port 47391), i1 auto-joins it, i2 joins over the "link" port 47300 and
@@ -93,6 +96,9 @@ def join(n, skin_offset=0, host_loaded=False):
         if not wait_count(i, r"newgame done", 1, deadline_s=240):
             return 1
     log("all campaigns running")
+    # A fresh campaign can turn itself unjoinable just after "newgame done" (seen on master too):
+    # a host that started before that stays unjoinable.
+    time.sleep(5)
     log(f"host: {cmd(0, {'cmd': 'host', 'port': 47300})}")
     for k in range(1, n):
         before = count(k, r"Successfully caught up to host!", True)
@@ -299,6 +305,40 @@ def counts(n):
         print(f"i{i}: " + " ".join(f"{k}={count(i, p, pl)}" for k, p, pl in TROUBLE))
 
 
+def steed_rows(i):
+    """slot -> (pack/key or the vanilla type, net id) as instance i shows it."""
+    co = cmd(i, {"cmd": "content.packs"}).get("co_op", {})
+    return {s["slot"]: (s.get("id") or s.get("type"), s.get("net_id")) for s in co.get("steeds", [])}, co
+
+
+def steeds(n, quiet=False):
+    """Pack steeds must agree everywhere; vanilla types only for slots the host enforces."""
+    host, _ = steed_rows(0)
+    ok = True
+    for i in range(n):
+        rows, co = steed_rows(i)
+        enforced = {r["slot"] for r in co.get("host_table", []) if r.get("enforce")}
+        for slot, (what, net) in host.items():
+            have = rows.get(slot, (None, None))
+            pack = isinstance(what, str) or isinstance(have[0], str)
+            if (pack or slot in enforced) and (have[0] != what or (isinstance(what, str) and have[1] != net)):
+                ok = False
+        if not quiet:
+            print(f"i{i}: " + " ".join(f"{s}:{w}@{net}" for s, (w, net) in sorted(rows.items())) + f"  swaps={co.get('swaps')} errors={co.get('errors')} {co.get('last_error') or ''}")
+    if not quiet:
+        print("steeds: all agree" if ok else "FAIL: steeds differ from the host's")
+    return 0 if ok else 1
+
+
+def grant(slot, ty, n):
+    r = cmd(0, {"cmd": "debug.grant_steed", "type": ty, "slot": slot})
+    log(f"grant_steed {ty} to slot {slot}: {json.dumps(r)}")
+    end = time.time() + 15
+    while r.get("ok") and time.time() < end and steeds(n, quiet=True):
+        time.sleep(0.5)
+    return steeds(n) if r.get("ok") else 1
+
+
 def slot_of(i, k, key):
     for p in cmd(i, {"cmd": "status"}).get("coop", {}).get("players", []):
         if p.get("slot") == k:
@@ -409,6 +449,13 @@ def main():
         return rejoin()
     if a[0] == "refusals":
         return refusals(int(a[1]) if len(a) > 1 and a[1].isdigit() else 5, "--host-loaded" in a)
+    if a[0] == "steeds":
+        end = time.time() + 5
+        while time.time() < end and steeds(int(a[1]), quiet=True):
+            time.sleep(0.5)
+        return steeds(int(a[1]))
+    if a[0] == "grant":
+        return grant(int(a[1]), a[2], int(a[3]))
     if a[0] == "twopc-play":
         return twopc_play()
     if a[0] == "cmd":

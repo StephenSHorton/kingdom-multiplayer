@@ -297,6 +297,11 @@ pub fn on_peer_joined(peer: PeerId, name: &str, mods: &ModList) -> String {
     line
 }
 
+/// Host: the joined peers' names.
+pub fn peer_names() -> BTreeMap<PeerId, String> {
+    with_in(|i| i.peers.iter().map(|(p, (n, _))| (*p, n.clone())).collect())
+}
+
 /// Host: a peer left.
 pub fn on_peer_left(peer: PeerId) {
     with_in(|i| {

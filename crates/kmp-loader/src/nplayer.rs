@@ -775,6 +775,30 @@ pub unsafe fn seen_monarchs(rt: &Runtime) -> Vec<crate::players::SeenPlayer> {
     v
 }
 
+/// Whether a monarch is one of ours (Pk on the host, a puppet on a client), not the game's own.
+pub(crate) fn is_clone(p: Ptr) -> bool {
+    lock(&PK).iter().any(|x| x.1 == p as usize) || lock(&PUPPETS).iter().any(|x| x.2 == p as usize)
+}
+
+/// Host: every monarch there is, also one nobody plays now (P2 hidden after its player left) or
+/// whose player is still joining.
+pub(crate) unsafe fn host_monarchs(rt: &Runtime) -> Vec<Ptr> {
+    let own = [player(rt, false), player(rt, true)].into_iter().flatten();
+    own.chain(pk_list().into_iter().map(|x| x.1)).filter(|p| crate::overlay::alive(rt, *p)).collect()
+}
+
+/// The global slot of a monarch on the host: a clone's own, else the game's player number.
+pub(crate) unsafe fn rider_slot(rt: &Runtime, p: Ptr) -> i32 {
+    let pk = lock(&PK).iter().find(|x| x.1 == p as usize).map(|x| x.0 as i32);
+    pk.or_else(|| rt.get_field::<i32>(p, "playerId")).unwrap_or(0)
+}
+
+/// Host: global slot -> player name, of every peer that has a slot.
+pub(crate) fn slot_names() -> std::collections::BTreeMap<u8, String> {
+    let names = crate::modnet::peer_names();
+    lock(&NET).as_ref().map(|n| n.np.slots.iter().filter_map(|(p, s)| Some((*s, names.get(p)?.clone()))).collect()).unwrap_or_default()
+}
+
 pub(crate) unsafe fn unity_class(rt: &Runtime, name: &str) -> Option<Ptr> {
     rt.class("UnityEngine.CoreModule.dll", "UnityEngine", name)
 }
@@ -819,12 +843,37 @@ unsafe fn go_name(rt: &Runtime, obj: Ptr) -> String {
     invoke_inst(rt, obj, "get_name", &mut []).ok().and_then(|s| rt.read_string(s)).unwrap_or_default()
 }
 
+/// The Dynamic net id a component's GameObject is registered under
+/// (`GetHeaderFromDynamicObject(go, tolerate)`), or None.
+pub(crate) unsafe fn net_id_of(rt: &Runtime, comp: Ptr) -> Option<i16> {
+    let go = invoke_inst(rt, comp, "get_gameObject", &mut []).ok().filter(|p| !p.is_null())?;
+    let mut tolerate: u8 = 1;
+    let h = invoke_inst(rt, postbox(rt)?, "GetHeaderFromDynamicObject", &mut [go, &mut tolerate as *mut u8 as *mut c_void]).ok().filter(|p| !p.is_null())?;
+    invoke_inst(rt, h, "get_NetID", &mut []).ok().and_then(|b| rt.unbox::<i16>(b))
+}
+
+/// `RegisterObject(go, id, Dynamic)` of a component's GameObject.
+pub(crate) unsafe fn register(rt: &Runtime, comp: Ptr, id: i16) -> Result<(), String> {
+    let go = invoke_inst(rt, comp, "get_gameObject", &mut [])?;
+    let (mut id, mut ty) = (id, 1i32);
+    invoke_inst(rt, postbox(rt).ok_or("no postbox")?, "RegisterObject", &mut [go, &mut id as *mut i16 as *mut c_void, &mut ty as *mut i32 as *mut c_void]).map(|_| ())
+}
+
+/// Takes a component's GameObject out of the net id table, whatever id it has.
+pub(crate) unsafe fn deregister(rt: &Runtime, comp: Ptr) -> Option<i16> {
+    let id = net_id_of(rt, comp)?;
+    let go = invoke_inst(rt, comp, "get_gameObject", &mut []).ok()?;
+    let (mut i, mut ty) = (id, 1i32);
+    invoke_inst(rt, postbox(rt)?, "DeregisterObject", &mut [go, &mut i as *mut i16 as *mut c_void, &mut ty as *mut i32 as *mut c_void]).ok()?;
+    Some(id)
+}
+
 unsafe fn postbox(rt: &Runtime) -> Option<Ptr> {
     rt.call_static(ACS, "", "NetworkPostbox", "get_Instance", &mut []).ok().filter(|p| !p.is_null())
 }
 
 /// `NetworkPostbox.GetObjectFromID(id, Dynamic)`.
-unsafe fn object_for_id(rt: &Runtime, id: i16) -> Option<Ptr> {
+pub(crate) unsafe fn object_for_id(rt: &Runtime, id: i16) -> Option<Ptr> {
     let pb = postbox(rt)?;
     let mut sid = id;
     let mut ty: i32 = 1;
@@ -1667,6 +1716,7 @@ unsafe fn admit_next(rt: &Runtime) {
                 Ok(p) => {
                     let h = (rt.api.il2cpp_gchandle_new)(p, false);
                     lock(&PK).push((slot, p as usize, h));
+                    crate::steeds::on_new_monarch(rt, slot, p);
                     if let Some(mt) = skins_get(slot) {
                         let _ = apply_model(rt, p, mt);
                     }
@@ -2437,6 +2487,8 @@ type SteedCodeFn = unsafe extern "C-unwind" fn(i32, *const c_void) -> i16;
 thread_local! {
     /// Host: the slot (>= 2) whose monarch is inside `Player.Ride` right now.
     static RIDE_SLOT: Cell<u8> = const { Cell::new(0) };
+    /// Host: the steed it is getting on.
+    static RIDE_STEED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// P2's default horse code and the slot block offset it maps to (`P2_BLOCK[1]`).
@@ -2449,6 +2501,13 @@ const P2_DEFAULT_HORSE: i16 = 924;
 /// - `applyToCampaign` is forced off: the campaign keeps one steed record per vanilla player,
 ///   and Pk is not P2.
 unsafe extern "C-unwind" fn h_ride(this: Ptr, steed: Ptr, replace: u8, apply: u8, mi: *const c_void) {
+    // A content-pack steed keeps its net id, or gets its rider's (content.rs `h_code`).
+    let _pack = catch_unwind(AssertUnwindSafe(|| {
+        let rt = &crate::shared()?.rt;
+        crate::content::RideScope::enter(rt, rider_slot(rt, this), steed)
+    }))
+    .ok()
+    .flatten();
     let slot = catch_unwind(|| {
         let me = this as usize;
         let s = lock(&PK).iter().find(|x| x.1 == me).map(|x| x.0)?;
@@ -2472,6 +2531,7 @@ unsafe extern "C-unwind" fn h_ride(this: Ptr, steed: Ptr, replace: u8, apply: u8
                 }
             }
             let prev = RIDE_SLOT.with(|c| c.replace(s));
+            RIDE_STEED.with(|c| c.set(steed as usize));
             let _scope = RideScope(prev);
             tramp!(T_RIDE, RideFn)(this, steed, replace, 0, mi);
         }
@@ -2482,9 +2542,24 @@ unsafe extern "C-unwind" fn h_ride(this: Ptr, steed: Ptr, replace: u8, apply: u8
 unsafe extern "C-unwind" fn h_steedcode(ty: i32, mi: *const c_void) -> i16 {
     let code = tramp!(T_STEEDCODE, SteedCodeFn)(ty, mi);
     let s = RIDE_SLOT.with(|c| c.get());
-    if s >= 2 && code == P2_DEFAULT_HORSE {
+    if s < 2 {
+        return code;
+    }
+    // Each vanilla steed type has one id. When another monarch's steed of the type holds it, this
+    // one takes the slot's own horse id too.
+    let taken = code == P2_DEFAULT_HORSE
+        || catch_unwind(|| {
+            let rt = &crate::shared()?.rt;
+            let go = object_for_id(rt, code).filter(|g| crate::overlay::alive(rt, *g))?;
+            let mine = invoke_inst(rt, RIDE_STEED.with(|c| c.get()) as Ptr, "get_gameObject", &mut []).ok()?;
+            Some(code < 700 || go == mine)
+        })
+        .ok()
+        .flatten()
+            == Some(false);
+    if taken {
         C_STEED_REMAP.fetch_add(1, Ordering::Relaxed);
-        return sigma(s, code);
+        return sigma(s, P2_DEFAULT_HORSE);
     }
     code
 }
@@ -2600,19 +2675,9 @@ unsafe fn destroy_clone(rt: &Runtime, p: Ptr, id: i16, name: &str) {
         let mut ty: i32 = 1;
         let mut sid = id;
         let r = invoke_inst(rt, pb, "DeregisterObject", &mut [go, &mut sid as *mut i16 as *mut c_void, &mut ty as *mut i32 as *mut c_void]);
-        let mut horse = None;
-        for ps in components_in_children(rt, go, "PositionSync") {
-            if let Ok(g) = invoke_inst(rt, ps, "get_gameObject", &mut []) {
-                if g != go {
-                    horse = Some(g);
-                }
-            }
-        }
-        if let Some(hg) = horse {
-            let mut hid = id + 1;
-            let _ = invoke_inst(rt, pb, "DeregisterObject", &mut [hg, &mut hid as *mut i16 as *mut c_void, &mut ty as *mut i32 as *mut c_void]);
-        }
-        info!("np: {name}: deregistered id {id} (+1 horse: {}) -> {:?}", horse.is_some(), r.map(|_| ()));
+        // Its steed, under the block's +1 id or, for a steed it got later, that one's own.
+        let steeds: Vec<i16> = components_in_children(rt, go, "Steed").into_iter().filter_map(|st| deregister(rt, st)).collect();
+        info!("np: {name}: deregistered id {id} (steed ids {steeds:?}) -> {:?}", r.map(|_| ()));
     }
     let mut off: u8 = 0;
     let _ = invoke_inst(rt, go, "SetActive", &mut [&mut off as *mut u8 as *mut c_void]);

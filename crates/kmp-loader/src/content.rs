@@ -1,4 +1,4 @@
-//! `content` mod (ECOSYSTEM mod 3c): content packs, single player only.
+//! `content` mod (ECOSYSTEM mod 3c): content packs, single player and kmp co-op sessions.
 //!
 //! A pack (`packs/<id>/`, docs/design/PACKS.md) is read from `%KMP_PACKS%`, `<mod home>/packs`
 //! and `<dll folder>/kmp-packs`. A steed entry becomes a hidden template: a clone of the base
@@ -19,8 +19,13 @@
 //! (`<save folder>/kmp/content/ridden.toml`, `c<slot>.p<player>`) is moved over at first sight of
 //! each slot's campaign. With the mod or pack removed, everything loads as the base steed.
 //!
-//! Single player only: in a session (host or client) nothing is created or converted, and the
-//! safety mappings (mod type -> base) are all that runs.
+//! In a kmp session every peer runs the host's `client_required` packs (packnet.rs), so all of
+//! them derive the same steed types and build the same templates: the *active set* is the boot
+//! set in single player and on a host (only its `client_required` entries may be created in a
+//! session), and the session set on a joiner. steeds.rs keeps every player's ridden steed the same
+//! on every screen. In the game's own Steam co-op (no kmp session) nothing is created and the
+//! safety mappings (mod type -> base) are all that runs. The hooks go in when the first usable
+//! entry appears, at boot or when a host's packs arrive.
 //!
 //! Probes (read-only, ECOSYSTEM 3a live part): `probe_steeds` lists every steed prefab's
 //! abilities, look fields and material; `probe_recolor` reads the ridden steed's recolour state
@@ -35,7 +40,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 macro_rules! tramp {
@@ -49,10 +54,10 @@ const CORE: &str = "UnityEngine.CoreModule.dll";
 
 pub struct ContentMod;
 
-/// Set once at least one pack entry loaded and the hooks went in.
+/// Set once at least one pack entry was usable and the hooks went in.
 static PACKS_LIVE: AtomicBool = AtomicBool::new(false);
 
-/// Whether pack hooks are installed (at least one entry loaded at boot).
+/// Whether the pack hooks are installed (at least one entry was usable, at boot or in a session).
 pub fn packs_live() -> bool {
     PACKS_LIVE.load(Ordering::Acquire)
 }
@@ -89,71 +94,96 @@ impl crate::mods::Mod for ContentMod {
                 Some(why) => info!("content: steed {}/{} not loaded: {why}", d.pack, d.key),
             }
         }
-        let live = defs.iter().filter(|d| d.skipped.is_none()).count();
         {
             let mut r = lock(&REG);
             r.dirs = dirs.iter().map(|d| d.display().to_string()).collect();
             r.packs = packs;
             r.defs = defs;
             r.bundles = bundles;
+            r.dirty = false;
         }
-        if live == 0 {
-            // On with nothing hooked: a joiner receives a host's packs only with `content` on
-            // (packnet.rs), and the probes stay available.
-            return Ok(Loaded::On);
-        }
-        // An unknown base skips that entry only (one bad pack must not take the others down).
-        let names: Vec<String> = lock(&REG).defs.iter().map(|d| d.base.clone()).collect();
-        let bases: Vec<Option<i32>> = names.iter().map(|n| steed_type_by_name(cx.rt, n)).collect();
-        {
-            let mut r = lock(&REG);
-            for (d, b) in r.defs.iter_mut().zip(bases) {
-                if d.skipped.is_some() {
-                    continue;
-                }
-                match b {
-                    Some(t) => d.base_type = t,
-                    None => {
-                        warn!("content: steed {}/{} not loaded: unknown base SteedType {}", d.pack, d.key, d.base);
-                        d.skipped = Some(format!("unknown base SteedType {}", d.base));
-                    }
-                }
-            }
-        }
-        let live = lock(&REG).defs.iter().filter(|d| d.skipped.is_none()).count();
-        if live == 0 {
-            return Ok(Loaded::On);
-        }
-        let layers: Vec<crate::layer::Loaded> = {
-            let r = lock(&REG);
-            r.defs
-                .iter()
-                .filter(|d| d.skipped.is_none())
-                .filter_map(|d| {
-                    let lr = d.layer.as_ref()?;
-                    let dir = r.packs.iter().find(|p| p.id == d.pack)?.dir.clone();
-                    crate::layer::load(Path::new(&dir), &format!("{}/{}", d.pack, d.key), lr).map_err(|e| warn!("content: weapon layer {}/{}: {e}", d.pack, d.key)).ok()
-                })
-                .collect()
-        };
-        for l in &layers {
-            info!("content: weapon layer {} for {} ({} sequences, sheet {}x{}), look only", l.spec.id, l.id, l.spec.seqs.len(), l.img.w, l.img.h);
-        }
-        crate::layer::set_layers(layers);
-        let n = install_hooks(cx.rt);
-        PACKS_LIVE.store(true, Ordering::Release);
-        info!("content: {live} steed(s) loaded, {n} hooks");
+        // With nothing usable it is on with nothing hooked: a joiner receives a host's packs only
+        // with `content` on (packnet.rs), and the probes stay available.
+        activate(cx.rt);
         Ok(Loaded::On)
     }
     unsafe fn on_tick(&self, rt: &Runtime) {
+        refresh(rt);
         tick_sidecar(rt);
+        crate::steeds::tick(rt);
         if crate::layer::has_layers() {
-            crate::layer::tick(rt, solo(rt));
+            crate::layer::tick(rt, &crate::steeds::ridden(rt));
         }
     }
     fn register_commands(&self) {
         register_commands();
     }
+}
+
+/// Makes the active set usable: resolves base types, loads the weapon layers and, the first time
+/// an entry is usable (at boot or when a host's packs arrive), installs the hooks. Main thread.
+unsafe fn activate(rt: &Runtime) {
+    let (names, session) = {
+        let r = lock(&REG);
+        (r.active().iter().map(|d| d.base.clone()).collect::<Vec<String>>(), r.session_defs.is_some())
+    };
+    let bases: Vec<Option<i32>> = names.iter().map(|n| steed_type_by_name(rt, n)).collect();
+    let layers: Vec<crate::layer::Loaded> = {
+        let mut r = lock(&REG);
+        // An unknown base skips that entry only (one bad pack must not take the others down).
+        for (d, b) in r.active_mut().iter_mut().zip(bases) {
+            if d.skipped.is_some() {
+                continue;
+            }
+            match b {
+                Some(t) => {
+                    d.base_type = t;
+                    BASE_OF[(d.mod_type - MOD_TYPE_BASE) as usize].store(t, Ordering::Release);
+                }
+                None => {
+                    warn!("content: steed {}/{} not loaded: unknown base SteedType {}", d.pack, d.key, d.base);
+                    d.skipped = Some(format!("unknown base SteedType {}", d.base));
+                }
+            }
+        }
+        let dirs: Vec<(String, String)> = if session { r.session.iter().map(|p| (p.id.clone(), p.dir.clone())).collect() } else { r.packs.iter().map(|p| (p.id.clone(), p.dir.clone())).collect() };
+        r.active()
+            .iter()
+            .filter(|d| d.skipped.is_none())
+            .filter_map(|d| {
+                let lr = d.layer.as_ref()?;
+                let dir = &dirs.iter().find(|p| p.0 == d.pack)?.1;
+                crate::layer::load(Path::new(dir), &id_of(d), lr).map_err(|e| warn!("content: weapon layer {}: {e}", id_of(d))).ok()
+            })
+            .collect()
+    };
+    for l in &layers {
+        info!("content: weapon layer {} for {} ({} sequences, sheet {}x{}), look only", l.spec.id, l.id, l.spec.seqs.len(), l.img.w, l.img.h);
+    }
+    crate::layer::set_layers(rt, layers);
+    drop_templates(rt);
+    let live = lock(&REG).active().iter().filter(|d| d.skipped.is_none()).count();
+    if live == 0 {
+        return;
+    }
+    if !PACKS_LIVE.swap(true, Ordering::AcqRel) {
+        let n = install_hooks(rt);
+        info!("content: {n} hooks");
+    }
+    info!("content: {live} steed(s) usable ({})", if session { "the host's packs, this session" } else { "installed packs" });
+}
+
+/// Activates the set again after it changed (a session's packs arrived, or the session ended).
+/// Main thread; called every tick and by packnet.rs right after it stored the host's packs.
+pub unsafe fn refresh(rt: &Runtime) {
+    if std::mem::replace(&mut lock(&REG).dirty, false) {
+        activate(rt);
+    }
+}
+
+/// `pack/key`.
+pub fn id_of(d: &SteedDef) -> String {
+    format!("{}/{}", d.pack, d.key)
 }
 
 pub(crate) fn fail(code: &str, e: impl Into<String>) -> Json {
@@ -553,6 +583,8 @@ pub struct SteedDef {
     pub layer: Option<String>,
     /// What of the entry is not built and so not used (shown by `content.packs`).
     pub note: Option<String>,
+    /// Its pack is `client_required`: every peer of a session has it, so it may be used in one.
+    pub shared: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -611,7 +643,7 @@ pub fn parse_steed(pack: &str, file_key: &str, text: &str) -> Result<Option<Stee
     }
     let base = s_of(&m, "base.prefab").ok_or("[base] prefab missing")?;
     let body = s_of(&m, "look.body").ok_or("[look] body missing")?;
-    let mut d = SteedDef { pack: pack.into(), key: key.clone(), name: s_of(&m, "entry.name").unwrap_or(key), base: base.clone(), body: body.clone(), colours: vec![], coat_of_arms: None, muls: vec![], bools: vec![], skipped: None, mod_type: -1, index: 0, base_type: -1, layer: s_of(&m, "look.weapon_layer"), note: None };
+    let mut d = SteedDef { pack: pack.into(), key: key.clone(), name: s_of(&m, "entry.name").unwrap_or(key), base: base.clone(), body: body.clone(), colours: vec![], coat_of_arms: None, muls: vec![], bools: vec![], skipped: None, mod_type: -1, index: 0, base_type: -1, layer: s_of(&m, "look.weapon_layer"), note: None, shared: false };
     for (k, field, setter) in COLOURS {
         if let Some(v) = s_of(&m, &format!("look.{k}")) {
             let c = parse_hex(&v).ok_or_else(|| format!("[look] {k} = \"{v}\" is not #rrggbb"))?;
@@ -648,9 +680,11 @@ pub fn parse_steed(pack: &str, file_key: &str, text: &str) -> Result<Option<Stee
 }
 
 /// Gives every loadable steed its `SteedType` and index: sorted by (pack, key), so every game
-/// derives the same ids from the same pack set (ECOSYSTEM 2.5.3).
+/// derives the same ids from the same pack set (ECOSYSTEM 2.5.3). `client_required` packs come
+/// first: a host's ids for them are then the ones a joiner derives from the offered set alone,
+/// whatever `host_only` / `local_only` packs the host also runs.
 pub fn assign_ids(defs: &mut [SteedDef]) {
-    defs.sort_by(|a, b| (a.pack.as_str(), a.key.as_str()).cmp(&(b.pack.as_str(), b.key.as_str())));
+    defs.sort_by(|a, b| (!a.shared, a.pack.as_str(), a.key.as_str()).cmp(&(!b.shared, b.pack.as_str(), b.key.as_str())));
     let mut i = 0usize;
     for d in defs.iter_mut() {
         if d.skipped.is_some() {
@@ -672,7 +706,7 @@ pub fn net_id(d: &SteedDef, slot: i32) -> i32 {
 }
 
 pub fn marker(d: &SteedDef) -> String {
-    format!("[kmp:{}/{}]", d.pack, d.key)
+    format!("[kmp:{}]", id_of(d))
 }
 
 /// `pack/key` from a name carrying `[kmp:pack/key]`.
@@ -734,13 +768,7 @@ pub fn load_packs_full(dirs: &[PathBuf]) -> (Vec<PackInfo>, Vec<SteedDef>, Bundl
                     info.hash = Some(crate::packfiles::hash(&bundle));
                     info.bytes = bundle.len();
                     bundles.insert(folder.clone(), std::sync::Arc::new(bundle));
-                    for x in d.iter_mut() {
-                        if let (None, Some(r)) = (&x.skipped, x.layer.clone()) {
-                            if let Err(e) = crate::layer::load(&dir, &format!("{folder}/{}", x.key), &r) {
-                                x.skipped = Some(format!("weapon layer: {e}"));
-                            }
-                        }
-                    }
+                    check_layers(&dir, &mut d);
                     defs.append(&mut d);
                 }
                 Err(e) => info.error = Some(e),
@@ -750,6 +778,18 @@ pub fn load_packs_full(dirs: &[PathBuf]) -> (Vec<PackInfo>, Vec<SteedDef>, Bundl
     }
     assign_ids(&mut defs);
     (packs, defs, bundles)
+}
+
+/// Skips every entry whose weapon layer does not load from `dir`. Part of reading a pack, on the
+/// host and on a joiner alike: a skipped entry takes no id, so both must skip the same ones.
+pub fn check_layers(dir: &Path, defs: &mut [SteedDef]) {
+    for x in defs.iter_mut() {
+        if let (None, Some(r)) = (&x.skipped, x.layer.clone()) {
+            if let Err(e) = crate::layer::load(dir, &id_of(x), &r) {
+                x.skipped = Some(format!("weapon layer: {e}"));
+            }
+        }
+    }
 }
 
 /// Parses a pack from its checked files (packfiles.rs): the manifest, then every content entry.
@@ -783,7 +823,10 @@ pub fn read_pack_files(files: &[crate::packfiles::PackFile], folder: &str) -> Re
         let key = f.path.trim_start_matches("content/").trim_end_matches(".toml");
         let t = std::str::from_utf8(&f.bytes).map_err(|_| format!("{}: not UTF-8", f.path))?;
         match parse_steed(&id, key, t) {
-            Ok(Some(d)) => out.push(d),
+            Ok(Some(mut d)) => {
+                d.shared = mp == "client_required";
+                out.push(d);
+            }
             Ok(None) => {}
             Err(e) => return Err(format!("content/{key}.toml: {e}")),
         }
@@ -823,12 +866,19 @@ pub fn set_session(mut packs: Vec<SessionPack>) -> Vec<SessionPack> {
     for p in packs.iter_mut() {
         p.defs = all.iter().filter(|d| d.pack == p.id).cloned().collect();
     }
-    lock(&REG).session = packs.clone();
+    let mut r = lock(&REG);
+    r.session = packs.clone();
+    r.session_defs = Some(all);
+    r.dirty = true;
+    drop(r);
     packs
 }
 
+/// The session is over (or a new one starts): back to the installed packs, on the next tick.
 pub fn clear_session() {
-    lock(&REG).session.clear();
+    let mut r = lock(&REG);
+    r.session.clear();
+    r.dirty |= r.session_defs.take().is_some();
 }
 
 // ------------------------------------------------------------------ sidecar (pure)
@@ -888,6 +938,13 @@ pub fn ridden_set(entries: &[(i32, String)], player: i32, id: Option<&str>) -> V
     }
     v.sort();
     v
+}
+
+/// The entries the campaign's next save will hold: what the players seen now ride, over the entries
+/// already waiting for that save, else over the last save's. Player 2 may leave before the game
+/// saves: its steed is then known from the waiting entries only, and the campaign still holds it.
+pub fn ridden_now(saved: &[(i32, String)], pending: Option<&[(i32, String)]>, seen: &[(i32, Option<String>)]) -> Vec<(i32, String)> {
+    seen.iter().fold(pending.unwrap_or(saved).to_vec(), |e, (p, id)| ridden_set(&e, *p, id.as_deref()))
 }
 
 /// The old slot-keyed entries of campaign slot `slot`, and the rest.
@@ -975,8 +1032,8 @@ pub fn sidecar_set(entries: &[(i32, i32, String)], campaign: i32, player: i32, i
 
 // ------------------------------------------------------------------ registry
 
-/// (campaign key, player, mod steed id or None, since when).
-type Pending = Option<(String, i32, Option<String>, std::time::SystemTime)>;
+/// (campaign key, the ridden entries it should hold, since when).
+type Pending = Option<(String, Vec<(i32, String)>, std::time::SystemTime)>;
 
 struct Reg {
     dirs: Vec<String>,
@@ -984,16 +1041,21 @@ struct Reg {
     defs: Vec<SteedDef>,
     /// GC handle of the inactive holder object.
     holder: usize,
-    /// (def index, base prefab it was cloned from, GC handle of the template Steed)
+    /// (def index, base prefab it was cloned from, GC handle of the template Steed), of the
+    /// active set (dropped when it changes)
     templates: Vec<(usize, usize, usize)>,
     /// (campaign key, [(player, id)]) the game's last save of that campaign holds, as read from /
     /// written to `<home>/sidecar/content/<key>.json`.
     side: Option<(String, Vec<(i32, String)>)>,
     /// Each good pack's canonical bundle, by id (offered to joiners when `client_required`).
     bundles: Bundles,
-    /// Packs for the current kmp session (packnet.rs); inert like all content in a session.
+    /// Joiner: the host's packs for the current kmp session (packnet.rs).
     session: Vec<SessionPack>,
-    /// What the local monarch rides now, not yet covered by a game save, and since when.
+    /// Joiner: their entries with ids; the active set while present.
+    session_defs: Option<Vec<SteedDef>>,
+    /// The active set changed: [`refresh`] activates it on the main thread.
+    dirty: bool,
+    /// What the campaign's players ride now, not yet covered by a game save, and since when.
     side_pending: Pending,
     next_poll: u64,
     converted: u64,
@@ -1001,6 +1063,21 @@ struct Reg {
     mapped: u64,
     net_logged: bool,
 }
+
+impl Reg {
+    /// The entries in use: the host's in a session we joined, else the installed ones.
+    fn active(&self) -> &Vec<SteedDef> {
+        self.session_defs.as_ref().unwrap_or(&self.defs)
+    }
+    fn active_mut(&mut self) -> &mut Vec<SteedDef> {
+        self.session_defs.as_mut().unwrap_or(&mut self.defs)
+    }
+}
+
+/// Base type of each mod type ever activated. Kept when the set changes: after a session the old
+/// world still holds its steeds until it is torn down, and an unmapped mod type would index a
+/// campaign array out of bounds.
+static BASE_OF: [AtomicI32; (MOD_TYPE_MAX - MOD_TYPE_BASE + 1) as usize] = [const { AtomicI32::new(-1) }; (MOD_TYPE_MAX - MOD_TYPE_BASE + 1) as usize];
 
 static REG: Mutex<Reg> = Mutex::new(Reg {
     dirs: Vec::new(),
@@ -1011,6 +1088,8 @@ static REG: Mutex<Reg> = Mutex::new(Reg {
     side: None,
     bundles: Bundles::new(),
     session: Vec::new(),
+    session_defs: None,
+    dirty: false,
     side_pending: None,
     next_poll: 0,
     converted: 0,
@@ -1019,43 +1098,54 @@ static REG: Mutex<Reg> = Mutex::new(Reg {
     net_logged: false,
 });
 
-/// The loaded def for a mod `SteedType`.
-fn def_of_type(ty: i32) -> Option<SteedDef> {
+/// The usable def for a mod `SteedType`.
+pub fn def_of_type(ty: i32) -> Option<SteedDef> {
     if ty < MOD_TYPE_BASE {
         return None;
     }
-    lock(&REG).defs.iter().find(|d| d.skipped.is_none() && d.mod_type == ty).cloned()
+    lock(&REG).active().iter().find(|d| d.skipped.is_none() && d.mod_type == ty).cloned()
 }
 
-fn def_of_id(id: &str) -> Option<SteedDef> {
-    lock(&REG).defs.iter().find(|d| d.skipped.is_none() && format!("{}/{}", d.pack, d.key) == id).cloned()
+pub fn def_of_id(id: &str) -> Option<SteedDef> {
+    lock(&REG).active().iter().find(|d| d.skipped.is_none() && id_of(d) == id).cloned()
 }
 
-/// `pack/key` of the loaded def with a weapon layer for a mod `SteedType`.
+/// `pack/key` of the usable def with a weapon layer for a mod `SteedType`.
 pub fn layer_id_of_type(ty: i32) -> Option<String> {
     if ty < MOD_TYPE_BASE {
         return None;
     }
-    lock(&REG).defs.iter().find(|d| d.skipped.is_none() && d.mod_type == ty && d.layer.is_some()).map(|d| format!("{}/{}", d.pack, d.key))
+    lock(&REG).active().iter().find(|d| d.skipped.is_none() && d.mod_type == ty && d.layer.is_some()).map(id_of)
+}
+
+/// The usable entries that may be in a session (their net id blocks are scanned by steeds.rs).
+pub fn shared_defs() -> Vec<SteedDef> {
+    lock(&REG).active().iter().filter(|d| d.skipped.is_none() && d.shared).cloned().collect()
+}
+
+/// Whether a steed every peer of a session has is usable: without one no table is sent, and the
+/// other games would not read it (the hooks stay in once installed, whatever the packs are now).
+pub fn shared_live() -> bool {
+    packs_live() && lock(&REG).active().iter().any(|d| d.skipped.is_none() && d.shared)
 }
 
 /// Base type of a mod type (unchanged for any other value).
-fn to_base(ty: i32) -> i32 {
-    if ty < MOD_TYPE_BASE {
+pub fn to_base(ty: i32) -> i32 {
+    if !(MOD_TYPE_BASE..=MOD_TYPE_MAX).contains(&ty) {
         return ty;
     }
-    match lock(&REG).defs.iter().find(|d| d.skipped.is_none() && d.mod_type == ty) {
-        Some(d) => d.base_type,
-        None => ty,
+    match BASE_OF[(ty - MOD_TYPE_BASE) as usize].load(Ordering::Acquire) {
+        -1 => ty,
+        b => b,
     }
 }
 
-/// A loaded mod steed type by `pack/key`, `key` (if only one pack has it) or number, for
+/// A usable mod steed type by `pack/key`, `key` (if only one pack has it) or number, for
 /// `debug.grant_steed`.
 pub fn mod_type_by_name(name: &str) -> Option<i32> {
     let r = lock(&REG);
-    let live: Vec<&SteedDef> = r.defs.iter().filter(|d| d.skipped.is_none()).collect();
-    if let Some(d) = live.iter().find(|d| format!("{}/{}", d.pack, d.key) == name) {
+    let live: Vec<&SteedDef> = r.active().iter().filter(|d| d.skipped.is_none()).collect();
+    if let Some(d) = live.iter().find(|d| id_of(d) == name) {
         return Some(d.mod_type);
     }
     let by_key: Vec<&&SteedDef> = live.iter().filter(|d| d.key == name).collect();
@@ -1065,23 +1155,48 @@ pub fn mod_type_by_name(name: &str) -> Option<i32> {
     name.parse::<i32>().ok().filter(|n| live.iter().any(|d| d.mod_type == *n))
 }
 
-/// Content may be created only in single player: no kmp session, not a client, and not online
-/// (`NetworkBigBoss.IsOnline` also covers the game's own Steam co-op, which runs without a kmp
-/// session; the counter mod uses the same test for its "solo" role).
-unsafe fn solo(rt: &Runtime) -> bool {
-    if crate::coop::session_active() || crate::coop::is_client(rt) {
-        return false;
+/// Who this game is to content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Solo,
+    /// Host of a kmp session.
+    Host,
+    /// Joined a kmp session.
+    Client,
+    /// The game's own Steam co-op without a kmp session: the peers may not run our packs.
+    Foreign,
+}
+
+pub unsafe fn part(rt: &Runtime) -> Part {
+    if crate::coop::session_active() {
+        return if crate::coop::CLIENT.load(Ordering::Acquire) { Part::Client } else { Part::Host };
     }
+    // `NetworkBigBoss.IsOnline` also covers the game's own Steam co-op (the counter mod uses the
+    // same test for its "solo" role).
     let online = rt.call_static(ACS, "", "NetworkBigBoss", "get_IsOnline", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)) == Some(1);
-    !online
+    if online || crate::coop::is_client(rt) {
+        Part::Foreign
+    } else {
+        Part::Solo
+    }
 }
 
-/// Whether `debug.grant_steed` may place a mod steed now.
-pub unsafe fn may_create(rt: &Runtime) -> bool {
-    solo(rt)
+/// Whether a steed of `d` may exist here now: always alone, in a kmp session when every peer has
+/// its pack.
+fn usable(part: Part, d: &SteedDef) -> bool {
+    match part {
+        Part::Solo => true,
+        Part::Host | Part::Client => d.shared,
+        Part::Foreign => false,
+    }
 }
 
-unsafe fn steed_type_by_name(rt: &Runtime, name: &str) -> Option<i32> {
+/// Whether a mod steed of type `ty` may be created now.
+pub unsafe fn may_create(rt: &Runtime, ty: i32) -> bool {
+    def_of_type(ty).is_some_and(|d| usable(part(rt), &d))
+}
+
+pub(crate) unsafe fn steed_type_by_name(rt: &Runtime, name: &str) -> Option<i32> {
     let k = rt.class(ACS, "", "SteedType")?;
     let f = rt.field(k, name)?;
     if !crate::debug::is_static_literal((rt.api.il2cpp_field_get_flags)(f)) {
@@ -1229,6 +1344,28 @@ unsafe fn template(rt: &Runtime, d: &SteedDef) -> Result<Ptr, String> {
     Ok(t)
 }
 
+/// The template of `d` where it may be used now.
+pub unsafe fn template_of(rt: &Runtime, d: &SteedDef) -> Option<Ptr> {
+    if !usable(part(rt), d) {
+        return None;
+    }
+    template(rt, d).map_err(|e| warn!("content: template {}: {e}", id_of(d))).ok()
+}
+
+/// Destroys the templates (the active set changed). Steeds made from them stay.
+unsafe fn drop_templates(rt: &Runtime) {
+    let old = std::mem::take(&mut lock(&REG).templates);
+    for (_, _, h) in old {
+        let t = handle_target(rt, h);
+        if !t.is_null() {
+            if let Some(go) = get_obj(rt, t, "get_gameObject") {
+                crate::overlay::destroy(rt, go);
+            }
+        }
+        (rt.api.il2cpp_gchandle_free)(h);
+    }
+}
+
 /// Turns a live base steed (just created by the game's loader) into the def's steed.
 unsafe fn convert_live(rt: &Runtime, steed: Ptr, d: &SteedDef) -> Result<(), String> {
     let prefab = base_prefab(rt, d)?;
@@ -1242,8 +1379,9 @@ unsafe fn convert_live(rt: &Runtime, steed: Ptr, d: &SteedDef) -> Result<(), Str
 thread_local! {
     /// Inside `CampaignSaveData.ApplyAppearance`.
     static IN_APPLY: Cell<bool> = const { Cell::new(false) };
-    /// Def index + 1 to hand out for the next `GetSteedByType(base)` inside ApplyAppearance (0: none).
-    static PENDING: Cell<usize> = const { Cell::new(0) };
+    /// Def index + 1 to hand out (0: none) for player 1's and player 2's `GetSteedByType(base)`
+    /// inside ApplyAppearance, which asks for both types first and then for both steeds, in order.
+    static PENDING: Cell<[usize; 2]> = const { Cell::new([0; 2]) };
 }
 
 /// `CampaignSaveData.SteedStatus` (position, player, land, hasBeenRidden): 16 bytes, returned
@@ -1269,6 +1407,7 @@ type PathFn = unsafe extern "C-unwind" fn(i32, *const c_void) -> Ptr;
 type RetrieveFn = unsafe extern "C-unwind" fn(Ptr, *const c_void) -> Ptr;
 type ApplyDataFn = unsafe extern "C-unwind" fn(Ptr, Ptr, *const c_void);
 type CreateFn = unsafe extern "C-unwind" fn(Ptr, *const c_void) -> Ptr;
+type VoidFn = unsafe extern "C-unwind" fn(Ptr, *const c_void);
 type ApplyAppFn = unsafe extern "C-unwind" fn(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, *const c_void);
 
 static T_GETSTEED: AtomicUsize = AtomicUsize::new(0);
@@ -1283,6 +1422,7 @@ static T_RETRIEVE: AtomicUsize = AtomicUsize::new(0);
 static T_APPLYDATA: AtomicUsize = AtomicUsize::new(0);
 static T_CREATE: AtomicUsize = AtomicUsize::new(0);
 static T_APPLYAPP: AtomicUsize = AtomicUsize::new(0);
+static T_LOCALMODEL: AtomicUsize = AtomicUsize::new(0);
 
 /// Base type for a campaign-array index, counted when it changed.
 fn mapped(ty: i32) -> i32 {
@@ -1293,20 +1433,24 @@ fn mapped(ty: i32) -> i32 {
     b
 }
 
-/// `BiomeSpecificAssets.GetSteedByType(type)`: a mod type gives its template (single player) or
-/// the base steed; inside ApplyAppearance an armed sidecar redirect gives the template for the
+/// `BiomeSpecificAssets.GetSteedByType(type)`: a mod type gives its template, or the
+/// base steed where it may not be used; inside ApplyAppearance an armed sidecar redirect gives the template for the
 /// base type.
 unsafe extern "C-unwind" fn h_getsteed(this: Ptr, ty: i32, mi: *const c_void) -> Ptr {
     let pick = catch_unwind(AssertUnwindSafe(|| {
-        let pending = PENDING.with(|p| p.replace(0));
+        let pending = PENDING.with(|p| {
+            let [a, b] = p.get();
+            p.set([b, 0]);
+            a
+        });
         let d = match def_of_type(ty) {
             Some(d) => d,
-            None if pending > 0 && IN_APPLY.with(|c| c.get()) => lock(&REG).defs.iter().find(|d| d.skipped.is_none() && d.index == pending - 1 && d.base_type == ty).cloned()?,
+            None if pending > 0 && IN_APPLY.with(|c| c.get()) => lock(&REG).active().iter().find(|d| d.skipped.is_none() && d.index == pending - 1 && d.base_type == ty).cloned()?,
             None => return None,
         };
         let sh = crate::shared()?;
         let rt = &sh.rt;
-        if !solo(rt) {
+        if !usable(part(rt), &d) {
             return Some(Err(d.base_type));
         }
         match template(rt, &d) {
@@ -1332,37 +1476,66 @@ unsafe extern "C-unwind" fn h_getsteed(this: Ptr, ty: i32, mi: *const c_void) ->
     }
 }
 
-/// `CampaignSaveData.GetPlayerSteedType(player)`: result unchanged; inside ApplyAppearance a
-/// sidecar entry for this campaign and player whose base matches arms the template redirect.
+/// What a player rode at the last save, from the sidecar entry's def and the campaign's record.
+/// The campaign has one record per steed type, so of two players on steeds of one base the last to
+/// mount holds it; the game gives the other the default horse when it loads the save
+/// (`CheckForSteedlessRuler`). `others`: the (sidecar base, campaign type) of the other players.
+pub fn saved_steed(base: i32, campaign: i32, default: bool, others: &[(i32, i32)]) -> bool {
+    campaign == base || (default && others.iter().any(|o| *o == (base, base)))
+}
+
+/// `CampaignSaveData.GetPlayerSteedType(player)`: inside ApplyAppearance a sidecar entry for this
+/// campaign and player arms the template redirect when it fits the campaign ([`saved_steed`]), and
+/// the answer is then its base. Anywhere else the game's own answer.
 unsafe extern "C-unwind" fn h_playersteed(this: Ptr, player: i32, mi: *const c_void) -> i32 {
     let r = tramp!(T_PLAYERSTEED, PlayerSteedFn)(this, player, mi);
-    if IN_APPLY.with(|c| c.get()) {
-        let _ = catch_unwind(AssertUnwindSafe(|| {
-            let Some(sh) = crate::shared() else { return };
-            let rt = &sh.rt;
-            if !solo(rt) {
-                return;
-            }
-            // `this` is the campaign being dressed: its id comes from the core registry, which
-            // places it by `currentCampaign`, so only the current campaign may be asked (another
-            // one would be taken for a new campaign in the current slot and minted over it).
-            let cur = rt.call_static(ACS, "", "CampaignSaveData", "get_current", &mut []).ok().unwrap_or(std::ptr::null_mut());
-            if !cur.is_null() && cur != this {
-                info!("content: ApplyAppearance on a campaign that is not the current one; sidecar not consulted");
-                return;
-            }
-            let Some(now) = crate::sidecar::campaign_now(rt, this) else { return };
-            let c = now.key.clone();
-            let id = ensure_sidecar(rt, &now).into_iter().find(|e| e.0 == player).map(|e| e.1);
-            let Some(id) = id else { return };
-            match def_of_id(&id) {
-                Some(d) if d.base_type == r => PENDING.with(|p| p.set(d.index + 1)),
-                Some(d) => info!("content: sidecar says campaign {c} player {player} rode {id}, but the campaign holds steed type {r}, not its base {}; left vanilla", d.base_type),
-                None => info!("content: sidecar says campaign {c} player {player} rode {id}, which is not loaded; the base steed stays"),
-            }
-        }));
+    if !IN_APPLY.with(|c| c.get()) || !(0..=1).contains(&player) {
+        return r;
     }
-    r
+    let plan = catch_unwind(AssertUnwindSafe(|| {
+        let sh = crate::shared()?;
+        let rt = &sh.rt;
+        // A joiner's campaign is the host's: what its players ride comes from the host.
+        if !matches!(part(rt), Part::Solo | Part::Host) {
+            return None;
+        }
+        // `this` is the campaign being dressed: its id comes from the core registry, which
+        // places it by `currentCampaign`, so only the current campaign may be asked (another
+        // one would be taken for a new campaign in the current slot and minted over it).
+        let cur = rt.call_static(ACS, "", "CampaignSaveData", "get_current", &mut []).ok().unwrap_or(std::ptr::null_mut());
+        if !cur.is_null() && cur != this {
+            info!("content: ApplyAppearance on a campaign that is not the current one; sidecar not consulted");
+            return None;
+        }
+        let now = crate::sidecar::campaign_now(rt, this)?;
+        let entries = ensure_sidecar(rt, &now);
+        let id = entries.iter().find(|e| e.0 == player).map(|e| e.1.clone())?;
+        let Some(d) = def_of_id(&id) else {
+            info!("content: sidecar says campaign {} player {player} rode {id}, which is not loaded; the base steed stays", now.key);
+            return None;
+        };
+        let default = ["P1Default", "P2Default"].iter().any(|n| steed_type_by_name(rt, n) == Some(r));
+        let others: Vec<(i32, i32)> = entries.iter().filter(|e| e.0 != player).filter_map(|e| Some((e.0, def_of_id(&e.1)?.base_type))).collect();
+        Some((d, id, now.key, default, others))
+    }))
+    .ok()
+    .flatten();
+    let Some((d, id, key, default, others)) = plan else { return r };
+    // The game's own method, outside any catch.
+    let others: Vec<(i32, i32)> = others.into_iter().map(|(p, b)| (b, tramp!(T_PLAYERSTEED, PlayerSteedFn)(this, p, mi))).collect();
+    if !saved_steed(d.base_type, r, default, &others) {
+        info!("content: sidecar says campaign {key} player {player} rode {id}, but the campaign holds steed type {r}, not its base {}; left vanilla", d.base_type);
+        return r;
+    }
+    if r != d.base_type {
+        info!("content: campaign {key} player {player} rode {id}: its base's record is held by the other player, who rode one of the same base");
+    }
+    PENDING.with(|p| {
+        let mut v = p.get();
+        v[player as usize] = d.index + 1;
+        p.set(v);
+    });
+    d.base_type
 }
 
 unsafe extern "C-unwind" fn h_applyapp(this: Ptr, p1: Ptr, p2: Ptr, a: Ptr, b: Ptr, c: Ptr, d: Ptr, e: Ptr, f: Ptr, g: Ptr, h: Ptr, mi: *const c_void) {
@@ -1370,7 +1543,7 @@ unsafe extern "C-unwind" fn h_applyapp(this: Ptr, p1: Ptr, p2: Ptr, a: Ptr, b: P
     impl Drop for Scope {
         fn drop(&mut self) {
             IN_APPLY.with(|c| c.set(self.0));
-            PENDING.with(|p| p.set(0));
+            PENDING.with(|p| p.set([0; 2]));
         }
     }
     let _s = Scope(IN_APPLY.with(|c| c.replace(true)));
@@ -1382,9 +1555,6 @@ unsafe extern "C-unwind" fn h_applyapp(this: Ptr, p1: Ptr, p2: Ptr, a: Ptr, b: P
     let _ = catch_unwind(AssertUnwindSafe(|| {
         let Some(sh) = crate::shared() else { return };
         let rt = &sh.rt;
-        if !solo(rt) {
-            return;
-        }
         for p in [p1, p2] {
             if p.is_null() {
                 continue;
@@ -1403,7 +1573,7 @@ unsafe fn restamp(rt: &Runtime, steed: Ptr) -> Option<i32> {
     let was = *(a as *const i32);
     if was != d.mod_type {
         *(a as *mut i32) = d.mod_type;
-        info!("content: '{name}' type {was} -> {} after ApplyAppearance", d.mod_type);
+        info!("content: '{name}' type {was} -> {} (ApplyAppearance wrote its base's)", d.mod_type);
     }
     Some(d.mod_type)
 }
@@ -1426,23 +1596,84 @@ unsafe extern "C-unwind" fn h_setused(this: Ptr, ty: i32, used: u8, mi: *const c
     tramp!(T_SETUSED, SetUsedFn)(this, mapped(ty), used, mi)
 }
 
-/// `NetworkPostbox.SteedTypeToCode(type)`: a mod steed's fixed net id. Single player: its own id
-/// from the 100-699 block. In a session: the base type's id, the one the joined games know.
+thread_local! {
+    /// Inside `Player.Ride`: (rider's global slot, the steed's current net id or -1).
+    static RIDE: Cell<Option<(i32, i16)>> = const { Cell::new(None) };
+}
+
+/// Set around `Player.Ride` (nplayer.rs `h_ride`) on the game that registers steeds, so a mod steed
+/// keeps the net id it has and a new one gets its rider's. Restored on drop, also when the game
+/// throws out of Ride.
+pub struct RideScope(Option<(i32, i16)>);
+
+impl RideScope {
+    pub unsafe fn enter(rt: &Runtime, slot: i32, steed: Ptr) -> Option<RideScope> {
+        if !packs_live() || steed.is_null() {
+            return None;
+        }
+        if IN_APPLY.with(|c| c.get()) {
+            // ApplyAppearance wrote the base type into it. Ride registers it by type: two players'
+            // steeds of one base would share the base's id, and the game then puts both players on
+            // the steed found under it.
+            restamp(rt, steed);
+        }
+        if def_of_type(field_i32(rt, steed, "steedType")?).is_none() {
+            return None;
+        }
+        let have = crate::nplayer::net_id_of(rt, steed).unwrap_or(-1);
+        Some(RideScope(RIDE.with(|c| c.replace(Some((slot, have))))))
+    }
+}
+
+impl Drop for RideScope {
+    fn drop(&mut self) {
+        RIDE.with(|c| c.set(self.0));
+    }
+}
+
+/// `Player.UpdateLocalPlayerModel()`: the host sends a player's look (a new ruler, crown or coat)
+/// with the id of the steed it rides, found by type. For a pack steed that must be the id the
+/// steed has: a joined game makes a second steed for an id it does not know.
+unsafe extern "C-unwind" fn h_localmodel(this: Ptr, mi: *const c_void) {
+    let _ride = catch_unwind(AssertUnwindSafe(|| {
+        let rt = &crate::shared()?.rt;
+        RideScope::enter(rt, crate::nplayer::rider_slot(rt, this), field_ptr(rt, this, "_steed")?)
+    }))
+    .ok()
+    .flatten();
+    tramp!(T_LOCALMODEL, VoidFn)(this, mi)
+}
+
+/// The net id for a steed of `d`: the one it has; its rider's slot id; else the first free one of
+/// the steed's twelve (`taken` is asked once per id).
+pub fn pick_net_id(d: &SteedDef, ride: Option<(i32, i16)>, taken: impl Fn(i16) -> bool) -> i16 {
+    let block = net_id(d, 0) as i16..net_id(d, SLOTS) as i16;
+    if let Some((_, have)) = ride {
+        if block.contains(&have) {
+            return have;
+        }
+    }
+    let own = ride.filter(|r| (0..SLOTS).contains(&r.0)).map(|r| net_id(d, r.0) as i16);
+    own.into_iter().chain(block.clone()).find(|i| !taken(*i)).unwrap_or(block.start)
+}
+
+/// `NetworkPostbox.SteedTypeToCode(type)`: a mod steed's net id from its own block of the 100-699
+/// range, one per player slot ([`pick_net_id`]). Where its pack may not be used: the base's id.
 unsafe extern "C-unwind" fn h_code(ty: i32, mi: *const c_void) -> i16 {
     if let Some(d) = def_of_type(ty) {
-        let own = catch_unwind(AssertUnwindSafe(|| crate::shared().map(|sh| solo(&sh.rt)).unwrap_or(false))).unwrap_or(false);
-        if !own {
-            return tramp!(T_CODE, CodeFn)(d.base_type, mi);
+        let id = catch_unwind(AssertUnwindSafe(|| {
+            let sh = crate::shared()?;
+            usable(part(&sh.rt), &d).then(|| pick_net_id(&d, RIDE.with(|c| c.get()), |i| id_taken(i) == Some(true)))
+        }))
+        .ok()
+        .flatten();
+        let Some(id) = id else { return tramp!(T_CODE, CodeFn)(d.base_type, mi) };
+        if !std::mem::replace(&mut lock(&REG).net_logged, true) {
+            info!("content: {} uses net id {id}", id_of(&d));
         }
-        let id = net_id(&d, 0);
-        let first = !std::mem::replace(&mut lock(&REG).net_logged, true);
-        if first {
-            let taken = catch_unwind(AssertUnwindSafe(|| id_taken(id as i16))).unwrap_or(None);
-            info!("content: {}/{} uses net id {id} (registered to another object before: {taken:?})", d.pack, d.key);
-        }
-        return id as i16;
+        return id;
     }
-    tramp!(T_CODE, CodeFn)(ty, mi)
+    tramp!(T_CODE, CodeFn)(to_base(ty), mi)
 }
 
 /// Whether a net id is registered (`NetworkPostbox.GetObjectFromID(id, Dynamic)`, the table the
@@ -1455,7 +1686,7 @@ fn id_taken(id: i16) -> Option<bool> {
         let mut sid = id;
         let mut ty: i32 = 1;
         let r = invoke_inst(rt, pb, "GetObjectFromID", &mut [&mut sid as *mut i16 as *mut c_void, &mut ty as *mut i32 as *mut c_void]).ok()?;
-        Some(!r.is_null())
+        Some(crate::overlay::alive(rt, r))
     }
 }
 
@@ -1483,11 +1714,11 @@ unsafe extern "C-unwind" fn h_applydata(this: Ptr, data: Ptr, mi: *const c_void)
     let _ = catch_unwind(AssertUnwindSafe(|| {
         let Some(sh) = crate::shared() else { return };
         let rt = &sh.rt;
-        if !solo(rt) {
-            return;
-        }
         let Some(name) = get_obj(rt, this, "get_gameObject").and_then(|g| obj_name(rt, g)) else { return };
         let Some(d) = parse_marker(&name).and_then(def_of_id) else { return };
+        if !usable(part(rt), &d) {
+            return;
+        }
         if let Some(a) = field_addr(rt, this, "steedType") {
             *(a as *mut i32) = d.mod_type;
         }
@@ -1506,14 +1737,14 @@ unsafe extern "C-unwind" fn h_create(od: Ptr, mi: *const c_void) -> Ptr {
         let rt = &sh.rt;
         let Some(name) = field_ptr(rt, od, "name").and_then(|s| rt.read_string(s)) else { return };
         let Some(id) = parse_marker(&name) else { return };
-        if !solo(rt) {
-            info!("content: '{name}' loads as its base steed (content is single player only)");
-            return;
-        }
         let Some(d) = def_of_id(id) else {
             info!("content: '{name}' loads as its base steed ({id} is not loaded)");
             return;
         };
+        if !usable(part(rt), &d) {
+            info!("content: '{name}' loads as its base steed ({id} may not be used in this session)");
+            return;
+        }
         let Some(steed) = get_obj(rt, r, "get_gameObject").and_then(|go| steed_of(rt, go)) else { return };
         match convert_live(rt, steed, &d) {
             Ok(()) => info!("content: '{name}' loaded as {}/{} (SteedType {})", d.pack, d.key, d.mod_type),
@@ -1550,6 +1781,7 @@ unsafe fn install_hooks(rt: &Runtime) -> usize {
     hook("Steed", "RetrieveData", 0, h_retrieve as *const () as usize, &T_RETRIEVE);
     hook("Steed", "ApplyData", 1, h_applydata as *const () as usize, &T_APPLYDATA);
     hook("IslandSaveData", "TryCreateOrFind", 1, h_create as *const () as usize, &T_CREATE);
+    hook("Player", "UpdateLocalPlayerModel", 0, h_localmodel as *const () as usize, &T_LOCALMODEL);
     n
 }
 
@@ -1606,9 +1838,10 @@ unsafe fn last_game_save(rt: &Runtime) -> Option<std::time::SystemTime> {
     std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()?.metadata().ok()?.modified().ok()).max()
 }
 
-/// Once a second, single player: what the local monarch rides. A change becomes pending and is
-/// written to the sidecar once the game's own save files are newer than the change, so the
-/// sidecar always describes the game's last save.
+/// Once a second, alone or as host: what the campaign's players ride (player 0, and player 1 while
+/// slot 1 is in; P3+ have no campaign record). A change becomes pending and is written to the
+/// sidecar once the game's own save files are newer than the change, so the sidecar always
+/// describes the game's last save.
 unsafe fn tick_sidecar(rt: &Runtime) {
     let now = crate::win::tick_ms();
     {
@@ -1618,30 +1851,33 @@ unsafe fn tick_sidecar(rt: &Runtime) {
         }
         r.next_poll = now + 1000;
     }
-    if !solo(rt) {
+    if !matches!(part(rt), Part::Solo | Part::Host) {
         return;
     }
-    let Some(p) = crate::coop::player(rt, false) else { return };
     let Some(now) = current_campaign(rt) else { return };
-    let Some(ty) = field_ptr(rt, p, "_steed").and_then(|s| field_i32(rt, s, "steedType")) else { return };
-    let saved_all = ensure_sidecar(rt, &now);
+    let seen: Vec<(i32, Option<String>)> = crate::nplayer::seen_monarchs(rt)
+        .into_iter()
+        .filter(|m| m.slot <= 1)
+        .filter_map(|m| Some((m.slot as i32, field_i32(rt, field_ptr(rt, m.monarch as Ptr, "_steed")?, "steedType")?)))
+        .map(|(s, ty)| (s, def_of_type(ty).map(|d| id_of(&d))))
+        .collect();
+    if !seen.iter().any(|s| s.0 == 0) {
+        return;
+    }
+    let saved = ensure_sidecar(rt, &now);
     let c = now.key.clone();
-    let want = def_of_type(ty).map(|d| format!("{}/{}", d.pack, d.key));
     let pending = {
         let mut r = lock(&REG);
+        let want = ridden_now(&saved, r.side_pending.as_ref().filter(|p| p.0 == c).map(|p| p.1.as_slice()), &seen);
         // A change pending for another campaign (switched or deleted before the game saved) is
         // dropped: that campaign's last save never held it.
-        if r.side_pending.as_ref().is_some_and(|x| x.0 != c) {
-            r.side_pending = None;
-        }
-        let saved = saved_all.iter().find(|e| e.0 == 0).map(|e| e.1.clone());
-        let same = matches!(&r.side_pending, Some((pc, _, pw, _)) if *pc == c && *pw == want);
+        let same = matches!(&r.side_pending, Some((pc, pw, _)) if *pc == c && *pw == want);
         if !same {
-            r.side_pending = if saved == want { None } else { Some((c.clone(), 0, want, std::time::SystemTime::now())) };
+            r.side_pending = (saved != want).then(|| (c, want, std::time::SystemTime::now()));
         }
         r.side_pending.clone()
     };
-    let Some((pc, pp, pw, since)) = pending else { return };
+    let Some((pc, entries, since)) = pending else { return };
     if !last_game_save(rt).is_some_and(|t| t > since) {
         return;
     }
@@ -1649,11 +1885,10 @@ unsafe fn tick_sidecar(rt: &Runtime) {
         lock(&REG).side_pending = None;
         return;
     }
-    let entries = ridden_set(&saved_all, pp, pw.as_deref());
     let res = if entries.is_empty() { crate::sidecar::delete(ID, &pc).map(|_| crate::sidecar::path(ID, &pc).unwrap_or_default()) } else { crate::sidecar::save(ID, &pc, &ridden_json(&entries)) };
     match res {
         Ok(path) => {
-            info!("content: sidecar {}: campaign {pc} (slot {}) player {pp} = {pw:?} (after the game's save)", path.display(), now.slot);
+            info!("content: sidecar {}: campaign {pc} (slot {}) ridden {entries:?} (after the game's save)", path.display(), now.slot);
             let mut r = lock(&REG);
             r.side = Some((pc, entries));
             r.side_pending = None;
@@ -1676,8 +1911,9 @@ fn cmd_packs(_: &Json) -> Json {
     let Some(s) = crate::shared() else { return fail("failed", "runtime not up") };
     let rt = &s.rt;
     unsafe {
-        let solo_now = solo(rt);
-        let now = if solo_now { current_campaign(rt) } else { None };
+        let part = part(rt);
+        let co_op = crate::steeds::status_json(rt);
+        let now = if matches!(part, Part::Solo | Part::Host) { current_campaign(rt) } else { None };
         let side = now.as_ref().and_then(|n| crate::sidecar::path(ID, &n.key).ok()).map(|p| p.display().to_string());
         let legacy = legacy_path(rt).filter(|p| p.exists()).map(|p| p.display().to_string());
         let r = lock(&REG);
@@ -1697,7 +1933,7 @@ fn cmd_packs(_: &Json) -> Json {
             .collect();
         let session: Vec<Json> = r.session.iter().map(session_json).collect();
         let steeds: Vec<Json> = r
-            .defs
+            .active()
             .iter()
             .map(|d| {
                 let live = d.skipped.is_none();
@@ -1714,22 +1950,27 @@ fn cmd_packs(_: &Json) -> Json {
                     .with("skipped", d.skipped.clone())
                     .with("weapon_layer", d.layer.clone())
                     .with("note", d.note.clone())
+                    .with("usable_now", live && usable(part, d))
                     .with("template_built", live && r.templates.iter().any(|t| t.0 == d.index))
             })
             .collect();
-        let pending = r.side_pending.as_ref().map(|(c, p, w, _)| Json::obj().with("campaign", c.as_str()).with("player", *p).with("id", w.clone()));
+        let ridden = |e: &[(i32, String)]| e.iter().map(|(p, id)| Json::obj().with("player", *p).with("id", id.as_str())).collect::<Vec<_>>();
+        let pending = r.side_pending.as_ref().map(|(c, w, _)| Json::obj().with("campaign", c.as_str()).with("ridden", ridden(w)));
         Json::obj()
             .with("dirs", r.dirs.iter().map(|d| Json::from(d.as_str())).collect::<Vec<_>>())
             .with("packs", packs)
             .with("steeds", steeds)
             .with("session_packs", session)
-            .with("single_player", solo_now)
+            .with("co_op", co_op)
+            .with("single_player", part == Part::Solo)
+            .with("part", format!("{part:?}").to_lowercase())
+            .with("hooks_live", packs_live())
             .with("sidecar", side)
             .with("campaign", now.as_ref().map(|n| Json::obj().with("key", n.key.as_str()).with("slot", n.slot.as_str())))
             .with("legacy_sidecar", legacy)
             .with(
                 "sidecar_saved",
-                r.side.as_ref().map(|(k, e)| Json::obj().with("campaign", k.as_str()).with("ridden", e.iter().map(|(p, id)| Json::obj().with("player", *p).with("id", id.as_str())).collect::<Vec<_>>())),
+                r.side.as_ref().map(|(k, e)| Json::obj().with("campaign", k.as_str()).with("ridden", ridden(e))),
             )
             .with("sidecar_pending", pending)
             .with("converted", r.converted)
@@ -1808,6 +2049,57 @@ mod tests {
         let got: Vec<(String, i32, i32)> = v.iter().map(|d| (format!("{}/{}", d.pack, d.key), d.mod_type, if d.skipped.is_none() { net_id(d, 2) } else { -1 })).collect();
         let want: Vec<(String, i32, i32)> = vec![("a/skip".into(), -1, -1), ("a/x".into(), 100, 102), ("a/y".into(), 101, 114), ("b/z".into(), 102, 126)];
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_hosts_own_packs_do_not_move_the_shared_ids() {
+        let mk = |pack: &str, shared: bool| {
+            let mut d = parse_steed(pack, "grey_warhorse", GREY).unwrap().unwrap();
+            d.shared = shared;
+            d
+        };
+        let mut host = vec![mk("a-host-only", false), mk("z-shared", true), mk("b-shared", true)];
+        let mut joiner = vec![mk("z-shared", true), mk("b-shared", true)];
+        assign_ids(&mut host);
+        assign_ids(&mut joiner);
+        let ids = |v: &[SteedDef]| v.iter().filter(|d| d.shared).map(|d| (d.pack.clone(), d.mod_type, d.index)).collect::<Vec<_>>();
+        assert_eq!(ids(&host), ids(&joiner));
+        assert_eq!(host.iter().find(|d| !d.shared).unwrap().mod_type, MOD_TYPE_BASE + 2);
+        assert!(usable(Part::Host, &joiner[0]) && usable(Part::Client, &joiner[0]) && !usable(Part::Foreign, &joiner[0]));
+        assert!(usable(Part::Solo, host.last().unwrap()) && !usable(Part::Host, host.last().unwrap()));
+    }
+
+    #[test]
+    fn a_steed_keeps_its_net_id_and_a_new_one_gets_its_riders() {
+        let mut d = parse_steed("p", "grey_warhorse", GREY).unwrap().unwrap();
+        (d.mod_type, d.index) = (101, 1);
+        let free = |_: i16| false;
+        assert_eq!(pick_net_id(&d, None, free), 112);
+        assert_eq!(pick_net_id(&d, Some((3, -1)), free), 115, "a new steed: its rider's slot");
+        assert_eq!(pick_net_id(&d, Some((3, 117)), |_| true), 117, "a steed that has one keeps it");
+        assert_eq!(pick_net_id(&d, Some((3, 924)), free), 115, "an id outside its block is not its own");
+        assert_eq!(pick_net_id(&d, Some((3, -1)), |i| i == 115 || i == 112), 113, "the slot's id is taken: the first free one");
+        assert_eq!(pick_net_id(&d, Some((40, -1)), free), 112);
+    }
+
+    #[test]
+    fn a_player_who_leaves_before_the_save_keeps_their_entry() {
+        let e = |p: i32, s: &str| (p, s.to_string());
+        let on = |p: i32, s: &str| (p, Some(s.to_string()));
+        let both = ridden_now(&[], None, &[on(0, "p/grey"), on(1, "p/gun")]);
+        assert_eq!(both, vec![e(0, "p/grey"), e(1, "p/gun")]);
+        assert_eq!(ridden_now(&[], Some(&both), &[on(0, "p/grey")]), both, "player 2 left");
+        assert_eq!(ridden_now(&[], Some(&both), &[on(0, "p/grey"), (1, None)]), vec![e(0, "p/grey")], "player 2 changed to a vanilla steed");
+        assert_eq!(ridden_now(&both, None, &[(0, None)]), vec![e(1, "p/gun")], "nothing waiting: over the last save");
+    }
+
+    #[test]
+    fn two_players_on_one_base_both_get_their_steed_back() {
+        assert!(saved_steed(7, 7, false, &[]), "the campaign agrees");
+        assert!(!saved_steed(7, 34, false, &[(7, 7)]), "it rides something else now");
+        assert!(!saved_steed(7, 8, true, &[]), "the default horse alone proves nothing");
+        assert!(saved_steed(7, 8, true, &[(7, 7)]), "the other player holds the shared record");
+        assert!(!saved_steed(7, 8, true, &[(7, 9)]) && !saved_steed(7, 8, true, &[(6, 6)]));
     }
 
     #[test]

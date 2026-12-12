@@ -1472,6 +1472,7 @@ pub(crate) fn session_closed() {
     ACTIVE.store(false, Ordering::Release);
     crate::modnet::reset();
     crate::content::clear_session();
+    crate::steeds::reset();
     CLIENT.store(false, Ordering::Release);
     // The host's routing flags are cleared by the leave path only after our own "peer left"
     // event; a session ended any other way (the game's heartbeat timeout -> LeaveLobby) left them
@@ -1491,6 +1492,7 @@ pub(crate) fn start_session(sess: Sess, port: u16) {
     crate::modnet::reset();
     crate::content::clear_session();
     crate::nplayer::clear_host_skins();
+    crate::steeds::reset();
     // Read before the session lock: these read the content registry.
     let packs = match &sess {
         Sess::Host(_) => crate::packnet::Side::host(),

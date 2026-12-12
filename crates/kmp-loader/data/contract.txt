@@ -583,3 +583,6 @@ method opt UnityEngine.CoreModule.dll UnityEngine GameObject set_layer 1
 method opt UnityEngine.CoreModule.dll UnityEngine Resources FindObjectsOfTypeAll 1
 method opt UnityEngine.CoreModule.dll UnityEngine Material get_renderQueue 0
 method opt UnityEngine.CoreModule.dll UnityEngine Transform get_parent 0
+# content-pack steeds in co-op (steeds.rs): the steed's own net id
+method opt Assembly-CSharp.dll - NetworkPostbox GetHeaderFromDynamicObject 2
+method opt Assembly-CSharp.dll - Player UpdateLocalPlayerModel 0

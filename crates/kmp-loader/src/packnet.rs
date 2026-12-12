@@ -793,7 +793,8 @@ pub fn store(root: &std::path::Path, r: &Received) -> Result<SessionPack, String
     if h != r.entry.hash {
         return Err(format!("pack '{}': the stored copy reads back with another hash", r.entry.id));
     }
-    let (version, mp, defs) = crate::content::read_pack_files(&back, &r.entry.id)?;
+    let (version, mp, mut defs) = crate::content::read_pack_files(&back, &r.entry.id)?;
+    crate::content::check_layers(&dir, &mut defs);
     if mp != "client_required" {
         return Err(format!("pack '{}': mod.toml says multiplayer = \"{mp}\"; a host sends only client_required packs", r.entry.id));
     }
@@ -855,6 +856,11 @@ pub fn tick_client() {
             _ => return,
         };
         crate::coop::send_packs_client(n, out);
+    }
+    drop(g);
+    // The host's packs are in use before its world arrives: types resolved, layers loaded, hooks in.
+    if let Some(s) = crate::shared() {
+        unsafe { crate::content::refresh(&s.rt) };
     }
 }
 
@@ -965,6 +971,30 @@ mod tests {
         // The cache holds the pack as files, read back with the same hash.
         let back = crate::packfiles::scan_dir(&r.join("steeds-x")).unwrap();
         assert_eq!(crate::packfiles::hash(&crate::packfiles::encode(&back)), o.entry.hash);
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    /// An entry without its sheet is skipped and takes no id. The host skips it when it reads its
+    /// own pack; a joiner must skip it too, or every later steed would have another type there.
+    #[test]
+    fn a_joiner_skips_the_entries_the_host_skips() {
+        use crate::packfiles::tests::f;
+        let r = root("skip");
+        let steed = |key: &str, extra: &str| format!("[entry]\nkey = \"{key}\"\ntype = \"steed\"\n[base]\nprefab = \"P1Warhorse\"\n[look]\nbody = \"P1Warhorse\"\n{extra}");
+        let files = [
+            f("content/a_gun.toml", steed("a_gun", "weapon_layer = \"src/gun.toml\"\n").as_bytes()),
+            f("content/grey.toml", steed("grey", "").as_bytes()),
+            f("mod.toml", b"id = \"p\"\nversion = \"0.1.0\"\nkind = \"data\"\nmultiplayer = \"client_required\"\n"),
+        ];
+        crate::packfiles::write_dir(&r.join("host").join("p"), &files).unwrap();
+        let (_, host, bundles) = crate::content::load_packs_full(&[r.join("host")]);
+        let data = bundles["p"].as_ref().clone();
+        let entry = Entry { id: "p".into(), version: "0.1.0".into(), hash: crate::packfiles::hash(&data), size: data.len() as u32 };
+        let mut got = store(&r.join("joiner"), &Received { entry, data, ms: 0 }).unwrap();
+        crate::content::assign_ids(&mut got.defs);
+        let ids = |v: &[crate::content::SteedDef]| v.iter().filter(|d| d.skipped.is_none()).map(|d| (d.key.clone(), d.mod_type)).collect::<Vec<_>>();
+        assert_eq!(ids(&host), vec![("grey".to_string(), crate::content::MOD_TYPE_BASE)]);
+        assert_eq!(ids(&got.defs), ids(&host));
         let _ = std::fs::remove_dir_all(&r);
     }
 
