@@ -1,13 +1,16 @@
-# Mint spec source for the chain-gun weapon layer (SPRITE-STUDIO section 2). Placeholder:
-# timing, emit points and references only. Parts, variants and pixels are drawn later
-# through Mint (S7); rendered PNGs are built on export and never committed (decision 22).
+# Mint spec source for the chain-gun weapon layer (SPRITE-STUDIO section 2). The art is this
+# text: [parts.*] are our own primitives and [rig.*] the per-key values, rendered by
+# tools/art/gen_art.py with the measured ramps of tools/art/palette.toml (docs/design/STYLE-BIBLE.md).
+# The rendered sheet (sprites/chaingun_weapon.png) is built, never committed (decision 22).
 
 [asset]
 id = "chaingun_weapon"
 kind = "weapon_layer"
 ppu = 32
 # Layer canvas in game px (width, height) and pivot (+x forward, +y up, from the bottom-left).
-canvas = [32, 16]
+canvas = [32, 32]
+# The rider anchor sits at the steed's feet (seen live, run-1797089057); the gun stands on the
+# horse's withers in front of the rider's lap, 16 px up and 2 px ahead of the anchor.
 pivot = [8, 0]
 mount = "rider_offset_anchor"
 
@@ -19,6 +22,8 @@ motion = ["code:Ballista.reloadFrames@recoil", "clip:bomb_ready@loop", "clip:coi
 
 [runtime]
 recolour = "off"
+# Drawn just above the rider's top layer (layer.rs takes the rider's material and sorting).
+sorting = "front_rider"
 
 # Sequences: the mounted_gun state ids for a chain gun (SPRITE-STUDIO 2.5). Key times are
 # whole ticks of 1/tick_hz s; emit lists the emit point fired on each key ("" = none).
@@ -58,22 +63,102 @@ length_ticks = 8
 keys = [0, 4]
 emit = ["vent", ""]
 
-# Emit points (SPRITE-STUDIO 2.6): layer px relative to the part's pivot, whole-number direction.
+# Emit points (SPRITE-STUDIO 2.6): layer px relative to the part's rect origin (bottom-left),
+# whole-number direction.
 
 [emit.muzzle_l]
 role = "muzzle"
-part = "barrel_l"
-at = [19, 3]
+part = "barrels"
+at = [12, 5]
 dir = [1, 0]
 
 [emit.muzzle_r]
 role = "muzzle"
-part = "barrel_r"
-at = [19, 1]
+part = "barrels"
+at = [12, 1]
 dir = [1, 0]
 
 [emit.vent]
 role = "vent"
 part = "housing"
-at = [6, 8]
+at = [1, 7]
 dir = [0, 1]
+
+# Parts: our own primitives (tools/art/gen_art.py), rect = [x, y, w, h] in layer px, +y up from
+# the canvas bottom-left; ramp names are tools/art/palette.toml's; z orders the drawing.
+
+[parts.post]
+shape = "post"
+rect = [8, 16, 2, 4]
+ramp = "iron"
+z = 0
+
+[parts.crank]
+shape = "box"
+rect = [3, 22, 2, 2]
+ramp = "wood"
+z = 0
+
+[parts.housing]
+shape = "box"
+rect = [5, 19, 9, 7]
+ramp = "iron"
+z = 1
+
+[parts.strap]
+shape = "box"
+rect = [10, 19, 2, 7]
+ramp = "brass"
+z = 2
+
+[parts.drum]
+shape = "drum"
+rect = [7, 26, 6, 4]
+ramp = "brass"
+z = 2
+
+[parts.barrels]
+shape = "barrel"
+rect = [14, 20, 12, 6]
+count = 3
+ramp = "iron"
+heats = true
+recoils = true
+z = 1
+
+[parts.clamp_rear]
+shape = "box"
+rect = [14, 19, 2, 8]
+ramp = "iron"
+recoils = true
+z = 2
+
+[parts.clamp_front]
+shape = "box"
+rect = [23, 19, 2, 8]
+ramp = "iron"
+heats = true
+recoils = true
+z = 2
+
+# Per-key values, one per key of the sequence of the same name: spin = which barrel is lit
+# (the cluster turns), recoil = px back on a firing key, heat 0..2, flash = muzzle flash size on
+# a key that emits a muzzle point, puff = vent smoke stage on overheat.
+
+[rig.rest]
+spin = [0]
+
+[rig.spin_up]
+spin = [0, 1, 2, 0]
+
+[rig.fire]
+spin = [1, 2, 0, 1]
+recoil = [1, 0, 1, 0]
+flash = [3, 0, 3, 0]
+
+[rig.spin_down]
+spin = [2, 0, 1, 2]
+
+[rig.overheat]
+heat = [2, 1]
+puff = [1, 2]

@@ -30,6 +30,8 @@ pub mod modnet;
 pub mod nplayer;
 pub mod offscreen;
 pub mod overlay;
+pub mod png;
+pub mod layer;
 pub mod players;
 pub mod riders;
 pub mod rules;

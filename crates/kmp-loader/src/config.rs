@@ -11,6 +11,8 @@ pub enum Value {
     Float(f64),
     Str(String),
     List(Vec<String>),
+    /// A one-line array of integers (pack `src/` specs: canvas, pivot, key ticks).
+    Ints(Vec<i64>),
 }
 
 #[derive(Debug, Clone)]
@@ -154,12 +156,13 @@ fn parse_value(v: &str) -> Option<Value> {
         return Some(Value::Str(s));
     }
     if let Some(inner) = v.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        let parts: Vec<&str> = inner.split(',').map(|p| p.trim()).filter(|p| !p.is_empty()).collect();
+        if !parts.is_empty() && parts.iter().all(|p| !p.starts_with('"')) {
+            let ints: Option<Vec<i64>> = parts.iter().map(|p| p.replace('_', "").parse::<i64>().ok()).collect();
+            return ints.map(Value::Ints);
+        }
         let mut out = Vec::new();
-        for part in inner.split(',') {
-            let p = part.trim();
-            if p.is_empty() {
-                continue;
-            }
+        for p in parts {
             out.push(parse_str(p)?);
         }
         return Some(Value::List(out));
@@ -296,6 +299,11 @@ mod tests {
         assert_eq!(m["net.port"], Value::Int(37200));
         assert_eq!(m["net.name"], Value::Str("x # y".into()));
         assert_eq!(m["net.l"], Value::List(vec!["a".into(), "b".into()]));
+        let (m2, e2) = parse("a = [32, 16]\nb = [0, 1_0, -3]\nc = [1, \"x\"]\nd = []\n");
+        assert_eq!(m2["a"], Value::Ints(vec![32, 16]));
+        assert_eq!(m2["b"], Value::Ints(vec![0, 10, -3]));
+        assert_eq!(m2["d"], Value::List(vec![]));
+        assert!(!m2.contains_key("c") && e2.len() == 1, "mixed arrays are refused");
     }
 
     #[test]
