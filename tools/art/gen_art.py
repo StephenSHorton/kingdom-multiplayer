@@ -1,10 +1,11 @@
 """Generated pixel art for Crownkit packs (docs/design/STYLE-BIBLE.md).
 
-Renders a pack's weapon-layer spec (`packs/<pack>/src/<asset>.toml`) into the sprite sheet the
-content mod draws (`packs/<pack>/sprites/<asset>.png`, gitignored, decision 22):
+Renders a pack's weapon-layer, projectile or effect spec (`packs/<pack>/src/<asset>.toml`) into
+the sprite sheet the content mod draws (`packs/<pack>/sprites/<asset>.png`, gitignored, decision 22):
 
-- the art is text: `[parts.<name>]` (our own primitives: box, barrel, drum, post, band) and
-  per-sequence key tables `[rig.<sequence>]` (spin phase, recoil, heat, muzzle flash, vent puff);
+- the art is text: `[parts.<name>]` (our own primitives: box, barrel, drum, post, band, tracer,
+  spark) and per-sequence key tables `[rig.<sequence>]` (spin phase, recoil, heat, muzzle flash,
+  vent puff, muzzle smoke, tracer trail length, spark stage);
 - every colour is a ramp step from `tools/art/palette.toml`, whose values were measured from the
   game's own sprites at runtime (`content.sprite_colors`); nothing is copied from the game's art;
 - one game pixel = one sheet pixel (32 ppu), integer sizes, no anti-aliasing (alpha 0 or 255),
@@ -155,6 +156,35 @@ def draw_puff(cv, x, y, ramp, stage):
         cv.set(x + dx, y + dy, step(ramp, i))
 
 
+def draw_tracer(cv, x, y, w, ramps, ramp, trail):
+    """A bullet flying +x, 2 px tall: a 2 px slug in `ramp` at the front end of the rect, then
+    `trail` px of hard-edged glow behind it, hottest at the slug; the lower row is 2 px shorter."""
+    metal, glow = ramps[ramp], ramps["flash"]
+    for i in range(2):
+        cv.set(x + w - 1 - i, y + 1, step(metal, len(metal) - 1))
+        cv.set(x + w - 1 - i, y, step(metal, 1))
+    for i in range(min(trail, w - 2)):
+        c = step(glow, len(glow) - 1 - i // 2)
+        cv.set(x + w - 3 - i, y + 1, c)
+        if i < trail - 2:
+            cv.set(x + w - 3 - i, y, step(glow, len(glow) - 2 - i // 2))
+
+
+def draw_spark(cv, x, y, ramps, ramp, stage):
+    """A bullet's impact, frame by frame: 1 a hot core, 2 four thrown embers, 3 a wisp of smoke."""
+    hot, smoke = ramps[ramp], ramps["smoke"]
+    n = len(hot)
+    shapes = {1: [(0, 0, hot[n - 1]), (1, 0, hot[n - 1]), (0, 1, hot[n - 1]), (1, 1, hot[n - 2]),
+                  (-1, 0, hot[n - 2]), (0, -1, hot[n - 2]), (2, 1, hot[n - 3]), (0, 2, hot[n - 3])],
+              2: [(-2, 2, hot[n - 2]), (2, 2, hot[n - 2]), (-2, -1, hot[n - 3]), (2, -1, hot[n - 3]),
+                  (0, 1, hot[n - 2]), (0, 0, hot[n - 3])],
+              3: [(0, 1, smoke[-1]), (1, 1, smoke[-2]), (0, 2, smoke[-2]), (1, 3, smoke[0])]}
+    if stage not in shapes:
+        raise ArtError(f"spark stage {stage} is not 1, 2 or 3")
+    for dx, dy, c in shapes[stage]:
+        cv.set(x + dx, y + dy, c)
+
+
 # ------------------------------------------------------------------ spec
 
 def _pair(v, what):
@@ -169,15 +199,16 @@ def _rect(v, what):
     return v
 
 
-SHAPES = ("box", "band", "barrel", "drum", "post")
+SHAPES = ("box", "band", "barrel", "drum", "post", "tracer", "spark")
+KINDS = ("weapon_layer", "projectile", "effect")
 
 
 def load_spec(path):
     with open(path, "rb") as f:
         s = tomllib.load(f)
     a = s.get("asset", {})
-    if a.get("kind") != "weapon_layer":
-        raise ArtError("only weapon_layer specs are rendered so far")
+    if a.get("kind") not in KINDS:
+        raise ArtError(f"only {', '.join(KINDS)} specs are rendered so far")
     if a.get("ppu") != 32:
         raise ArtError("ppu must be 32")
     canvas = _pair(a.get("canvas"), "[asset] canvas")
@@ -216,6 +247,9 @@ def render_key(s, canvas, parts, ramps, seq, key):
     heat = rig_value(rig, seq, "heat", key, 0)
     flash = rig_value(rig, seq, "flash", key, 0)
     puff = rig_value(rig, seq, "puff", key, 0)
+    smoke = rig_value(rig, seq, "smoke", key, 0)
+    trail = rig_value(rig, seq, "trail", key, 0)
+    spark = rig_value(rig, seq, "spark", key, 0)
     emit_name = s["sequence"][seq].get("emit", [""] * 99)[key]
 
     def ramp_of(name, hot):
@@ -251,6 +285,10 @@ def render_key(s, canvas, parts, ramps, seq, key):
             lit_at = spin % max(1, count)
             for b in range(count):
                 draw_barrel(cv, x, y + ph - 2 - 2 * b, pw, r, lit=(b == lit_at))
+        elif sh == "tracer":
+            draw_tracer(cv, x, y, pw, ramps, p["ramp"], trail)
+        elif sh == "spark" and spark:
+            draw_spark(cv, x, y, ramps, p["ramp"], spark)
     if flash and emit_name:
         e = emits.get(emit_name)
         if e is None:
@@ -260,12 +298,15 @@ def render_key(s, canvas, parts, ramps, seq, key):
             raise ArtError(f"[emit.{emit_name}] part '{e['part']}' is not drawn")
         px, py = part["rect"][0] - (recoil if part.get("recoils") else 0), part["rect"][1]
         draw_flash(cv, px + e["at"][0], py + e["at"][1], ramps["flash"], flash)
-    if puff:
-        e = emits.get("vent")
+    # Smoke off the housing vent (overheat) and off the hot barrel tip (after a burst).
+    for stage, point, what in ((puff, "vent", "puff"), (smoke, "muzzle_l", "smoke")):
+        if not stage:
+            continue
+        e = emits.get(point)
         if e is None:
-            raise ArtError("puff needs [emit.vent]")
+            raise ArtError(f"{what} needs [emit.{point}]")
         part = parts[e["part"]]
-        draw_puff(cv, part["rect"][0] + e["at"][0], part["rect"][1] + e["at"][1], ramps["smoke"], puff)
+        draw_puff(cv, part["rect"][0] + e["at"][0], part["rect"][1] + e["at"][1], ramps["smoke"], stage)
     return cv
 
 
@@ -347,6 +388,16 @@ def self_test():
         rest = cells[("rest", 0)].px
         assert any(c[3] for line in rest for c in line), "rest is empty"
         assert cells[("fire", 0)].px != rest, "fire key 0 shows no flash or recoil"
+        # the bullet and its impact render, every key differs from the one before and fits
+        for asset in ("chaingun_bullet", "chaingun_impact"):
+            path = os.path.join(ROOT, "packs", "steeds-extra", "src", asset + ".toml")
+            _, _, d1 = generate(path, os.path.join(td, asset + ".png"))
+            _, _, d2 = generate(path, os.path.join(td, asset + "2.png"))
+            assert d1 == d2, asset
+            _, cs, _ = render_sheet(path)
+            keys = [c.px for c in cs.values()]
+            assert all(any(c[3] for line in k for c in line) for k in keys), f"{asset}: an empty key"
+            assert all(a != b for a, b in zip(keys, keys[1:])), f"{asset}: two equal keys in a row"
         # an off-palette colour is refused
         bad = Image.new("RGBA", (1, 1), (1, 2, 3, 255))
         try:

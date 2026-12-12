@@ -47,6 +47,7 @@ Lighting is not baked in: `Pow-Diffuse` multiplies our texels by the biome and t
 - **post:** dark back column, light front column.
 - **flash:** a hard-edged star, sizes 1-3, hottest step at the muzzle. **puff:** three hand-placed stages, rising and thinning.
 - Heat is drawn per key: heat 1 lights only the top step with the heat ramp's brightest colour, heat 2 swaps the whole form to the heat ramp.
+- **tracer** (bullets): a 2 px metal slug, then a hard-edged glow of `trail` px in the flash ramp, hottest at the slug. **spark** (impacts): hot core, four thrown embers, a wisp of smoke.
 - Never: anti-aliasing, partial alpha, gradients wider than the ramp, dithering on parts under 6 px, smooth rotation or scaling (the game rotates only projectiles).
 
 ## 5. Frame counts and rates per kind

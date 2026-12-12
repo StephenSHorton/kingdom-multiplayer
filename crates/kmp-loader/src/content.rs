@@ -112,6 +112,8 @@ impl crate::mods::Mod for ContentMod {
         tick_sidecar(rt);
         crate::steeds::tick(rt);
         if crate::layer::has_layers() {
+            // Firing is single player only for now: in a session the guns are look only.
+            crate::gun::tick(rt, is_solo(rt));
             crate::layer::tick(rt, &crate::steeds::ridden(rt));
         }
     }
@@ -128,7 +130,7 @@ unsafe fn activate(rt: &Runtime) {
         (r.active().iter().map(|d| d.base.clone()).collect::<Vec<String>>(), r.session_defs.is_some())
     };
     let bases: Vec<Option<i32>> = names.iter().map(|n| steed_type_by_name(rt, n)).collect();
-    let layers: Vec<crate::layer::Loaded> = {
+    let (layers, guns): (Vec<crate::layer::Loaded>, Vec<crate::gun::Gun>) = {
         let mut r = lock(&REG);
         // An unknown base skips that entry only (one bad pack must not take the others down).
         for (d, b) in r.active_mut().iter_mut().zip(bases) {
@@ -147,7 +149,8 @@ unsafe fn activate(rt: &Runtime) {
             }
         }
         let dirs: Vec<(String, String)> = if session { r.session.iter().map(|p| (p.id.clone(), p.dir.clone())).collect() } else { r.packs.iter().map(|p| (p.id.clone(), p.dir.clone())).collect() };
-        r.active()
+        let layers = r
+            .active()
             .iter()
             .filter(|d| d.skipped.is_none())
             .filter_map(|d| {
@@ -155,12 +158,29 @@ unsafe fn activate(rt: &Runtime) {
                 let dir = &dirs.iter().find(|p| p.0 == d.pack)?.1;
                 crate::layer::load(Path::new(dir), &id_of(d), lr).map_err(|e| warn!("content: weapon layer {}: {e}", id_of(d))).ok()
             })
-            .collect()
+            .collect();
+        let guns = r
+            .active()
+            .iter()
+            .filter(|d| d.skipped.is_none())
+            .filter_map(|d| {
+                let dir = &dirs.iter().find(|p| p.0 == d.pack)?.1;
+                load_gun(Path::new(dir), d).map_err(|e| warn!("content: gun {} does not fire: {e}", id_of(d))).ok()?
+            })
+            .collect();
+        (layers, guns)
     };
     for l in &layers {
-        info!("content: weapon layer {} for {} ({} sequences, sheet {}x{}), look only", l.spec.id, l.id, l.spec.seqs.len(), l.img.w, l.img.h);
+        info!("content: weapon layer {} for {} ({} sequences, sheet {}x{})", l.spec.id, l.id, l.spec.seqs.len(), l.img.w, l.img.h);
     }
     crate::layer::set_layers(rt, layers);
+    // A host's guns do not fire in a session; ours stay loaded and come back with single player.
+    if !session {
+        for g in &guns {
+            info!("content: gun {} for {} ({} rounds/s, range {} px, overheats after {} s, cools in {} s)", g.def.weapon, g.id, g.def.fire_rate, g.def.range_px, g.def.overheat_after_s, g.def.cool_s);
+        }
+        crate::gun::set_guns(guns);
+    }
     drop_templates(rt);
     let live = lock(&REG).active().iter().filter(|d| d.skipped.is_none()).count();
     if live == 0 {
@@ -520,6 +540,7 @@ pub fn register_commands() {
         Command { name: "layer", main_thread: true, handler: crate::layer::cmd_layer, help: "{state?, key?, nudge?: [dx, dy]}: the weapon layer on the ridden pack steed (look only): play a sequence, hold one key (null releases), nudge in game px; reports the layers, state and our renderer" },
         Command { name: "layer_probe", main_thread: true, handler: crate::layer::cmd_layer_probe, help: "read-only: the ridden steed's sprite renderers (body, rider layers, weapon layer) with sorting, material, facing and position in game px, and the rider anchor" },
         Command { name: "sprite_colors", main_thread: true, handler: crate::layer::cmd_sprite_colors, help: "{names?: [..], prefix?}: read-only: raw texel colours (GPU read-back) of loaded sprites by exact name, and the loaded sprite names with a prefix (palette measurement for tools/art)" },
+        Command { name: "gun", main_thread: true, handler: crate::gun::cmd_gun, help: "{pull?: true, hold_ms?}: the ridden steed's mounted gun: pull presses the ability key through the game's own input step (UpdateActionState) and holds it for hold_ms; reports phase, heat, rounds, hits, pool and what the rounds did to their target" },
         Command { name: "recolor_test", main_thread: true, handler: cmd_recolor_test, help: "{channel: a|b|c, color: #rrggbb}: set one recolour channel on the ridden steed's renderer (key-rule probe)" },
     ] {
         ctl::register(c);
@@ -579,8 +600,11 @@ pub struct SteedDef {
     pub index: usize,
     /// Base `SteedType` value, resolved by name at load (-1 until then).
     pub base_type: i32,
-    /// `[look] weapon_layer` (`src/<asset>.toml`): drawn look only (layer.rs).
+    /// `[look] weapon_layer` (`src/<asset>.toml`): drawn on the rider anchor (layer.rs).
     pub layer: Option<String>,
+    /// `[ability] kind = "mounted_gun"` and the projectile entry it names (gun.rs).
+    pub gun: Option<crate::gun::GunDef>,
+    pub bullet: Option<crate::gun::ProjDef>,
     /// What of the entry is not built and so not used (shown by `content.packs`).
     pub note: Option<String>,
     /// Its pack is `client_required`: every peer of a session has it, so it may be used in one.
@@ -643,7 +667,7 @@ pub fn parse_steed(pack: &str, file_key: &str, text: &str) -> Result<Option<Stee
     }
     let base = s_of(&m, "base.prefab").ok_or("[base] prefab missing")?;
     let body = s_of(&m, "look.body").ok_or("[look] body missing")?;
-    let mut d = SteedDef { pack: pack.into(), key: key.clone(), name: s_of(&m, "entry.name").unwrap_or(key), base: base.clone(), body: body.clone(), colours: vec![], coat_of_arms: None, muls: vec![], bools: vec![], skipped: None, mod_type: -1, index: 0, base_type: -1, layer: s_of(&m, "look.weapon_layer"), note: None, shared: false };
+    let mut d = SteedDef { pack: pack.into(), key: key.clone(), name: s_of(&m, "entry.name").unwrap_or(key), base: base.clone(), body: body.clone(), colours: vec![], coat_of_arms: None, muls: vec![], bools: vec![], skipped: None, mod_type: -1, index: 0, base_type: -1, layer: s_of(&m, "look.weapon_layer"), gun: crate::gun::parse_ability(&m)?, bullet: None, note: None, shared: false };
     for (k, field, setter) in COLOURS {
         if let Some(v) = s_of(&m, &format!("look.{k}")) {
             let c = parse_hex(&v).ok_or_else(|| format!("[look] {k} = \"{v}\" is not #rrggbb"))?;
@@ -670,11 +694,8 @@ pub fn parse_steed(pack: &str, file_key: &str, text: &str) -> Result<Option<Stee
         d.skipped = Some(format!("[base] prefab {base} is unresolved"));
     } else if body != base {
         d.skipped = Some(format!("[look] body {body} differs from [base] prefab {base}: the runtime frame remap is not built"));
-    } else if m.contains_key("ability.kind") && d.layer.is_none() {
-        d.skipped = Some("its ability belongs to mod 4, which is not built, and it has no weapon layer to show".into());
-    } else if m.contains_key("ability.kind") {
-        // The weapon layer is drawn (look only); firing is mod 4.
-        d.note = Some("look only: the weapon layer is drawn, the ability (mod 4) is not built and does not fire".into());
+    } else if d.gun.is_some() && d.layer.is_none() {
+        d.skipped = Some("a mounted_gun steed needs [look] weapon_layer".into());
     }
     Ok(Some(d))
 }
@@ -769,6 +790,11 @@ pub fn load_packs_full(dirs: &[PathBuf]) -> (Vec<PackInfo>, Vec<SteedDef>, Bundl
                     info.bytes = bundle.len();
                     bundles.insert(folder.clone(), std::sync::Arc::new(bundle));
                     check_layers(&dir, &mut d);
+                    for x in d.iter_mut().filter(|x| x.skipped.is_none()) {
+                        if let Err(e) = load_gun(&dir, x) {
+                            x.note = Some(format!("look only, the gun does not fire: {e}"));
+                        }
+                    }
                     defs.append(&mut d);
                 }
                 Err(e) => info.error = Some(e),
@@ -790,6 +816,18 @@ pub fn check_layers(dir: &Path, defs: &mut [SteedDef]) {
             }
         }
     }
+}
+
+/// A steed entry's gun with its art (gun.rs). `Ok(None)` for a steed without one.
+fn load_gun(dir: &Path, d: &SteedDef) -> Result<Option<crate::gun::Gun>, String> {
+    let (Some(g), Some(layer)) = (&d.gun, &d.layer) else { return Ok(None) };
+    let id = id_of(d);
+    // The gun starts from the warhorses' own ability (BuffUnitsSteedAbility, STEED-PREFABS §9).
+    if !["P1Warhorse", "P2Warhorse"].contains(&d.base.as_str()) {
+        return Err(format!("[base] prefab {} has no ability key for a gun (P1Warhorse or P2Warhorse)", d.base));
+    }
+    let weapon = crate::layer::load(dir, &id, layer)?.spec;
+    crate::gun::load(dir, &id, g, d.bullet.as_ref(), &weapon).map(Some)
 }
 
 /// Parses a pack from its checked files (packfiles.rs): the manifest, then every content entry.
@@ -816,7 +854,7 @@ pub fn read_pack_files(files: &[crate::packfiles::PackFile], folder: &str) -> Re
     if !MULTIPLAYER_VALUES.contains(&mp.as_str()) {
         return Err(format!("mod.toml multiplayer '{mp}' must be one of {}", MULTIPLAYER_VALUES.join(", ")));
     }
-    let mut out = Vec::new();
+    let (mut out, mut bullets) = (Vec::new(), Vec::new());
     let mut entries: Vec<&crate::packfiles::PackFile> = files.iter().filter(|f| f.path.starts_with("content/")).collect();
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     for f in entries {
@@ -830,6 +868,12 @@ pub fn read_pack_files(files: &[crate::packfiles::PackFile], folder: &str) -> Re
             Ok(None) => {}
             Err(e) => return Err(format!("content/{key}.toml: {e}")),
         }
+        if let Some(p) = crate::gun::parse_projectile(key, t).map_err(|e| format!("content/{key}.toml: {e}"))? {
+            bullets.push(p);
+        }
+    }
+    for d in out.iter_mut() {
+        d.bullet = d.gun.as_ref().and_then(|g| bullets.iter().find(|p| p.key == g.projectile)).cloned();
     }
     Ok((version, mp, out))
 }
@@ -1191,6 +1235,11 @@ fn usable(part: Part, d: &SteedDef) -> bool {
     }
 }
 
+/// Single player: no kmp session and not online.
+pub unsafe fn is_solo(rt: &Runtime) -> bool {
+    matches!(part(rt), Part::Solo)
+}
+
 /// Whether a mod steed of type `ty` may be created now.
 pub unsafe fn may_create(rt: &Runtime, ty: i32) -> bool {
     def_of_type(ty).is_some_and(|d| usable(part(rt), &d))
@@ -1235,8 +1284,18 @@ unsafe fn new_holder(rt: &Runtime) -> Result<Ptr, String> {
     Ok(go)
 }
 
+/// The transform of the inactive holder all our templates sit under (made on first use).
+pub(crate) unsafe fn holder_transform(rt: &Runtime) -> Result<Ptr, String> {
+    let mut holder = handle_target(rt, lock(&REG).holder);
+    if holder.is_null() {
+        holder = new_holder(rt)?;
+        lock(&REG).holder = (rt.api.il2cpp_gchandle_new)(holder, false);
+    }
+    get_obj(rt, holder, "get_transform").ok_or_else(|| "holder transform".into())
+}
+
 /// `Object.Instantiate(Object original, Transform parent, bool instantiateInWorldSpace)`.
-unsafe fn instantiate_under(rt: &Runtime, obj: Ptr, parent: Ptr) -> Result<Ptr, String> {
+pub(crate) unsafe fn instantiate_under(rt: &Runtime, obj: Ptr, parent: Ptr) -> Result<Ptr, String> {
     let k = crate::nplayer::unity_class(rt, "Object").ok_or("UnityEngine.Object not found")?;
     let m = rt
         .methods_named(k, "Instantiate", 3)
@@ -1320,12 +1379,7 @@ unsafe fn template(rt: &Runtime, d: &SteedDef) -> Result<Ptr, String> {
             return Ok(t);
         }
     }
-    let mut holder = handle_target(rt, lock(&REG).holder);
-    if holder.is_null() {
-        holder = new_holder(rt)?;
-        lock(&REG).holder = (rt.api.il2cpp_gchandle_new)(holder, false);
-    }
-    let htr = get_obj(rt, holder, "get_transform").ok_or("holder transform")?;
+    let htr = holder_transform(rt)?;
     let t = instantiate_under(rt, prefab, htr)?;
     apply_def(rt, t, prefab, d, false);
     if let Some(go) = get_obj(rt, t, "get_gameObject") {
@@ -1782,6 +1836,7 @@ unsafe fn install_hooks(rt: &Runtime) -> usize {
     hook("Steed", "ApplyData", 1, h_applydata as *const () as usize, &T_APPLYDATA);
     hook("IslandSaveData", "TryCreateOrFind", 1, h_create as *const () as usize, &T_CREATE);
     hook("Player", "UpdateLocalPlayerModel", 0, h_localmodel as *const () as usize, &T_LOCALMODEL);
+    hook("BuffUnitsSteedAbility", "OnRiderActionStateChanged", 2, crate::gun::h_rider as *const () as usize, &crate::gun::T_RIDER);
     n
 }
 
@@ -2014,13 +2069,14 @@ mod tests {
 
     #[test]
     fn unbuilt_features_are_skipped_not_failed() {
-        let gun = GREY.replace("[power]", "[ability]\nkind = \"mounted_gun\"\n[power]");
-        assert!(parse_steed("p", "grey_warhorse", &gun).unwrap().unwrap().skipped.unwrap().contains("mod 4"));
-        // With a weapon layer it loads, look only (the layer's files are checked by read_pack).
+        let gun = GREY.replace("[power]", "[ability]\nkind = \"mounted_gun\"\nweapon = \"chain_gun\"\nprojectile = \"b\"\nfire_rate = 10\nrange_px = 192\noverheat_after_s = 4.0\ncool_s = 2.5\n[power]");
+        assert!(parse_steed("p", "grey_warhorse", &gun).unwrap().unwrap().skipped.unwrap().contains("needs [look] weapon_layer"));
+        // With a weapon layer it loads (its files and its gun are checked by load_packs_full).
         let shown = gun.replace("[stats]", "weapon_layer = \"src/w.toml\"\n[stats]");
         let d = parse_steed("p", "grey_warhorse", &shown).unwrap().unwrap();
         assert_eq!((d.skipped, d.layer.as_deref()), (None, Some("src/w.toml")));
-        assert!(d.note.unwrap().contains("look only"));
+        assert_eq!(d.gun.unwrap().projectile, "b");
+        assert!(parse_steed("p", "grey_warhorse", &gun.replace("cool_s = 2.5\n", "")).unwrap_err().contains("cool_s"));
         let remap = GREY.replacen("prefab = \"P1Warhorse\"", "prefab = \"Lizard\"", 1);
         assert!(parse_steed("p", "grey_warhorse", &remap).unwrap().unwrap().skipped.unwrap().contains("frame remap"));
         let probe = GREY.replacen("prefab = \"P1Warhorse\"", "prefab = \"probe:spit_ability\"", 1);
@@ -2222,7 +2278,7 @@ mod tests {
     }
 
     /// A copy of the example pack: without its sheet the chain gun is skipped and the grey
-    /// warhorse is SteedType 100; with a sheet of the right size the chain gun loads (look only)
+    /// warhorse is SteedType 100; with a sheet of the right size the chain gun loads (look only until its bullet sheets exist)
     /// and takes 100 (sorted pack/key list), the grey warhorse 101.
     #[test]
     fn the_chaingun_loads_once_its_sheet_exists() {
@@ -2249,7 +2305,20 @@ mod tests {
         let (_, defs) = load_packs(&[tmp.clone()]);
         let gun = defs.iter().find(|d| d.key == "chaingun").unwrap();
         assert_eq!((gun.skipped.clone(), gun.mod_type), (None, MOD_TYPE_BASE));
-        assert!(gun.note.as_deref().unwrap().contains("look only"));
+        assert!(gun.note.as_deref().unwrap().contains("look only") && gun.note.as_deref().unwrap().contains("chaingun_bullet.png"), "{:?}", gun.note);
+        for (asset, w, h) in [("chaingun_bullet", 19, 6), ("chaingun_impact", 28, 10)] {
+            std::fs::write(pack.join(format!("sprites/{asset}.png")), crate::png::tests_support::blank_png(w, h)).unwrap();
+        }
+        let (_, full) = load_packs(&[tmp.clone()]);
+        let armed = full.iter().find(|d| d.key == "chaingun").unwrap();
+        assert_eq!((armed.note.clone(), armed.bullet.as_ref().map(|b| b.hit_damage)), (None, Some(1)));
+        // A looped impact would pile up objects: the steed stays look only.
+        let spark = pack.join("src/chaingun_impact.toml");
+        let once = std::fs::read_to_string(&spark).unwrap();
+        std::fs::write(&spark, once.replace("loop = false", "loop = true")).unwrap();
+        let (_, looped) = load_packs(&[tmp.clone()]);
+        assert!(looped.iter().find(|d| d.key == "chaingun").unwrap().note.as_deref().unwrap().contains("must play once"));
+        std::fs::write(&spark, once).unwrap();
         assert_eq!(defs.iter().find(|d| d.key == "grey_warhorse").unwrap().mod_type, MOD_TYPE_BASE + 1);
         // Wrong size: skipped with the reason.
         std::fs::write(pack.join("sprites/chaingun_weapon.png"), crate::png::tests_support::blank_png(w as u32 + 1, h as u32)).unwrap();
@@ -2261,7 +2330,7 @@ mod tests {
     #[test]
     fn manifests_are_checked() {
         use crate::packfiles::tests::f;
-        let entry = f("content/a.toml", b"[entry]\nkey = \"a\"\ntype = \"projectile\"\n");
+        let entry = f("content/a.toml", b"[entry]\nkey = \"a\"\ntype = \"projectile\"\n[base]\nprefab = \"arrow\"\n[look]\nsprite = \"src/a.toml\"\n");
         let man = |s: &str| vec![f("mod.toml", s.as_bytes()), entry.clone()];
         let good = "id = \"p\"\nversion = \"1.2.3\"\nkind = \"data\"\nmultiplayer = \"client_required\"\n";
         assert_eq!(read_pack_files(&man(good), "p").unwrap().1, "client_required");

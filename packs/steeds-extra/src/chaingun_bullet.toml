@@ -1,5 +1,7 @@
-# Mint spec source for the chain-gun bullet. Placeholder: canvas and timing only.
-# Cloned from the vanilla Arrow, so the donor sets canvas class and pivot (SPRITES.md section 4).
+# Mint spec source for the chain-gun bullet: a brass slug with a short hard-edged tracer, flying
+# +x (the loader mirrors it for shots to the left; it is never rotated). Cloned from the vanilla
+# Arrow, so the donor sets canvas class and pivot (SPRITES.md section 4). Rendered by
+# tools/art/gen_art.py with the ramps of tools/art/palette.toml.
 
 [asset]
 id = "chaingun_bullet"
@@ -12,9 +14,19 @@ pivot = [4, 2]
 [runtime]
 recolour = "off"
 
+# Like the game's fire_arrow loop (0.25 s), in two drawings: the tracer flickers.
 [sequence.fly]
 loop = true
-tick_hz = 12
-length_ticks = 12
-keys = [0]
-emit = [""]
+tick_hz = 15
+length_ticks = 2
+keys = [0, 1]
+emit = ["", ""]
+
+[parts.slug]
+shape = "tracer"
+rect = [0, 1, 8, 2]
+ramp = "brass"
+z = 0
+
+[rig.fly]
+trail = [6, 4]

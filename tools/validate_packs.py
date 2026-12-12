@@ -66,7 +66,10 @@ STEED_STAT_MULS = {"walk_speed", "run_speed", "forest_speed_multiplier", "walk_s
                    "well_fed_duration", "tired_duration", "wander_range"}
 STEED_STAT_BOOLS = {"can_eat", "only_eats_at_night", "attracts_deer"}
 PROJECTILE_BASES = ("arrow", "fire_arrow")
-PROJECTILE_STATS = {"hit_damage": int, "perfect_damage_multiplier": int, "can_bounce": bool}
+PROJECTILE_STATS = {"hit_damage": int, "perfect_damage_multiplier": int, "speed_px": int,
+                    "can_bounce": bool}
+# The loader's limits (gun.rs parse_projectile): outside them the whole pack is refused.
+PROJECTILE_RANGES = {"hit_damage": (0, 1000), "speed_px": (32, 2048)}
 MOUNTS = ("rider_offset_anchor", "passenger")
 SUPPORTED_TYPES = ("steed", "projectile")
 LATER_TYPES = ("critter", "enemy", "effect", "building")
@@ -594,17 +597,17 @@ def check_ability(ab, p, rep, info):
         weapon = None
     info["projectile_ref"] = _get(ab, "projectile", str, p, rep, "ability")
     rate = _get(ab, "fire_rate", float, p, rep, "ability")
-    if rate is not None and rate <= 0:
-        rep.err(p, "[ability] fire_rate must be positive")
+    if rate is not None and not 0 < rate <= 60:
+        rep.err(p, "[ability] fire_rate must be positive, at most 60")
         rate = None
     rng = _get(ab, "range_px", int, p, rep, "ability")
-    if rng is not None and rng <= 0:
-        rep.err(p, "[ability] range_px must be positive")
+    if rng is not None and not 0 < rng <= 2048:
+        rep.err(p, "[ability] range_px must be positive, at most 2048")
     if weapon == "chain_gun":
         for k in ("overheat_after_s", "cool_s"):
             v = _get(ab, k, float, p, rep, "ability")
-            if v is not None and v <= 0:
-                rep.err(p, f"[ability] {k} must be positive")
+            if v is not None and not 0 < v <= 600:
+                rep.err(p, f"[ability] {k} must be positive, at most 600")
     if "layer" not in info:
         rep.err(p, "a mounted_gun steed needs [look] weapon_layer")
         return
@@ -650,10 +653,17 @@ def check_projectile(pack, e, p, rep, info):
     if prefab is not None and prefab not in PROJECTILE_BASES:
         rep.err(p, f"[base] prefab must be one of {', '.join(PROJECTILE_BASES)}")
     look = e.get("look")
-    _unknown(look, {"sprite"}, p, rep, "look")
+    _unknown(look, {"sprite", "impact"}, p, rep, "look")
     sprite = _get(look, "sprite", str, p, rep, "look")
     if sprite is not None:
         info["layer"] = check_spec(pack, sprite, rep, "projectile")
+    if isinstance(look, dict) and "impact" in look:
+        impact = _get(look, "impact", str, p, rep, "look")
+        if impact is not None:
+            info["impact"] = check_spec(pack, impact, rep, "effect")
+            seqs = (info["impact"] or {}).get("sequences") or {}
+            if any(q["loop"] for q in seqs.values()):
+                rep.err(p, "[look] impact must play once (loop = false)")
     stats = e.get("stats", {})
     if isinstance(stats, dict):
         for k, v in stats.items():
@@ -662,6 +672,8 @@ def check_projectile(pack, e, p, rep, info):
                 rep.err(p, f"[stats] '{k}' is not a tunable projectile field")
             elif not isinstance(v, t) or (t is int and (isinstance(v, bool) or v < 0)):
                 rep.err(p, f"[stats] {k} must be {'a whole number >= 0' if t is int else 'true or false'}")
+            elif k in PROJECTILE_RANGES and not PROJECTILE_RANGES[k][0] <= v <= PROJECTILE_RANGES[k][1]:
+                rep.err(p, f"[stats] {k} must be in {PROJECTILE_RANGES[k][0]}..{PROJECTILE_RANGES[k][1]}")
 
 
 # ---------------------------------------------------------------- PNG
@@ -793,8 +805,7 @@ def check_pack(pack, rep, strict=False):
         if ref is not None and types.get(ref) != "projectile":
             rep.err(rel(info["path"]), f"[ability] projectile '{ref}' is not a projectile entry in this pack")
     specs = {}
-    for info in entries:
-        spec = info.get("layer")
+    for spec in [i.get(k) for i in entries for k in ("layer", "impact")]:
         if spec:
             aid = spec["spec"]["asset"].get("id")
             if aid in specs:
@@ -890,6 +901,12 @@ def self_test():
         ("weapon recolour on", [(W, 'weapon_recolour = "off"', 'weapon_recolour = "coat_of_arms"')], None, False, True, "decision 24"),
         ("missing overheat", [(S, "[sequence.overheat]", "[sequence.overheat_old]")], None, False, True, "sequence.overheat"),
         ("loop flag wrong", [(S, "loop = false\ntick_hz = 15\nlength_ticks = 8\nkeys = [0, 2, 4, 6]\nemit = [\"\", \"\", \"\", \"\"]\n\n[sequence.fire]", "loop = true\ntick_hz = 15\nlength_ticks = 8\nkeys = [0, 2, 4, 6]\nemit = [\"\", \"\", \"\", \"\"]\n\n[sequence.fire]")], None, False, True, "loop must be false"),
+        ("impact must be an effect", [(B, 'impact = "src/chaingun_impact.toml"', 'impact = "src/chaingun_bullet.toml"')], None, False, True, "the entry needs 'effect'"),
+        ("impact must play once", [("src/chaingun_impact.toml", "loop = false", "loop = true")], None, False, True, "must play once"),
+        ("bullet speed is whole px", [(B, "speed_px = 512", "speed_px = 512.5")], None, False, True, "whole number"),
+        ("range beyond the loader's limit", [(W, "range_px = 192", "range_px = 4096")], None, False, True, "at most 2048"),
+        ("bullet too slow", [(B, "speed_px = 512", "speed_px = 16")], None, False, True, "32..2048"),
+        ("bullet damage too high", [(B, "hit_damage = 1", "hit_damage = 5000")], None, False, True, "0..1000"),
         ("projectile ref missing", [(W, 'projectile = "chaingun_bullet"', 'projectile = "shell"')], None, False, True, "not a projectile entry"),
         ("undefined emit", [(S, '"muzzle_r", ""]', '"muzzle_x", ""]')], None, False, True, "not a defined"),
         ("inf refused", [(W, "fire_rate = 10", "fire_rate = inf")], None, False, True, "scalars"),

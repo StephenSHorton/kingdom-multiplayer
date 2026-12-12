@@ -33,6 +33,7 @@ pub mod packfiles;
 pub mod packnet;
 pub mod overlay;
 pub mod png;
+pub mod gun;
 pub mod layer;
 pub mod players;
 pub mod riders;

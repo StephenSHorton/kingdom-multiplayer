@@ -1,4 +1,4 @@
-# Chain-gun bullet: a reskinned Arrow clone from its own synced pool (ECOSYSTEM mod 4).
+# Chain-gun bullet: a reskinned Arrow clone from its own pool (ECOSYSTEM mod 4), fired flat.
 # Placeholder numbers, not balanced.
 
 [entry]
@@ -12,7 +12,11 @@ prefab = "arrow"
 
 [look]
 sprite = "src/chaingun_bullet.toml"
+# Drawn where a round lands.
+impact = "src/chaingun_impact.toml"
 
 [stats]
 hit_damage = 1
+# Flight speed in game pixels per second (32 per unit); the vanilla archer shoots at 320.
+speed_px = 512
 can_bounce = false
