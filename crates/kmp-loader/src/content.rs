@@ -75,14 +75,27 @@ impl crate::mods::Mod for ContentMod {
             // Probes stay available on test launches; nothing is hooked.
             return Ok(if debug_on { Loaded::On } else { Loaded::Off("no content pack with a loadable entry".into()) });
         }
-        let bases: Result<Vec<i32>, String> = lock(&REG).defs.iter().filter(|d| d.skipped.is_none()).map(|d| steed_type_by_name(cx.rt, &d.base).ok_or_else(|| format!("unknown base SteedType {}", d.base))).collect();
-        let bases = bases?;
+        // An unknown base skips that entry only (one bad pack must not take the others down).
+        let names: Vec<String> = lock(&REG).defs.iter().map(|d| d.base.clone()).collect();
+        let bases: Vec<Option<i32>> = names.iter().map(|n| steed_type_by_name(cx.rt, n)).collect();
         {
             let mut r = lock(&REG);
-            let mut it = bases.into_iter();
-            for d in r.defs.iter_mut().filter(|d| d.skipped.is_none()) {
-                d.base_type = it.next().unwrap_or(-1);
+            for (d, b) in r.defs.iter_mut().zip(bases) {
+                if d.skipped.is_some() {
+                    continue;
+                }
+                match b {
+                    Some(t) => d.base_type = t,
+                    None => {
+                        warn!("content: steed {}/{} not loaded: unknown base SteedType {}", d.pack, d.key, d.base);
+                        d.skipped = Some(format!("unknown base SteedType {}", d.base));
+                    }
+                }
             }
+        }
+        let live = lock(&REG).defs.iter().filter(|d| d.skipped.is_none()).count();
+        if live == 0 {
+            return Ok(if debug_on { Loaded::On } else { Loaded::Off("no content pack with a loadable entry".into()) });
         }
         let n = install_hooks(cx.rt);
         info!("content: {live} steed(s) loaded, {n} hooks");
