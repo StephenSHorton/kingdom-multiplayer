@@ -136,6 +136,7 @@ and `[difficulty]` matter in a session.
 | `mute_audio` | `false` | Mutes the game. For the test rig. |
 | `tick_hooks` | `false` | Loader self-test: logs per-second Update counters. |
 | `ctl_port` | `0` | Localhost control channel for the test rig (127.0.0.1 only, 0 = off). |
+| `[counter] enabled` | `true` | The villager counter: press **Tab** to show it in the middle of the view, Tab again to hide it. |
 | `[rules] any_crown_loss` | `true` | The run is lost when any player's crown is lost (`false`: vanilla, lost only when every crown is). |
 | `[rules] all_aboard` | `true` | The boat sails only when every player is at the sail point. |
 | `[rules] extras_host_only` | `true` | Only the host can free the dog (`false`: player 2 keeps vanilla's dog; players 3+ never get one). Steeds are never limited. |

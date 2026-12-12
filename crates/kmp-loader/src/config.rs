@@ -41,7 +41,7 @@ pub struct Config {
     pub local_port: i64,
     /// M6 `[rules]` / `[difficulty]` (rules.rs).
     pub rules: crate::rules::RulesConfig,
-    /// `[counter]` (counter.rs): villager counter on or off, screen corner.
+    /// `[counter]` (counter.rs): villager counter on or off.
     pub counter: crate::counter::CounterConfig,
     /// `[offscreen]` (offscreen.rs): off-screen player markers on or off, distance hint, dim look.
     pub offscreen: crate::offscreen::OffscreenConfig,
@@ -329,15 +329,12 @@ mod tests {
         assert!(c.warnings.is_empty(), "{:?}", c.warnings);
         assert_eq!(c.counter, crate::counter::CounterConfig::default());
         assert!(c.counter.enabled);
-        assert_eq!(c.counter.position, crate::overlay::Anchor::TopRight);
         assert_eq!(c.rules, Config::from_text(&format!("{DEFAULT_TEXT}{}", crate::rules::DEFAULT_TEXT)).rules, "the [counter] text does not change [rules]");
-        let c = Config::from_text("[counter]\nenabled = false\nposition = \"bottom-left\"\n");
+        let c = Config::from_text("[counter]\nenabled = false\n");
         assert!(c.warnings.is_empty(), "{:?}", c.warnings);
         assert!(!c.counter.enabled);
-        assert_eq!(c.counter.position, crate::overlay::Anchor::BottomLeft);
         let c = Config::from_text("[counter]\nposition = \"middle\"\nsize = 3\n");
         assert_eq!(c.warnings.len(), 2, "{:?}", c.warnings);
-        assert_eq!(c.counter.position, crate::overlay::Anchor::TopRight);
     }
 
     #[test]

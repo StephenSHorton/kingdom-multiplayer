@@ -140,6 +140,8 @@ extern "system" {
     pub fn EnumWindows(cb: WndEnumProc, lp: isize) -> i32;
     pub fn GetWindowThreadProcessId(hwnd: HANDLE, pid: *mut u32) -> u32;
     pub fn IsWindowVisible(hwnd: HANDLE) -> i32;
+    pub fn GetForegroundWindow() -> HANDLE;
+    pub fn GetAsyncKeyState(vk: i32) -> i16;
     pub fn GetClassNameW(hwnd: HANDLE, buf: *mut u16, n: i32) -> i32;
     pub fn SetWindowPos(hwnd: HANDLE, after: HANDLE, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
 }
@@ -160,6 +162,20 @@ extern "system" {
     pub fn BCryptHashData(h: HANDLE, data: *const u8, len: u32, flags: u32) -> i32;
     pub fn BCryptFinishHash(h: HANDLE, out: *mut u8, len: u32, flags: u32) -> i32;
     pub fn BCryptDestroyHash(h: HANDLE) -> i32;
+}
+
+/// True when a window of this process has the keyboard focus.
+pub fn focused() -> bool {
+    unsafe {
+        let h = GetForegroundWindow();
+        let mut pid = 0;
+        !h.is_null() && GetWindowThreadProcessId(h, &mut pid) != 0 && pid == GetCurrentProcessId()
+    }
+}
+
+/// Is the key with this virtual key code held right now (whichever window has the focus).
+pub fn key_held(vk: i32) -> bool {
+    unsafe { GetAsyncKeyState(vk) < 0 }
 }
 
 pub fn wide(s: &str) -> Vec<u16> {
