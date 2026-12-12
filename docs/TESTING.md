@@ -98,6 +98,8 @@ Line-delimited JSON on `127.0.0.1:<KMP_CTL_PORT>` (or `ctl_port` in `kmp.toml`; 
 | `help` | network | the command table |
 | `log` `{msg}` | network | writes a marker line into kmp.log |
 | `status` | main | `state` (ProgramDirector), `scene`, `players` (P1/P2 slots, `_activePlayers`), `net` (online, world auth, client present/caught up, host/client), `mp_enabled`, `build` (label, gate, sha256), `profile`, `persistent_data_path`, `ticks`, `audio_volume`, `test_stubs` call counts |
+| `mods` | network | mods in load order: `id`, `version`, `state` (on/off/failed/disabled/skipped), `detail`, `deps`, `hooks` (targets the mod has a link on); `hook_targets`, `shared_targets`, `players` |
+| `players` | main | core players service: `count` (N, 1 solo), `source`, `list` (slot, monarch), `wave_players`, `wave_factors` |
 | `quit` | main | replies, then calls `Application.Quit()` on the next tick |
 | `call` `{class, method, image?, ns?}` | main | invokes a static zero-argument managed method and returns its value (string, bool or number) |
 
