@@ -11,8 +11,8 @@
 //!   its counts on the mod channel (`MOD_STATE`, modnet.rs) once a second and at once when a peer
 //!   joins; a client draws the same counter from the host's latest counts.
 //!
-//! - On screen only when asked (Stephen, 2026-12-12): Tab shows the counter for `show_seconds`
-//!   (default 5), then it hides again. The game binds Tab to a developer "Debug" action (Rewired
+//! - On screen only when asked (Stephen, 2026-12-12): Tab switches the counter on and off, in the
+//!   middle of the view on a soft dark backdrop. The game binds Tab to a developer "Debug" action (Rewired
 //!   action 10) that no code in this build reads, so the key is free.
 //!
 //! Reads only: no hooks, no game object of the game's is created, moved or changed.
@@ -82,24 +82,17 @@ const KINDS: &[Kind] = &[
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CounterConfig {
     pub enabled: bool,
-    pub position: Anchor,
-    /// Seconds the counter stays up after Tab; 0 = always on screen.
-    pub show_seconds: u32,
 }
 
 impl Default for CounterConfig {
     fn default() -> Self {
-        CounterConfig { enabled: true, position: Anchor::TopRight, show_seconds: 5 }
+        CounterConfig { enabled: true }
     }
 }
 
 pub const DEFAULT_TEXT: &str = "\n[counter]\n\
-# Villager counter: unit icons with their numbers. Press Tab to see it.\n\
-enabled = true\n\
-# Screen corner: \"top-right\", \"top-left\", \"bottom-right\" or \"bottom-left\".\n\
-position = \"top-right\"\n\
-# Seconds it stays on screen after Tab (1 to 60); 0 = always on screen.\n\
-show_seconds = 5\n";
+# Villager counter: unit icons with their numbers. Tab shows and hides it.\n\
+enabled = true\n";
 
 impl CounterConfig {
     pub fn is_key(k: &str) -> bool {
@@ -110,11 +103,6 @@ impl CounterConfig {
         use crate::config::Value;
         match (k, v) {
             ("counter.enabled", Value::Bool(b)) => self.enabled = *b,
-            ("counter.position", Value::Str(s)) => match Anchor::parse(s) {
-                Some(a) => self.position = a,
-                None => return false,
-            },
-            ("counter.show_seconds", Value::Int(n)) if (0..=60).contains(n) => self.show_seconds = *n as u32,
             _ => return false,
         }
         true
@@ -128,9 +116,8 @@ const VK_SHIFT: i32 = 0x10;
 const VK_CONTROL: i32 = 0x11;
 const VK_MENU: i32 = 0x12;
 
-/// When Tab last asked for the counter (tick ms; 0 = never), and whether Tab was held at the
-/// last look.
-static SHOWN_AT: AtomicU64 = AtomicU64::new(0);
+/// Switched on by Tab (or `counter.toggle`), and whether Tab was held at the last look.
+static SHOWN: AtomicBool = AtomicBool::new(false);
 static TAB_HELD: AtomicBool = AtomicBool::new(false);
 
 /// A fresh press of Tab alone in this game's window. Shift+Tab (Steam overlay), Alt+Tab and
@@ -139,15 +126,13 @@ fn fresh_press(held: bool, was_held: bool, modifier: bool, focused: bool) -> boo
     held && !was_held && !modifier && focused
 }
 
-/// Is the counter due on screen at `now`, `secs` after a press at `at`?
-fn in_window(now: u64, at: u64, secs: u32) -> bool {
-    secs == 0 || (at != 0 && now.saturating_sub(at) < secs as u64 * 1000)
-}
-
-/// Shows the counter from now on for `show_seconds` (a press while it is up starts over).
-fn show_now() {
-    SHOWN_AT.store(crate::win::tick_ms(), Ordering::Relaxed);
+/// Switches the counter on or off (None = the other way round) and draws it without waiting for
+/// the next view tick. Returns the new state.
+fn toggle(on: Option<bool>) -> bool {
+    let on = on.unwrap_or(!SHOWN.load(Ordering::Relaxed));
+    SHOWN.store(on, Ordering::Relaxed);
     LAST_VIEW_MS.store(0, Ordering::Relaxed);
+    on
 }
 
 fn poll_tab() {
@@ -155,7 +140,7 @@ fn poll_tab() {
     let held = key_held(VK_TAB);
     let was = TAB_HELD.swap(held, Ordering::Relaxed);
     if held && !was && fresh_press(held, was, [VK_SHIFT, VK_CONTROL, VK_MENU].iter().any(|k| key_held(*k)), focused()) {
-        show_now();
+        toggle(None);
     }
 }
 
@@ -574,9 +559,10 @@ fn icon_of(key: &str) -> Option<usize> {
 
 /// Gaps in game pixels.
 const ICON_DIGIT_GAP: i32 = 1;
-const CELL_GAP: i32 = 4;
-const ROW_GAP: i32 = 2;
-const MARGIN: i32 = 4;
+const CELL_GAP: i32 = 9;
+const ROW_GAP: i32 = 7;
+/// Most kinds in one row; more kinds go into more rows of about the same length.
+const PER_ROW: usize = 6;
 
 /// Rows shown: kinds with an icon and a count above zero.
 fn shown(s: &Snapshot) -> Vec<(&'static str, i64)> {
@@ -587,77 +573,89 @@ fn shown(s: &Snapshot) -> Vec<(&'static str, i64)> {
         .collect()
 }
 
-/// Where one cell's icon and number go, in game pixels from the anchor corner: x is the
-/// distance of the item's near side from the screen side, y of its near edge from the screen
-/// edge (overlay convention).
+/// Where one cell's icon and number go: measured from the block's top-left corner, in
+/// game pixels (x to the right, y down, each the item's own top-left corner).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CellPos {
     pub icon: (i32, i32),
     pub text: (i32, i32),
 }
 
-/// How wide a row may be: half the screen, and never as far as a coin purse in the strip's
-/// half of the screen (`purses` in game pixels from the top-left, `[x0, y0, x1, y1]`).
-pub fn row_width(anchor: Anchor, screen_w: i32, screen_h: i32, purses: &[[i32; 4]]) -> i32 {
-    let mut w = screen_w / 2;
-    for r in purses {
-        let same_half = if anchor.top() { r[1] < screen_h / 2 } else { r[3] > screen_h / 2 };
-        if !same_half {
-            continue;
-        }
-        // Space between the screen edge (after the margin) and the purse's near side.
-        let free = if anchor.right() { screen_w - MARGIN - r[2] - CELL_GAP } else { r[0] - MARGIN - CELL_GAP };
-        let reaches = if anchor.right() { r[2] > screen_w - MARGIN - w } else { r[0] < MARGIN + w };
-        if reaches {
-            w = w.min(free.max(1));
-        }
+/// Lays cells (icon width, icon height, number width) out in reading order, in rows centred over
+/// each other, and returns the block's size. Inside a cell the number follows the icon and sits
+/// on the row's bottom line.
+pub fn layout(cells: &[(i32, i32, i32)], glyph_h: i32) -> (Vec<CellPos>, (i32, i32)) {
+    if cells.is_empty() {
+        return (Vec::new(), (0, 0));
     }
-    w
+    let n_rows = cells.len().div_ceil(PER_ROW);
+    let per = cells.len().div_ceil(n_rows);
+    let cell_w = |c: &(i32, i32, i32)| c.0 + ICON_DIGIT_GAP + c.2;
+    let row_w = |r: &[(i32, i32, i32)]| r.iter().map(cell_w).sum::<i32>() + CELL_GAP * (r.len() as i32 - 1);
+    let w = cells.chunks(per).map(row_w).max().unwrap_or(0);
+    let mut out = Vec::with_capacity(cells.len());
+    let mut y = 0;
+    for row in cells.chunks(per) {
+        let row_h = row.iter().map(|c| c.1.max(glyph_h)).max().unwrap_or(0);
+        let mut x = (w - row_w(row)) / 2;
+        for c in row {
+            out.push(CellPos { icon: (x, y + row_h - c.1), text: (x + c.0 + ICON_DIGIT_GAP, y + row_h - glyph_h) });
+            x += cell_w(c) + CELL_GAP;
+        }
+        y += row_h + ROW_GAP;
+    }
+    (out, (w, y - ROW_GAP))
 }
 
-/// Lays cells (icon width, icon height, number width) out in rows along the anchor's edge, in
-/// reading order, each row at most `max_w` wide (one cell per row at least). Inside a cell the
-/// number follows the icon and sits on the icon's bottom line.
-pub fn layout(anchor: Anchor, cells: &[(i32, i32, i32)], max_w: i32, glyph_h: i32) -> Vec<CellPos> {
-    let cell_w = |c: &(i32, i32, i32)| c.0 + ICON_DIGIT_GAP + c.2;
-    // Rows of cell indices.
-    let mut rows: Vec<Vec<usize>> = Vec::new();
-    let mut w = 0;
-    for (i, c) in cells.iter().enumerate() {
-        let add = cell_w(c) + if w > 0 { CELL_GAP } else { 0 };
-        if w > 0 && w + add > max_w {
-            rows.push(Vec::new());
-            w = 0;
+// ------------------------------------------------------------------ backdrop
+
+/// Full darkness reaches this far past the counts, then fades to nothing over `BACK_FADE`.
+const BACK_PAD: i32 = 6;
+const BACK_FADE: i32 = 30;
+/// Opacity in the middle (of 255).
+const BACK_ALPHA: f32 = 190.0;
+/// The block's size is rounded up to this, so a digit more does not mean a new picture.
+const BACK_STEP: i32 = 16;
+
+/// Opacity of the backdrop pixel (`x`, `y`) of a `w` x `h` picture: even in the middle, falling
+/// off smoothly with the distance from it, 0 on the rim.
+fn back_alpha(x: i32, y: i32, w: i32, h: i32) -> u8 {
+    let f = BACK_FADE as f32;
+    let out = |v: i32, n: i32| (f - (v as f32 + 0.5)).max(v as f32 + 0.5 - (n as f32 - f)).max(0.0);
+    let d = (out(x, w).hypot(out(y, h)) / f).min(1.0);
+    let t = 1.0 - d;
+    (BACK_ALPHA * t * t * (3.0 - 2.0 * t)).round() as u8
+}
+
+/// The backdrop on screen: (width, height, GC handle of its Sprite).
+static BACK: Mutex<Option<(i32, i32, usize)>> = Mutex::new(None);
+
+/// The backdrop for a `bw` x `bh` block: our own picture, one texel per game pixel, in the dark
+/// tone of the game's own text outline. Returns it with its size, and the one it replaces (to be
+/// freed once the new one is on screen).
+unsafe fn ensure_back(rt: &Runtime, bw: i32, bh: i32) -> Result<(Ptr, i32, i32, Option<Ptr>), String> {
+    let up = |v: i32| (v + BACK_STEP - 1) / BACK_STEP * BACK_STEP + 2 * (BACK_PAD + BACK_FADE);
+    let (w, h) = (up(bw), up(bh));
+    let mut g = lock(&BACK);
+    let mut old = None;
+    if let Some((ow, oh, hd)) = *g {
+        let s = (rt.api.il2cpp_gchandle_get_target)(hd);
+        if (ow, oh) == (w, h) && overlay::alive(rt, s) {
+            return Ok((s, w, h, None));
         }
-        if rows.is_empty() {
-            rows.push(Vec::new());
-        }
-        w += cell_w(c) + if w > 0 { CELL_GAP } else { 0 };
-        rows.last_mut().unwrap().push(i);
+        (rt.api.il2cpp_gchandle_free)(hd);
+        *g = None;
+        old = Some(s);
     }
-    let mut out = vec![CellPos { icon: (0, 0), text: (0, 0) }; cells.len()];
-    let mut edge = MARGIN; // distance of this row's near edge from the screen edge
-    for row in &rows {
-        let row_h = row.iter().map(|&i| cells[i].1.max(glyph_h)).max().unwrap_or(0);
-        let row_w: i32 = row.iter().map(|&i| cell_w(&cells[i])).sum::<i32>() + CELL_GAP * (row.len() as i32 - 1);
-        let mut left = 0; // from the row's left end
-        for &i in row {
-            let (iw, ih, tw) = cells[i];
-            let (icon_l, text_l) = (left, left + iw + ICON_DIGIT_GAP);
-            // Horizontal: distance from the anchor side to the item's near side.
-            let hx = |l: i32, w: i32| if anchor.right() { MARGIN + row_w - l - w } else { MARGIN + l };
-            // Vertical: bottoms on the row's bottom line.
-            let (iy, ty) = if anchor.top() { (edge + row_h - ih, edge + row_h - glyph_h) } else { (edge, edge) };
-            out[i] = CellPos { icon: (hx(icon_l, iw), iy), text: (hx(text_l, tw), ty) };
-            left += iw + ICON_DIGIT_GAP + tw + CELL_GAP;
-        }
-        edge += row_h + ROW_GAP;
-    }
-    out
+    let dark = overlay::text_palette(rt).1.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let px: Vec<[u8; 4]> = (0..h).flat_map(|y| (0..w).map(move |x| [dark[0], dark[1], dark[2], back_alpha(x, y, w, h)])).collect();
+    let s = overlay::sprite_from_soft_pixels(rt, "kmp counter backdrop", w, h, &px)?;
+    *g = Some((w, h, (rt.api.il2cpp_gchandle_new)(s, false)));
+    Ok((s, w, h, old))
 }
 
 unsafe fn draw(rt: &Runtime, s: &Snapshot) {
-    let anchor = cfg().position;
+    let Some((sw, sh)) = overlay::screen_px(rt) else { return };
     let mut cells = Vec::new();
     let mut parts = Vec::new();
     for (key, n) in shown(s) {
@@ -668,20 +666,32 @@ unsafe fn draw(rt: &Runtime, s: &Snapshot) {
         cells.push((iw, ih, overlay::text_width(&text)));
         parts.push((key, sprite, text));
     }
-    let max_w = match overlay::screen_px(rt) {
-        Some((w, h)) => row_width(anchor, w, h, &overlay::purse_rects(rt)),
-        None => 160,
-    };
-    let pos = layout(anchor, &cells, max_w, overlay::GLYPH_H);
+    let (pos, (bw, bh)) = layout(&cells, overlay::GLYPH_H);
+    let anchor = Anchor::TopLeft;
+    let (left, top) = ((sw - bw) / 2, (sh - bh) / 2);
     let mut keep: Vec<String> = Vec::new();
+    let mut old_back = None;
+    if !cells.is_empty() {
+        match ensure_back(rt, bw, bh) {
+            Ok((s, w, h, old)) => {
+                overlay::backdrop(rt, ID, "back", s, anchor, (sw - w) / 2, (sh - h) / 2);
+                keep.push("back".into());
+                old_back = old;
+            }
+            Err(e) => warn!("counter: no backdrop: {e}"),
+        }
+    }
     for ((key, sprite, text), p) in parts.into_iter().zip(pos) {
         let (ik, tk) = (format!("{key}.icon"), format!("{key}.n"));
-        overlay::icon(rt, ID, &ik, sprite, anchor, p.icon.0, p.icon.1);
-        overlay::text(rt, ID, &tk, &text, anchor, p.text.0, p.text.1);
+        overlay::icon(rt, ID, &ik, sprite, anchor, left + p.icon.0, top + p.icon.1);
+        overlay::text(rt, ID, &tk, &text, anchor, left + p.text.0, top + p.text.1);
         keep.push(ik);
         keep.push(tk);
     }
     overlay::retain(rt, ID, &keep);
+    if let Some(o) = old_back {
+        overlay::free_sprite(rt, o);
+    }
 }
 
 unsafe fn view_tick(rt: &Runtime) {
@@ -694,13 +704,12 @@ unsafe fn view_tick(rt: &Runtime) {
         Some(Snapshot { role: "client", host_age_ms: Some(a), .. }) if *a > STALE_MS => Some(format!("co-op client: the host's counts are {a} ms old")),
         Some(_) => overlay::not_playable_reason(rt),
     };
-    let due = in_window(crate::win::tick_ms(), SHOWN_AT.load(Ordering::Relaxed), cfg().show_seconds);
     if let (None, Some(s)) = (&why, &snap) {
         // Also while it is hidden, so the first Tab does not wait for the sprite scan.
         let want: Vec<&'static str> = shown(s).into_iter().map(|(k, _)| k).collect();
         ensure_icons(rt, &want);
     }
-    let why = why.or_else(|| (!due).then(|| "waiting for Tab".to_string()));
+    let why = why.or_else(|| (!SHOWN.load(Ordering::Relaxed)).then(|| "waiting for Tab".to_string()));
     match (&why, &snap) {
         (None, Some(s)) => {
             if overlay::ready(rt) {
@@ -774,13 +783,12 @@ impl crate::mods::Mod for CounterMod {
     }
     fn register_commands(&self) {
         crate::ctl::register(crate::ctl::Command { name: "state", main_thread: true, handler: cmd_state, help: "villager counter: counts per unit type (host / single player: read from the Kingdom sets now; co-op client: the host's latest counts, with their age), role, whether it is on screen and why not, icon sources, counts sent (host)" });
-        crate::ctl::register(crate::ctl::Command { name: "show", main_thread: false, handler: cmd_show, help: "what pressing Tab does: the villager counter shows for show_seconds, then hides" });
+        crate::ctl::register(crate::ctl::Command { name: "toggle", main_thread: false, handler: cmd_toggle, help: "{on?}: what pressing Tab does: shows or hides the villager counter" });
     }
 }
 
-fn cmd_show(_req: &Json) -> Json {
-    show_now();
-    Json::obj().with("ok", true).with("show_seconds", cfg().show_seconds)
+fn cmd_toggle(req: &Json) -> Json {
+    Json::obj().with("ok", true).with("on", toggle(req.bool("on")))
 }
 
 fn cmd_state(req: &Json) -> Json {
@@ -804,8 +812,6 @@ fn cmd_state(req: &Json) -> Json {
             .with("sends", SENDS.load(Ordering::Relaxed))
             .with("visible", lock(&HIDDEN_WHY).is_none() && ON.load(Ordering::Acquire))
             .with("hidden_why", lock(&HIDDEN_WHY).clone())
-            .with("position", cfg().position.name())
-            .with("show_seconds", cfg().show_seconds)
             .with("icons", icons);
         // What is on screen comes from the last once-a-second read.
         if let Some(d) = lock(&SNAP).clone() {
@@ -815,11 +821,6 @@ fn cmd_state(req: &Json) -> Json {
         if req.get("probe").is_some() {
             j.set("probe", probe(rt));
         }
-        let purses = overlay::purse_rects(rt);
-        if let Some((w, h)) = overlay::screen_px(rt) {
-            j.set("row_width", row_width(cfg().position, w, h, &purses));
-        }
-        j.set("purses", purses.iter().map(|r| Json::from(r.iter().map(|v| Json::from(*v)).collect::<Vec<Json>>())).collect::<Vec<Json>>());
         j.set("overlay", overlay::state_json(rt, Some(ID)));
         j
     }
@@ -893,66 +894,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cells_follow_reading_order_and_share_a_bottom_line() {
-        // Two cells: 12x20 icon + 5 wide number, 10x16 icon + 9 wide number.
-        let cells = [(12, 20, 5), (10, 16, 9)];
-        let p = layout(Anchor::TopLeft, &cells, 200, 7);
-        assert_eq!(p[0], CellPos { icon: (4, 4), text: (17, 17) });
-        assert_eq!(p[1], CellPos { icon: (4 + 18 + 4, 8), text: (4 + 18 + 4 + 11, 17) });
-        // Top right: the row's right end is 4 from the edge; the second cell is the right one.
-        let r = layout(Anchor::TopRight, &cells, 200, 7);
-        assert_eq!(r[1].text.0, 4);
-        assert_eq!(r[1].icon.0, 4 + 9 + 1);
-        assert_eq!(r[0].text.0, 4 + 20 + 4);
-        assert_eq!(r[0].icon.0, 4 + 20 + 4 + 5 + 1);
-        // Bottom anchors put bottoms on the margin.
-        let b = layout(Anchor::BottomLeft, &cells, 200, 7);
-        assert_eq!((b[0].icon.1, b[0].text.1, b[1].icon.1), (4, 4, 4));
+    fn rows_are_centred_and_share_a_bottom_line() {
+        // 12x20 icon + 5 wide number, 10x16 icon + 9 wide number: one row, 18 + 9 + 20 wide.
+        let (p, size) = layout(&[(12, 20, 5), (10, 16, 9)], 7);
+        assert_eq!(size, (47, 20));
+        assert_eq!(p[0], CellPos { icon: (0, 0), text: (13, 13) });
+        assert_eq!(p[1], CellPos { icon: (27, 4), text: (38, 13) });
+        // Seven kinds: 4 + 3, not 6 + 1; the shorter row sits in the middle.
+        let (p, size) = layout(&[(12, 20, 5); 7], 7);
+        assert_eq!(size, (4 * 18 + 3 * CELL_GAP, 2 * 20 + ROW_GAP));
+        assert_eq!(p[3].icon.1, 0);
+        assert_eq!(p[4].icon, ((18 + CELL_GAP) / 2, 20 + ROW_GAP));
+        assert_eq!(layout(&[], 7), (Vec::new(), (0, 0)));
     }
 
     #[test]
-    fn rows_stop_short_of_a_purse_on_their_side() {
-        // 960x540: a purse at x 755..780 near the top limits a top-right row to 960-4-780-4.
-        let p = [[755, 10, 780, 50]];
-        assert_eq!(row_width(Anchor::TopRight, 960, 540, &p), 172);
-        // A bottom strip and a left strip are not limited by it; a purse at the far left is.
-        assert_eq!(row_width(Anchor::BottomRight, 960, 540, &p), 480);
-        assert_eq!(row_width(Anchor::TopLeft, 960, 540, &p), 480);
-        assert_eq!(row_width(Anchor::TopLeft, 960, 540, &[[100, 10, 125, 50]]), 92);
-        // No purse: half the screen.
-        assert_eq!(row_width(Anchor::TopRight, 960, 540, &[]), 480);
-    }
-
-    #[test]
-    fn rows_wrap_at_the_width_limit() {
-        let cells = [(12, 20, 5); 5];
-        let p = layout(Anchor::TopLeft, &cells, 40, 7);
-        // 18 + 4 + 18 = 40 fits two per row.
-        assert_eq!(p[0].icon.1, 4);
-        assert_eq!(p[1].icon.1, 4);
-        assert_eq!(p[2].icon.1, 4 + 20 + 2);
-        assert_eq!(p[2].icon.0, 4);
-        assert_eq!(p[4].icon.1, 4 + 2 * 22);
-        // A cell wider than the limit still gets a row.
-        assert_eq!(layout(Anchor::TopLeft, &[(50, 10, 5)], 20, 7).len(), 1);
+    fn the_backdrop_is_even_inside_and_gone_at_the_rim() {
+        let (w, h) = (140, 100);
+        assert_eq!(back_alpha(w / 2, h / 2, w, h), BACK_ALPHA as u8);
+        assert_eq!(back_alpha(BACK_FADE, BACK_FADE, w, h), BACK_ALPHA as u8, "the counts' corner is fully dark");
+        for x in 0..w {
+            assert!(back_alpha(x, 0, w, h) <= 1 && back_alpha(x, h - 1, w, h) <= 1);
+        }
+        for y in 0..h {
+            assert!(back_alpha(0, y, w, h) <= 1 && back_alpha(w - 1, y, w, h) <= 1);
+        }
+        // Falls off without a step anyone could see as an edge, the same on both sides.
+        for x in 1..=w / 2 {
+            let (a, b) = (back_alpha(x - 1, h / 2, w, h) as i32, back_alpha(x, h / 2, w, h) as i32);
+            assert!(b >= a && b - a <= 10, "{x}: {a} -> {b}");
+            assert_eq!(b, back_alpha(w - 1 - x, h / 2, w, h) as i32);
+        }
     }
 
     #[test]
     fn config_keys() {
         use crate::config::Value;
         let mut c = CounterConfig::default();
-        assert!(c.apply("counter.position", &Value::Str("bottom-left".into())));
-        assert_eq!(c.position, Anchor::BottomLeft);
-        assert!(!c.apply("counter.position", &Value::Str("centre".into())));
         assert!(c.apply("counter.enabled", &Value::Bool(false)));
         assert!(!c.enabled);
         assert!(!c.apply("counter.enabled", &Value::Int(1)));
         assert!(!c.apply("counter.size", &Value::Int(1)));
-        assert_eq!(c.show_seconds, 5);
-        assert!(c.apply("counter.show_seconds", &Value::Int(0)));
-        assert_eq!(c.show_seconds, 0);
-        assert!(!c.apply("counter.show_seconds", &Value::Int(61)));
-        assert!(!c.apply("counter.show_seconds", &Value::Int(-1)));
     }
 
     #[test]
@@ -962,15 +944,6 @@ mod tests {
         assert!(!fresh_press(true, false, true, true), "Shift+Tab is the Steam overlay");
         assert!(!fresh_press(true, false, false, false), "another window has the focus");
         assert!(!fresh_press(false, true, false, true));
-    }
-
-    #[test]
-    fn it_hides_after_the_set_seconds() {
-        assert!(!in_window(9_000, 0, 5), "never pressed");
-        assert!(in_window(10_000, 10_000, 5));
-        assert!(in_window(14_999, 10_000, 5));
-        assert!(!in_window(15_000, 10_000, 5));
-        assert!(in_window(9_000, 0, 0), "0 = always on screen");
     }
 
     #[test]

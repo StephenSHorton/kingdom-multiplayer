@@ -126,6 +126,8 @@ pub fn glyph_cells(d: usize) -> [[u8; GLYPH_W as usize]; GLYPH_H as usize] {
 enum Content {
     /// GC handle of the caller's Sprite (the caller keeps it alive) and the sprite pointer.
     Icon(usize),
+    /// Like `Icon`, drawn under every other overlay item.
+    Back(usize),
     Text(String),
 }
 
@@ -255,7 +257,7 @@ unsafe fn new_go(rt: &Runtime, name: &str, parent: Ptr, layer: i32) -> Result<Pt
     Ok(go)
 }
 
-unsafe fn add_renderer(rt: &Runtime, go: Ptr, c: &Ctx, sprite: Ptr) -> Result<Ptr, String> {
+unsafe fn add_renderer(rt: &Runtime, go: Ptr, c: &Ctx, sprite: Ptr, above_purse: i32) -> Result<Ptr, String> {
     let gk = crate::nplayer::unity_class(rt, "GameObject").ok_or("GameObject class")?;
     let add = rt.methods_named(gk, "AddComponent", 1).into_iter().find(|m| !(rt.api.il2cpp_method_is_generic)(*m)).ok_or("AddComponent(Type)")?;
     let srk = rt.class(CORE, "UnityEngine", "SpriteRenderer").ok_or("SpriteRenderer class")?;
@@ -270,7 +272,7 @@ unsafe fn add_renderer(rt: &Runtime, go: Ptr, c: &Ctx, sprite: Ptr) -> Result<Pt
         let _ = invoke_inst(rt, sr, "set_sharedMaterial", &mut [mat]);
     }
     set_i32(rt, sr, "set_sortingLayerID", c.sort_layer);
-    set_i32(rt, sr, "set_sortingOrder", c.sort_order + 50);
+    set_i32(rt, sr, "set_sortingOrder", c.sort_order + above_purse);
     Ok(sr)
 }
 
@@ -747,7 +749,7 @@ unsafe fn build_item(rt: &Runtime, o: &mut Overlay, idx: usize) -> Result<(), St
     let tr = get_obj(rt, go, "get_transform").ok_or("transform")?;
     let r = (|| -> Result<(i32, i32), String> {
         match &content {
-            Content::Icon(h) => {
+            Content::Icon(h) | Content::Back(h) => {
                 let sprite = target(rt, *h);
                 let (w, hh) = sprite_px(rt, sprite).ok_or("icon sprite gone")?;
                 let b = bounds(rt, sprite).ok_or("sprite bounds")?;
@@ -756,7 +758,7 @@ unsafe fn build_item(rt: &Runtime, o: &mut Overlay, idx: usize) -> Result<(), St
                 // purse's pixels-per-unit).
                 let s = (c.g * ppu).max(1e-6);
                 let child = new_go(rt, "sprite", tr, c.layer)?;
-                add_renderer(rt, child, &c, sprite)?;
+                add_renderer(rt, child, &c, sprite, if matches!(content, Content::Back(_)) { 40 } else { 50 })?;
                 let ctr = get_obj(rt, child, "get_transform").ok_or("transform")?;
                 set_vec3(rt, ctr, "set_localScale", [s, s, 1.0]);
                 // Put the mesh's lower-left corner on the item's origin.
@@ -770,7 +772,7 @@ unsafe fn build_item(rt: &Runtime, o: &mut Overlay, idx: usize) -> Result<(), St
                 for ch in t.chars().filter(|c| c.is_ascii_digit()) {
                     let d = ch as usize - '0' as usize;
                     let child = new_go(rt, &ch.to_string(), tr, c.layer)?;
-                    add_renderer(rt, child, &c, target(rt, glyphs[d]))?;
+                    add_renderer(rt, child, &c, target(rt, glyphs[d]), 50)?;
                     let ctr = get_obj(rt, child, "get_transform").ok_or("transform")?;
                     set_vec3(rt, ctr, "set_localPosition", [cx as f32 * c.g, 0.0, 0.0]);
                     cx += ADVANCE;
@@ -830,6 +832,13 @@ pub unsafe fn icon(rt: &Runtime, owner: &'static str, key: &str, sprite: Ptr, an
     // The sprite pointer is the content identity: the caller's handle keeps it alive.
     let h = sprite as usize;
     if let Err(e) = upsert(rt, owner, key, Content::Icon(h_for(rt, h)), anchor, x, y) {
+        note_err(owner, key, &e);
+    }
+}
+
+/// `overlay.backdrop`: like [`icon`], but under every icon and digit of every mod.
+pub unsafe fn backdrop(rt: &Runtime, owner: &'static str, key: &str, sprite: Ptr, anchor: Anchor, x: i32, y: i32) {
+    if let Err(e) = upsert(rt, owner, key, Content::Back(h_for(rt, sprite as usize)), anchor, x, y) {
         note_err(owner, key, &e);
     }
 }
@@ -917,6 +926,12 @@ pub unsafe fn set_visible(rt: &Runtime, owner: &str, on: bool) {
 /// [`icon`] draws one texel per game pixel. The caller owns it (keep a GC handle, free it with
 /// [`free_sprite`]).
 pub unsafe fn sprite_from_pixels(rt: &Runtime, name: &str, w: i32, h: i32, px: &[[u8; 4]]) -> Result<Ptr, String> {
+    let hard: Vec<[u8; 4]> = px.iter().map(|p| if p[3] >= 128 { [p[0], p[1], p[2], 255] } else { [0; 4] }).collect();
+    sprite_from_soft_pixels(rt, name, w, h, &hard)
+}
+
+/// [`sprite_from_pixels`] with the alpha kept as it is (the villager counter's backdrop).
+pub unsafe fn sprite_from_soft_pixels(rt: &Runtime, name: &str, w: i32, h: i32, px: &[[u8; 4]]) -> Result<Ptr, String> {
     if w <= 0 || h <= 0 || px.len() != (w * h) as usize {
         return Err(format!("bad picture {w}x{h} with {} pixels", px.len()));
     }
@@ -935,7 +950,7 @@ pub unsafe fn sprite_from_pixels(rt: &Runtime, name: &str, w: i32, h: i32, px: &
     for row in 0..h {
         for col in 0..w {
             let p = px[(row * w + col) as usize];
-            let mut c = if p[3] >= 128 { [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0, 1.0] } else { [0.0; 4] };
+            let mut c = p.map(|v| v as f32 / 255.0);
             let (mut x, mut y) = (col, h - 1 - row);
             rt.invoke(set_px, tex, &mut [&mut x as *mut i32 as *mut c_void, &mut y as *mut i32 as *mut c_void, c.as_mut_ptr() as *mut c_void])?;
         }
@@ -1132,7 +1147,7 @@ pub unsafe fn state_json(rt: &Runtime, owner: Option<&str>) -> Json {
                 .with("owner", i.owner)
                 .with("key", i.key.clone())
                 .with("kind", match &i.content {
-                    Content::Icon(_) => "icon".to_string(),
+                    Content::Icon(_) | Content::Back(_) => "icon".to_string(),
                     Content::Text(t) => format!("text {t}"),
                 })
                 .with("anchor", i.anchor.name())
