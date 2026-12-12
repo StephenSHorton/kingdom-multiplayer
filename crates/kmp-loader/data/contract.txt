@@ -582,3 +582,44 @@ method opt UnityEngine.CoreModule.dll UnityEngine GameObject set_layer 1
 method opt UnityEngine.CoreModule.dll UnityEngine Resources FindObjectsOfTypeAll 1
 method opt UnityEngine.CoreModule.dll UnityEngine Material get_renderQueue 0
 method opt UnityEngine.CoreModule.dll UnityEngine Transform get_parent 0
+# mounted gun (gun.rs): the warhorse ability as the trigger, the game's arrow attack and its pool
+method opt Assembly-CSharp.dll - BuffUnitsSteedAbility OnRiderActionStateChanged 2
+field  opt Assembly-CSharp.dll - SteedAbility _steed
+field  opt Assembly-CSharp.dll - SteedAbility _abilityActiveTime
+field  opt Assembly-CSharp.dll - SteedAbility _nextActivationTime
+method opt Assembly-CSharp.dll - Steed IsManualAttackReady 0
+method opt Assembly-CSharp.dll - Steed IsAbilityInProgress 0
+method opt Assembly-CSharp.dll - Player UpdateActionState 5
+method opt Assembly-CSharp.dll - Player get_actionState 0
+method opt Assembly-CSharp.dll - Player get_mover 0
+method opt Assembly-CSharp.dll - Mover SetSpeed 1
+class  opt Assembly-CSharp.dll - ArrowAttack
+method opt Assembly-CSharp.dll - ArrowAttack FireArrowInternal 4
+field  opt Assembly-CSharp.dll - ArrowAttack _arrowPrefab
+field  opt Assembly-CSharp.dll - ArrowAttack _maxForceError
+field  opt Assembly-CSharp.dll - ArrowAttack _dropInWaterProbability
+class  opt Assembly-CSharp.dll - Arrow
+field  opt Assembly-CSharp.dll - Arrow hitDamage
+field  opt Assembly-CSharp.dll - Arrow canBounce
+field  opt Assembly-CSharp.dll - Arrow shouldOrientate
+field  opt Assembly-CSharp.dll - Arrow _alwaysDrawTrail
+field  opt Assembly-CSharp.dll - Arrow _hasHit
+field  opt Assembly-CSharp.dll - Arrow _spriteRenderer
+field  opt Assembly-CSharp.dll - Managers pools
+method opt Assembly-CSharp.dll - PoolManager CreatePoolFor 1
+method opt Assembly-CSharp.dll - Pool GetPoolFromPrefabAsset 1
+method opt Assembly-CSharp.dll - Pool Despawn 2
+method opt Assembly-CSharp.dll - Pool get_total 0
+field  opt Assembly-CSharp.dll - Pool _activeCache
+field  opt Assembly-CSharp.dll - Pool sync
+method opt Assembly-CSharp.dll - Enemy get_Damageable 0
+method opt Assembly-CSharp.dll - Enemy get_IsDespawning 0
+method opt Assembly-CSharp.dll - Damageable get_isDead 0
+method opt Assembly-CSharp.dll - Damageable get_hitPoints 0
+method opt UnityEngine.CoreModule.dll UnityEngine Object Instantiate 1
+method opt UnityEngine.CoreModule.dll UnityEngine Time get_time 0
+method opt UnityEngine.Physics2DModule.dll UnityEngine Rigidbody2D set_gravityScale 1
+method opt UnityEngine.Physics2DModule.dll UnityEngine Rigidbody2D get_mass 0
+method opt UnityEngine.Physics2DModule.dll UnityEngine Collider2D get_bounds 0
+method opt Rewired_Core.dll Rewired ReInput get_players 0
+method opt Rewired_Core.dll Rewired Player GetButton 1

@@ -273,7 +273,7 @@ fn type_name(ty: i32) -> String {
 
 // ------------------------------------------------------------------ game access (main thread)
 
-unsafe fn managers_field(rt: &Runtime, name: &str) -> Option<Ptr> {
+pub(crate) unsafe fn managers_field(rt: &Runtime, name: &str) -> Option<Ptr> {
     let k = rt.class(ACS, "", "Managers")?;
     let m = rt.method(k, "get_Inst", 0).and_then(|m| rt.invoke(m, std::ptr::null_mut(), &mut []).ok()).filter(|p| !p.is_null())?;
     rt.get_field::<Ptr>(m, name).filter(|p| !p.is_null())

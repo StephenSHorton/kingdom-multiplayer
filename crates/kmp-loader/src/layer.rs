@@ -1,4 +1,5 @@
-//! Weapon layer, look only (content mod; SPRITE-STUDIO §2.5 and §8.1, PACKS §4.1).
+//! Weapon layer (content mod; SPRITE-STUDIO §2.5 and §8.1, PACKS §4.1), and the sheets of the
+//! gun's bullet and impact (gun.rs), which share its spec reader and sprite builder.
 //!
 //! A pack steed with `[look] weapon_layer` gets our own sprite sheet drawn on its rider anchor:
 //! the sheet is `<pack>/sprites/<asset id>.png` (exported by `tools/art`, never committed), laid
@@ -14,9 +15,10 @@
 //! (`behind_rider`). The game turns a steed by a negative x scale on its root (seen live), which
 //! mirrors our child for free; a rider `flipX` is copied too in case a steed uses that.
 //!
-//! The `mounted_gun` ability (firing, bullets, state sync) is mod 4 and not built: the layer
-//! plays `rest`, or a sequence a ctl command asks for (`content.layer`), on its own clock at the
-//! spec's `tick_hz`.
+//! The `mounted_gun` ability (gun.rs) owns the state while its gun is at work (`drive`): the
+//! layer shows the key of the gun's phase on the gun's clock (game time, so a paused game holds
+//! the frame). Otherwise the layer plays `rest`, or a sequence a ctl command asks for
+//! (`content.layer`), on its own clock at the spec's `tick_hz`.
 
 use crate::content::{fail, field_i32, field_ptr, get_obj, obj_name, ridden_steed};
 use crate::coop::{invoke_inst, lock};
@@ -37,6 +39,8 @@ pub struct Seq {
     pub tick_hz: u32,
     pub length: u32,
     pub keys: Vec<u32>,
+    /// The emit point fired on each key ("" = none).
+    pub emit: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -48,11 +52,18 @@ pub struct LayerSpec {
     /// `front_rider` (default) or `behind_rider`.
     pub sorting: String,
     pub seqs: Vec<Seq>,
+    /// `[emit.*]` points in layer px from the canvas bottom-left (part origin + `at`).
+    pub emits: Vec<(String, (i32, i32))>,
 }
 
-/// Reads a `kind = "weapon_layer"` spec (`src/<id>.toml`). Sequences keep their file order (the
-/// sheet's row order).
+/// Reads a weapon layer spec (`src/<id>.toml`).
 pub fn parse_spec(expect_id: &str, text: &str) -> Result<LayerSpec, String> {
+    parse_sheet(expect_id, text, "weapon_layer")
+}
+
+/// Reads a sheet spec of the given `[asset] kind` (`weapon_layer`, `projectile`, `effect`).
+/// Sequences keep their file order (the sheet's row order).
+pub fn parse_sheet(expect_id: &str, text: &str, kind: &str) -> Result<LayerSpec, String> {
     use crate::config::Value;
     let (m, errs) = crate::config::parse(text);
     if let Some(e) = errs.first() {
@@ -70,8 +81,8 @@ pub fn parse_spec(expect_id: &str, text: &str) -> Result<LayerSpec, String> {
     if id != expect_id {
         return Err(format!("asset id '{id}' differs from the file name '{expect_id}'"));
     }
-    if s("asset.kind").as_deref() != Some("weapon_layer") {
-        return Err("[asset] kind must be weapon_layer".into());
+    if s("asset.kind").as_deref() != Some(kind) {
+        return Err(format!("[asset] kind must be {kind}"));
     }
     if !matches!(m.get("asset.ppu"), Some(Value::Int(32))) {
         return Err("[asset] ppu must be 32".into());
@@ -117,12 +128,30 @@ pub fn parse_spec(expect_id: &str, text: &str) -> Result<LayerSpec, String> {
         if keys[0] != 0 || keys.windows(2).any(|w| w[1] <= w[0]) || *keys.last().unwrap() >= length {
             return Err(format!("[{p}] keys must start at 0, increase and stay before length_ticks"));
         }
-        seqs.push(Seq { name: n, looped, tick_hz, length, keys });
+        let emit = match m.get(&format!("{p}.emit")) {
+            Some(Value::List(v)) if v.len() == keys.len() => v.clone(),
+            None => vec![String::new(); keys.len()],
+            _ => return Err(format!("[{p}] emit needs one name per key")),
+        };
+        seqs.push(Seq { name: n, looped, tick_hz, length, keys, emit });
     }
-    if !seqs.iter().any(|q| q.name == "rest") {
+    if kind == "weapon_layer" && !seqs.iter().any(|q| q.name == "rest") {
         return Err("no [sequence.rest]".into());
     }
-    Ok(LayerSpec { id, canvas, pivot, mount, sorting, seqs })
+    let mut emits: Vec<(String, (i32, i32))> = Vec::new();
+    for name in seqs.iter().flat_map(|q| q.emit.iter()).filter(|n| !n.is_empty()) {
+        if emits.iter().any(|e| e.0 == *name) {
+            continue;
+        }
+        let at = pair(&format!("emit.{name}.at")).ok_or_else(|| format!("[emit.{name}] at missing"))?;
+        let part = s(&format!("emit.{name}.part")).ok_or_else(|| format!("[emit.{name}] part missing"))?;
+        let origin = match m.get(&format!("parts.{part}.rect")) {
+            Some(Value::Ints(v)) if v.len() == 4 => (v[0] as i32, v[1] as i32),
+            _ => return Err(format!("[emit.{name}] part '{part}' has no [parts.{part}] rect")),
+        };
+        emits.push((name.clone(), (origin.0 + at.0, origin.1 + at.1)));
+    }
+    Ok(LayerSpec { id, canvas, pivot, mount, sorting, seqs, emits })
 }
 
 impl LayerSpec {
@@ -139,6 +168,40 @@ impl LayerSpec {
     }
     pub fn seq_index(&self, name: &str) -> Option<usize> {
         self.seqs.iter().position(|s| s.name == name)
+    }
+    pub fn seq(&self, name: &str) -> Option<&Seq> {
+        self.seqs.iter().find(|s| s.name == name)
+    }
+}
+
+impl Seq {
+    /// One pass of the sequence in ms.
+    pub fn length_ms(&self) -> f64 {
+        self.length as f64 * 1000.0 / self.tick_hz as f64
+    }
+
+    /// The emit points whose keys start in `[from_ms, to_ms)`, in order: each shot is counted
+    /// once whatever the frame rate, also when a slow frame skips a key.
+    pub fn emits_between(&self, from_ms: f64, to_ms: f64) -> Vec<&str> {
+        let len = self.length_ms();
+        let mut out = Vec::new();
+        if to_ms <= from_ms || len <= 0.0 {
+            return out;
+        }
+        let mut pass = if self.looped { (from_ms / len).floor() as u64 } else { 0 };
+        while pass as f64 * len < to_ms {
+            for (k, e) in self.keys.iter().zip(&self.emit) {
+                let t = pass as f64 * len + *k as f64 * 1000.0 / self.tick_hz as f64;
+                if !e.is_empty() && t >= from_ms && t < to_ms {
+                    out.push(e.as_str());
+                }
+            }
+            if !self.looped {
+                break;
+            }
+            pass += 1;
+        }
+        out
     }
 }
 
@@ -179,6 +242,8 @@ struct State {
     id: String,
     state: String,
     started: u64,
+    /// Set while gun.rs drives the layer: (sequence, ms into it). It wins over `state`.
+    driven: Option<(&'static str, u64)>,
     /// Frozen on this key by `content.layer {key}`.
     hold: Option<usize>,
     /// Runtime nudge in game px (ctl only, for tuning; the spec's pivot is the real placement).
@@ -190,14 +255,19 @@ struct State {
     attached: u64,
 }
 
-static ST: Mutex<State> = Mutex::new(State { layers: Vec::new(), sprites: Vec::new(), steed: 0, go: 0, sr: 0, id: String::new(), state: String::new(), started: 0, hold: None, nudge: (0, 0), shown: (usize::MAX, usize::MAX), last_refresh: 0, errors: 0, last_error: None, attached: 0 });
+static ST: Mutex<State> = Mutex::new(State { layers: Vec::new(), sprites: Vec::new(), steed: 0, go: 0, sr: 0, id: String::new(), state: String::new(), started: 0, driven: None, hold: None, nudge: (0, 0), shown: (usize::MAX, usize::MAX), last_refresh: 0, errors: 0, last_error: None, attached: 0 });
 
 /// Loads a steed entry's layer: spec from `src/`, sheet from `sprites/`, size checked.
 pub fn load(pack_dir: &std::path::Path, id: &str, spec_ref: &str) -> Result<Loaded, String> {
-    let rel = spec_ref.strip_prefix("src/").filter(|r| r.ends_with(".toml") && !r.contains("..") && !r.contains('/') && !r.contains('\\')).ok_or_else(|| format!("weapon_layer '{spec_ref}' must be src/<asset>.toml"))?;
+    load_sheet(pack_dir, id, spec_ref, "weapon_layer")
+}
+
+/// The same for any sheet kind ([`parse_sheet`]).
+pub fn load_sheet(pack_dir: &std::path::Path, id: &str, spec_ref: &str, kind: &str) -> Result<Loaded, String> {
+    let rel = spec_ref.strip_prefix("src/").filter(|r| r.ends_with(".toml") && !r.contains("..") && !r.contains('/') && !r.contains('\\')).ok_or_else(|| format!("{kind} '{spec_ref}' must be src/<asset>.toml"))?;
     let asset = rel.trim_end_matches(".toml");
     let text = std::fs::read_to_string(pack_dir.join("src").join(rel)).map_err(|e| format!("{spec_ref}: {e}"))?;
-    let spec = parse_spec(asset, &text).map_err(|e| format!("{spec_ref}: {e}"))?;
+    let spec = parse_sheet(asset, &text, kind).map_err(|e| format!("{spec_ref}: {e}"))?;
     let png = pack_dir.join("sprites").join(format!("{asset}.png"));
     // A sheet is a few dozen cells (PACKS §5): refuse a huge file before reading it.
     if std::fs::metadata(&png).map(|m| m.len() > MAX_SHEET_BYTES).unwrap_or(false) {
@@ -225,9 +295,46 @@ pub fn has_layers() -> bool {
     !lock(&ST).layers.is_empty()
 }
 
+/// The spec of a loaded layer (`pack/key`).
+pub fn spec_of(id: &str) -> Option<LayerSpec> {
+    lock(&ST).layers.iter().find(|l| l.id == id).map(|l| l.spec.clone())
+}
+
+/// The gun's phase and how far into it the gun is; `None` hands the layer back (it rests).
+pub fn drive(state: Option<(&'static str, u64)>) {
+    let mut st = lock(&ST);
+    if state.is_none() && st.driven.is_some() {
+        st.state = "rest".into();
+        st.started = crate::win::tick_ms();
+    }
+    if state.is_some() {
+        st.hold = None;
+    }
+    st.driven = state;
+}
+
+/// World position of a layer point (px from the canvas bottom-left) on the attached layer, and
+/// the way it faces (+1 right, -1 left). `None` while no layer is attached.
+pub unsafe fn world_point(rt: &Runtime, spec: &LayerSpec, at: (i32, i32)) -> Option<([f32; 3], f32)> {
+    let (go, sr) = {
+        let st = lock(&ST);
+        (target(rt, st.go), target(rt, st.sr))
+    };
+    if go.is_null() || sr.is_null() {
+        return None;
+    }
+    let t = get_obj(rt, go, "get_transform")?;
+    let flip = get::<u8>(rt, sr, "get_flipX").unwrap_or(0) != 0;
+    let pos = get::<[f32; 3]>(rt, t, "get_position")?;
+    let scale = get::<[f32; 3]>(rt, t, "get_lossyScale")?;
+    let dir = if (scale[0] < 0.0) != flip { -1.0 } else { 1.0 };
+    let (dx, dy) = ((at.0 - spec.pivot.0) as f32 / PPU, (at.1 - spec.pivot.1) as f32 / PPU);
+    Some(([pos[0] + dir * dx, pos[1] + dy, pos[2]], dir))
+}
+
 // ------------------------------------------------------------------ il2cpp helpers
 
-unsafe fn target(rt: &Runtime, h: usize) -> Ptr {
+pub(crate) unsafe fn target(rt: &Runtime, h: usize) -> Ptr {
     if h == 0 {
         return std::ptr::null_mut();
     }
@@ -239,15 +346,15 @@ unsafe fn target(rt: &Runtime, h: usize) -> Ptr {
     }
 }
 
-unsafe fn get<T: Copy>(rt: &Runtime, obj: Ptr, m: &str) -> Option<T> {
+pub(crate) unsafe fn get<T: Copy>(rt: &Runtime, obj: Ptr, m: &str) -> Option<T> {
     rt.unbox::<T>(invoke_inst(rt, obj, m, &mut []).ok()?)
 }
 
-unsafe fn set_i32(rt: &Runtime, obj: Ptr, m: &str, mut v: i32) {
+pub(crate) unsafe fn set_i32(rt: &Runtime, obj: Ptr, m: &str, mut v: i32) {
     let _ = invoke_inst(rt, obj, m, &mut [&mut v as *mut i32 as *mut c_void]);
 }
 
-unsafe fn set_bool(rt: &Runtime, obj: Ptr, m: &str, v: bool) {
+pub(crate) unsafe fn set_bool(rt: &Runtime, obj: Ptr, m: &str, v: bool) {
     let mut b = v as u8;
     let _ = invoke_inst(rt, obj, m, &mut [&mut b as *mut u8 as *mut c_void]);
 }
@@ -275,7 +382,7 @@ unsafe fn shown(rt: &Runtime, r: Ptr) -> bool {
 }
 
 /// One texture for the whole sheet (RGBA32, point, clamp, no mipmaps), one sprite per cell.
-unsafe fn build_sprites(rt: &Runtime, l: &Loaded) -> Result<Vec<Vec<usize>>, String> {
+pub(crate) unsafe fn build_sprites(rt: &Runtime, l: &Loaded) -> Result<Vec<Vec<usize>>, String> {
     let (w, h) = (l.img.w as i32, l.img.h as i32);
     let tk = rt.class(CORE, "UnityEngine", "Texture2D").ok_or("Texture2D class")?;
     let ctor = rt.methods_named(tk, ".ctor", 4).into_iter().find(|m| rt.param_type_name(*m, 2) == "UnityEngine.TextureFormat").ok_or("Texture2D(int,int,TextureFormat,bool)")?;
@@ -325,11 +432,11 @@ unsafe fn build_sprites(rt: &Runtime, l: &Loaded) -> Result<Vec<Vec<usize>>, Str
         }
         out.push(row);
     }
-    info!("content: weapon layer {} sheet {w}x{h} built ({} sprites, 32 ppu, point, no mipmaps)", s.id, out.iter().map(|r| r.len()).sum::<usize>());
+    info!("content: {} sheet {w}x{h} built ({} sprites, 32 ppu, point, no mipmaps)", s.id, out.iter().map(|r| r.len()).sum::<usize>());
     Ok(out)
 }
 
-unsafe fn new_child(rt: &Runtime, name: &str, parent: Ptr, layer: i32) -> Result<(Ptr, Ptr), String> {
+pub(crate) unsafe fn new_child(rt: &Runtime, name: &str, parent: Ptr, layer: i32) -> Result<(Ptr, Ptr), String> {
     let k = crate::nplayer::unity_class(rt, "GameObject").ok_or("GameObject class")?;
     let ctor = rt.methods_named(k, ".ctor", 1).into_iter().find(|m| rt.param_type_name(*m, 0) == "System.String").ok_or("GameObject(string)")?;
     let go = (rt.api.il2cpp_object_new)(k);
@@ -481,10 +588,16 @@ pub unsafe fn tick(rt: &Runtime, solo: bool) {
         dress(rt, &st, steed, anchor_go, go, sr, &spec);
         st.last_refresh = now.max(1);
     }
-    let Some(row) = spec.seq_index(&st.state) else { return };
+    let (name, elapsed) = match st.driven {
+        Some((n, ms)) => (n.to_string(), ms),
+        None => (st.state.clone(), now.saturating_sub(st.started)),
+    };
+    let Some(row) = spec.seq_index(&name) else { return };
     let q = &spec.seqs[row];
-    let (mut key, done) = key_at(q, now.saturating_sub(st.started));
-    if let Some(h) = st.hold {
+    let (mut key, done) = key_at(q, elapsed);
+    if st.driven.is_some() {
+        // The gun moves on from a one-shot itself; until then its last key stands.
+    } else if let Some(h) = st.hold {
         key = h.min(q.keys.len() - 1);
     } else if done {
         st.state = next_state(&q.name).into();
@@ -541,7 +654,8 @@ pub fn cmd_layer(req: &Json) -> Json {
     st.last_refresh = 0;
     let mut j = Json::obj()
         .with("layers", st.layers.iter().map(|l| Json::obj().with("id", l.id.as_str()).with("asset", l.spec.id.as_str()).with("sheet", format!("{}x{}", l.img.w, l.img.h)).with("sequences", l.spec.seqs.iter().map(|q| Json::from(format!("{} {}k {}t@{}Hz{}", q.name, q.keys.len(), q.length, q.tick_hz, if q.looped { " loop" } else { "" }))).collect::<Vec<_>>())).collect::<Vec<_>>())
-        .with("state", st.state.as_str())
+        .with("state", st.driven.map(|d| d.0.to_string()).unwrap_or_else(|| st.state.clone()))
+        .with("driven_by_gun", st.driven.is_some())
         .with("hold", st.hold.map(|k| k as i64))
         .with("nudge", vec![Json::from(st.nudge.0 as i64), Json::from(st.nudge.1 as i64)])
         .with("attached", st.attached)
@@ -671,14 +785,46 @@ mod tests {
         assert_eq!(s.cell(0, 0), [1, 1, s.canvas.0, s.canvas.1]);
         assert_eq!(s.cell(2, 3), [1 + 3 * (s.canvas.0 + 1), 1 + 2 * (s.canvas.1 + 1), s.canvas.0, s.canvas.1]);
         assert!(parse_spec("other", SPEC).is_err());
+        assert!(parse_sheet("chaingun_weapon", SPEC, "projectile").is_err());
+        // Emit points: the barrels' rect origin (14, 20) plus `at`.
+        assert_eq!(s.emits, [("muzzle_l".to_string(), (26, 25)), ("muzzle_r".to_string(), (26, 21)), ("vent".to_string(), (6, 26))]);
+    }
+
+    #[test]
+    fn shots_are_counted_once_at_any_frame_rate() {
+        let s = parse_spec("chaingun_weapon", SPEC).unwrap();
+        let q = s.seq("fire").unwrap();
+        assert_eq!(q.length_ms(), 200.0);
+        assert_eq!(q.emits_between(0.0, 1.0), ["muzzle_l"]);
+        assert_eq!(q.emits_between(1.0, 100.0), Vec::<&str>::new());
+        assert_eq!(q.emits_between(100.0, 201.0), ["muzzle_r", "muzzle_l"]);
+        // 4 s of fire is 40 rounds (fire_rate 10) at 144 fps, 60 fps and a stuttering 7 fps.
+        for step in [1000.0 / 144.0, 1000.0 / 60.0, 1000.0 / 7.0] {
+            let (mut t, mut n) = (0.0f64, 0);
+            while t < 4000.0 {
+                let to = (t + step).min(4000.0);
+                n += q.emits_between(t, to).len();
+                t = to;
+            }
+            assert_eq!(n, 40, "step {step}");
+        }
+        assert!(s.seq("spin_up").unwrap().emits_between(0.0, 9999.0).is_empty());
+    }
+
+    #[test]
+    fn bullet_and_impact_specs_read() {
+        let b = parse_sheet("chaingun_bullet", include_str!("../../../packs/steeds-extra/src/chaingun_bullet.toml"), "projectile").unwrap();
+        assert_eq!((b.canvas, b.pivot, b.sheet_size()), ((8, 4), (4, 2), (19, 6)));
+        let i = parse_sheet("chaingun_impact", include_str!("../../../packs/steeds-extra/src/chaingun_impact.toml"), "effect").unwrap();
+        assert!(!i.seqs[0].looped && i.emits.is_empty());
     }
 
     #[test]
     fn keys_follow_the_game_clock() {
-        let fire = Seq { name: "fire".into(), looped: true, tick_hz: 30, length: 6, keys: vec![0, 1, 3, 4] };
+        let fire = Seq { name: "fire".into(), looped: true, tick_hz: 30, length: 6, keys: vec![0, 1, 3, 4], emit: vec!["l".into(), "".into(), "r".into(), "".into()] };
         let at = |ms| key_at(&fire, ms).0;
         assert_eq!([at(0), at(34), at(67), at(100), at(134), at(167), at(200)], [0, 1, 1, 2, 3, 3, 0]);
-        let up = Seq { name: "spin_up".into(), looped: false, tick_hz: 15, length: 8, keys: vec![0, 2, 4, 6] };
+        let up = Seq { name: "spin_up".into(), looped: false, tick_hz: 15, length: 8, keys: vec![0, 2, 4, 6], emit: vec![String::new(); 4] };
         assert_eq!(key_at(&up, 450), (3, false));
         assert_eq!(key_at(&up, 534), (3, true));
         assert_eq!(next_state("spin_up"), "fire");

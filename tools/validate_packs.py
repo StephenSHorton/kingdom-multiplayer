@@ -66,7 +66,8 @@ STEED_STAT_MULS = {"walk_speed", "run_speed", "forest_speed_multiplier", "walk_s
                    "well_fed_duration", "tired_duration", "wander_range"}
 STEED_STAT_BOOLS = {"can_eat", "only_eats_at_night", "attracts_deer"}
 PROJECTILE_BASES = ("arrow", "fire_arrow")
-PROJECTILE_STATS = {"hit_damage": int, "perfect_damage_multiplier": int, "can_bounce": bool}
+PROJECTILE_STATS = {"hit_damage": int, "perfect_damage_multiplier": int, "speed_px": int,
+                    "can_bounce": bool}
 MOUNTS = ("rider_offset_anchor", "passenger")
 SUPPORTED_TYPES = ("steed", "projectile")
 LATER_TYPES = ("critter", "enemy", "effect", "building")
@@ -650,10 +651,17 @@ def check_projectile(pack, e, p, rep, info):
     if prefab is not None and prefab not in PROJECTILE_BASES:
         rep.err(p, f"[base] prefab must be one of {', '.join(PROJECTILE_BASES)}")
     look = e.get("look")
-    _unknown(look, {"sprite"}, p, rep, "look")
+    _unknown(look, {"sprite", "impact"}, p, rep, "look")
     sprite = _get(look, "sprite", str, p, rep, "look")
     if sprite is not None:
         info["layer"] = check_spec(pack, sprite, rep, "projectile")
+    if isinstance(look, dict) and "impact" in look:
+        impact = _get(look, "impact", str, p, rep, "look")
+        if impact is not None:
+            info["impact"] = check_spec(pack, impact, rep, "effect")
+            seqs = (info["impact"] or {}).get("sequences") or {}
+            if any(q["loop"] for q in seqs.values()):
+                rep.err(p, "[look] impact must play once (loop = false)")
     stats = e.get("stats", {})
     if isinstance(stats, dict):
         for k, v in stats.items():
@@ -793,8 +801,7 @@ def check_pack(pack, rep, strict=False):
         if ref is not None and types.get(ref) != "projectile":
             rep.err(rel(info["path"]), f"[ability] projectile '{ref}' is not a projectile entry in this pack")
     specs = {}
-    for info in entries:
-        spec = info.get("layer")
+    for spec in [i.get(k) for i in entries for k in ("layer", "impact")]:
         if spec:
             aid = spec["spec"]["asset"].get("id")
             if aid in specs:
@@ -890,6 +897,9 @@ def self_test():
         ("weapon recolour on", [(W, 'weapon_recolour = "off"', 'weapon_recolour = "coat_of_arms"')], None, False, True, "decision 24"),
         ("missing overheat", [(S, "[sequence.overheat]", "[sequence.overheat_old]")], None, False, True, "sequence.overheat"),
         ("loop flag wrong", [(S, "loop = false\ntick_hz = 15\nlength_ticks = 8\nkeys = [0, 2, 4, 6]\nemit = [\"\", \"\", \"\", \"\"]\n\n[sequence.fire]", "loop = true\ntick_hz = 15\nlength_ticks = 8\nkeys = [0, 2, 4, 6]\nemit = [\"\", \"\", \"\", \"\"]\n\n[sequence.fire]")], None, False, True, "loop must be false"),
+        ("impact must be an effect", [(B, 'impact = "src/chaingun_impact.toml"', 'impact = "src/chaingun_bullet.toml"')], None, False, True, "the entry needs 'effect'"),
+        ("impact must play once", [("src/chaingun_impact.toml", "loop = false", "loop = true")], None, False, True, "must play once"),
+        ("bullet speed is whole px", [(B, "speed_px = 512", "speed_px = 512.5")], None, False, True, "whole number"),
         ("projectile ref missing", [(W, 'projectile = "chaingun_bullet"', 'projectile = "shell"')], None, False, True, "not a projectile entry"),
         ("undefined emit", [(S, '"muzzle_r", ""]', '"muzzle_x", ""]')], None, False, True, "not a defined"),
         ("inf refused", [(W, "fire_rate = 10", "fire_rate = inf")], None, False, True, "scalars"),

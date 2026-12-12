@@ -1,0 +1,34 @@
+# Mint spec source for the chain-gun bullet's impact: a spark where a round lands, three drawings.
+# Rendered by tools/art/gen_art.py with the ramps of tools/art/palette.toml.
+
+[asset]
+id = "chaingun_impact"
+kind = "effect"
+ppu = 32
+canvas = [8, 8]
+pivot = [4, 4]
+
+[references]
+# Donorless asset: scale, colour and motion references (SPRITE-STUDIO 2.4).
+scale = ["objects:arrow", "objects:rock"]
+colour = ["rulers:player_armour_king_hammer_back_idle_greece_0", "objects:campfire_00"]
+motion = ["clip:greek_fire_explosion@burst", "clip:oil_barrel_explosion@burst"]
+
+[runtime]
+recolour = "off"
+
+[sequence.hit]
+loop = false
+tick_hz = 10
+length_ticks = 3
+keys = [0, 1, 2]
+emit = ["", "", ""]
+
+[parts.spark]
+shape = "spark"
+rect = [3, 3, 2, 2]
+ramp = "flash"
+z = 0
+
+[rig.hit]
+spark = [1, 2, 3]
