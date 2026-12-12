@@ -398,14 +398,16 @@ fn invoke(c: Command, args: &Json, source: &str) -> Result<Json, (&'static str, 
 fn rest_shape(reply: Json) -> Json {
     let ok = reply.bool("ok").unwrap_or(true);
     let error = reply.str("error").map(str::to_string);
+    // A failed command may name its own code (`not_host`, `not_supported`, `bad_args`, ...).
+    let code = if ok { None } else { Some(reply.str("code").map(str::to_string).unwrap_or_else(|| "failed".into())) };
     let mut value = reply;
     if let Json::Obj(m) = &mut value {
-        m.retain(|(k, _)| k != "ok" && k != "error" && k != "id");
+        m.retain(|(k, _)| k != "ok" && k != "error" && k != "id" && !(code.is_some() && k == "code"));
     }
     let mut out = Json::obj().with("ok", ok).with("value", value);
-    if !ok {
+    if let Some(code) = code {
         out.set("error", error.unwrap_or_else(|| "failed".into()));
-        out.set("code", "failed");
+        out.set("code", code);
     }
     out
 }
@@ -752,7 +754,7 @@ mod tests {
     /// from the source text so the test needs no global registration (other tests register
     /// stand-ins under real names).
     fn registered_in_source() -> Vec<(String, bool, String)> {
-        let srcs = [include_str!("commands.rs"), include_str!("coop.rs"), include_str!("nplayer.rs"), include_str!("rules.rs"), include_str!("steam_session.rs"), include_str!("mods.rs"), include_str!("players.rs"), include_str!("counter.rs"), include_str!("overlay.rs")];
+        let srcs = [include_str!("commands.rs"), include_str!("coop.rs"), include_str!("nplayer.rs"), include_str!("rules.rs"), include_str!("steam_session.rs"), include_str!("mods.rs"), include_str!("players.rs"), include_str!("counter.rs"), include_str!("overlay.rs"), include_str!("debug.rs")];
         let mut out = Vec::new();
         for s in srcs {
             for part in s.split("Command { name: \"").skip(1) {
@@ -840,6 +842,16 @@ mod tests {
             return Json::obj().with("ok", false).with("error", "no slot 9");
         }
         Json::obj().with("slot", req.num("slot"))
+    }
+
+    #[test]
+    fn rest_keeps_a_commands_own_error_code() {
+        let r = rest_shape(Json::obj().with("ok", false).with("error", "run it on the host").with("code", "not_host").with("x", 1));
+        assert_eq!(r.dump(), r#"{"ok":false,"value":{"x":1},"error":"run it on the host","code":"not_host"}"#);
+        // No code of its own: "failed"; a successful reply keeps a `code` field as data.
+        assert_eq!(rest_shape(Json::obj().with("ok", false).with("error", "e")).str("code"), Some("failed"));
+        let r = rest_shape(Json::obj().with("code", 7));
+        assert_eq!(r.dump(), r#"{"ok":true,"value":{"code":7}}"#);
     }
 
     #[test]
