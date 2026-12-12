@@ -305,7 +305,7 @@ unsafe fn read_counts(rt: &Runtime) -> Snapshot {
 // ------------------------------------------------------------------ icons
 
 /// A prefab's sprite: `Holder.charactersList` entry whose GameObject has the tag.
-unsafe fn prefab_sprite(rt: &Runtime, tag: &str) -> Option<Ptr> {
+pub(crate) unsafe fn prefab_sprite(rt: &Runtime, tag: &str) -> Option<Ptr> {
     let m = coop::singleton(rt, "Managers")?;
     let holder = rt.get_field::<Ptr>(m, "holder").filter(|p| !p.is_null())?;
     let list = rt.get_field::<Ptr>(holder, "charactersList").filter(|p| !p.is_null())?;
@@ -325,7 +325,7 @@ unsafe fn prefab_sprite(rt: &Runtime, tag: &str) -> Option<Ptr> {
     None
 }
 
-unsafe fn renderer_sprite(rt: &Runtime, go: Ptr) -> Option<Ptr> {
+pub(crate) unsafe fn renderer_sprite(rt: &Runtime, go: Ptr) -> Option<Ptr> {
     let sr = crate::nplayer::component(rt, go, "UnityEngine.CoreModule.dll", "UnityEngine", "SpriteRenderer", true).ok()?;
     invoke_inst(rt, sr, "get_sprite", &mut []).ok().filter(|p| !p.is_null())
 }
@@ -402,11 +402,33 @@ unsafe fn scan_idle_frames(rt: &Runtime) -> Vec<(&'static str, Vec<usize>)> {
     out
 }
 
+/// A loaded sprite by name (one scan of every loaded sprite: about 30 ms, so keep the result).
+pub(crate) unsafe fn sprite_named(rt: &Runtime, want: &str) -> Option<Ptr> {
+    let sk = rt.class("UnityEngine.CoreModule.dll", "UnityEngine", "Sprite")?;
+    let t = rt.type_object(sk)?;
+    let rk = crate::nplayer::unity_class(rt, "Resources")?;
+    let m = rt.methods_named(rk, "FindObjectsOfTypeAll", 1).into_iter().find(|m| !(rt.api.il2cpp_method_is_generic)(*m))?;
+    let arr = rt.invoke(m, std::ptr::null_mut(), &mut [t]).ok().filter(|a| !a.is_null())?;
+    let get_name = rt.method(crate::nplayer::unity_class(rt, "Object")?, "get_name", 0)?;
+    let len = want.encode_utf16().count() as i32;
+    for i in 0..(rt.api.il2cpp_array_length)(arr) as usize {
+        let sp = *((arr as usize + 0x20 + i * 8) as *const Ptr);
+        if sp.is_null() {
+            continue;
+        }
+        let Ok(name) = rt.invoke(get_name, sp, &mut []) else { continue };
+        if !name.is_null() && (rt.api.il2cpp_string_length)(name) == len && rt.read_string(name).as_deref() == Some(want) {
+            return Some(sp);
+        }
+    }
+    None
+}
+
 /// The idle frame for prefab tag `tag`, cut to its pixels and capped at [`MAX_ICON_H`]: when the
 /// name exists more than once (`squire_idle_0` does), the candidate with the smallest opaque area
 /// (the base unit; the other is a larger variant). None if the tag has no idle entry or nothing
 /// was found.
-unsafe fn idle_icon(rt: &Runtime, tag: &str) -> Option<(Ptr, String)> {
+pub(crate) unsafe fn idle_icon(rt: &Runtime, tag: &str) -> Option<(Ptr, String)> {
     let name = IDLE_FRAMES.iter().find(|f| f.0 == tag)?.1;
     let now = crate::win::tick_ms();
     let handles = {

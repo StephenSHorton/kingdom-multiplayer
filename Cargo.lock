@@ -25,6 +25,7 @@ version = "0.1.0"
 name = "kmp-loader"
 version = "0.2.0"
 dependencies = [
+ "kmp-coinfall",
  "kmp-director",
  "kmp-json",
  "kmp-net",

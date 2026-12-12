@@ -740,7 +740,7 @@ mod tests {
         for m in c {
             assert_eq!(m.schema.str("type"), Some("object"), "{}", m.name);
             assert!(!m.help.is_empty(), "{}", m.name);
-            assert!(m.ns.is_empty() || ["debug", "multiplayer", "coop-rules", "counter", "offscreen", "director", "content"].contains(&m.ns.as_str()), "{}: ns {}", m.name, m.ns);
+            assert!(m.ns.is_empty() || ["debug", "multiplayer", "coop-rules", "counter", "offscreen", "director", "content", "coinfall"].contains(&m.ns.as_str()), "{}: ns {}", m.name, m.ns);
         }
         let mut names: Vec<&str> = c.iter().map(|m| m.name.as_str()).collect();
         names.sort();
@@ -754,7 +754,7 @@ mod tests {
     /// from the source text so the test needs no global registration (other tests register
     /// stand-ins under real names).
     fn registered_in_source() -> Vec<(String, bool, String)> {
-        let srcs = [include_str!("commands.rs"), include_str!("coop.rs"), include_str!("nplayer.rs"), include_str!("rules.rs"), include_str!("steam_session.rs"), include_str!("mods.rs"), include_str!("players.rs"), include_str!("counter.rs"), include_str!("overlay.rs"), include_str!("debug.rs"), include_str!("offscreen.rs"), include_str!("director.rs"), include_str!("content.rs"), include_str!("sidecar.rs")];
+        let srcs = [include_str!("commands.rs"), include_str!("coop.rs"), include_str!("nplayer.rs"), include_str!("rules.rs"), include_str!("steam_session.rs"), include_str!("mods.rs"), include_str!("players.rs"), include_str!("counter.rs"), include_str!("overlay.rs"), include_str!("debug.rs"), include_str!("offscreen.rs"), include_str!("director.rs"), include_str!("content.rs"), include_str!("sidecar.rs"), include_str!("coinfall/mod.rs")];
         let mut out = Vec::new();
         for s in srcs {
             for part in s.split("Command { name: \"").skip(1) {

@@ -46,6 +46,7 @@ use crate::card::{Action, Card, Effect, Event, GateCond, Scope, Tag, Tier, Who};
 pub use crate::card::{Condition, Deity, DirectorEvent};
 use crate::rng::Rng;
 use crate::rules::{self, Branch, Rules, Seq, Step};
+use crate::snapshot::{HeldSnap, PendingSnap, ScreenSnap, Snapshot};
 use std::collections::BTreeSet;
 
 pub type CardIx = usize;
@@ -216,6 +217,8 @@ pub struct Reign {
     screens: Vec<Screen>,
     next_id: u32,
     pending: Vec<Pending>,
+    /// Held writs a restored snapshot names and this pack does not have (kept, never applied).
+    parked: Vec<HeldSnap>,
     pub world: World,
 }
 
@@ -245,8 +248,177 @@ impl Reign {
             screens: Vec::new(),
             next_id: 1,
             pending: Vec::new(),
+            parked: Vec::new(),
             world: World::default(),
         }
+    }
+
+    // ------------------------------------------------------------ saving
+
+    /// Everything the reign is, by writ id (the world facts the host refreshes are left out,
+    /// but for `portal_destroyed`, which belongs to the island).
+    pub fn snapshot(&self) -> Snapshot {
+        let id = |c: &CardIx| self.cards[*c].id.clone();
+        let mut held = Vec::new();
+        for c in &self.kingdom {
+            held.push(HeldSnap { owner: Owner::Crew, id: id(c), seals: self.seals(Owner::Crew, *c) });
+        }
+        let mut banished: Vec<(Owner, String)> = self.kingdom_banished.iter().map(|c| (Owner::Crew, id(c))).collect();
+        let mut rerolls = vec![(Owner::Crew, self.crew_rerolls_used)];
+        for (p, ps) in self.players.iter().enumerate() {
+            let o = Owner::Player(p);
+            held.extend(ps.hand.iter().map(|c| HeldSnap { owner: o, id: id(c), seals: self.seals(o, *c) }));
+            banished.extend(ps.banished.iter().map(|c| (o, id(c))));
+            rerolls.push((o, ps.rerolls_used));
+        }
+        held.extend(self.parked.iter().cloned());
+        Snapshot {
+            players: self.players.len(),
+            step: self.step as u8,
+            rng: self.rng.state(),
+            island: self.island,
+            island_draft: self.island_draft,
+            seq: self.seq,
+            copper_streak: self.copper_streak,
+            draft_no: self.draft_no,
+            next_id: self.next_id,
+            held,
+            greedmarks_island: self.greedmarks_island.iter().map(id).collect(),
+            banished,
+            rerolls,
+            screens: self
+                .screens
+                .iter()
+                .map(|s| ScreenSnap {
+                    id: s.id,
+                    owner: s.owner,
+                    tier: s.tier,
+                    offers: s.offers.iter().map(|o| (id(&o.card), o.kind)).collect(),
+                    greedmark: s.greedmark.as_ref().map(id),
+                    opening: s.opening,
+                    bonus: s.bonus,
+                    waive_gates: s.waive_gates,
+                    draft: s.draft,
+                    size: s.size,
+                    seen: s.seen.iter().map(id).collect(),
+                })
+                .collect(),
+            pending: self
+                .pending
+                .iter()
+                .map(|p| PendingSnap { event: p.event, condition: p.condition, who: p.who, waive_gates: p.waive_gates, owner: p.owner })
+                .collect(),
+            portal_destroyed: self.world.portal_destroyed,
+        }
+    }
+
+    /// The reign a snapshot describes, over `cards`. A writ `cards` lacks is parked if held, and
+    /// an open screen redraws the slots it can no longer show.
+    pub fn restore(cards: Vec<Card>, rules: Rules, s: &Snapshot) -> Reign {
+        let players = s.players.clamp(1, 64);
+        let mut r = Reign::new(cards, players, Step::from_index(s.step).unwrap_or(Step::Dusk), 0, rules);
+        let known = |o: Owner| !matches!(o, Owner::Player(p) if p >= players);
+        r.rng = Rng::from_state(s.rng);
+        r.island = s.island;
+        r.island_draft = s.island_draft;
+        r.seq = if s.island == 0 { 0 } else { s.seq % rules::sequences(s.island).len() };
+        r.copper_streak = s.copper_streak;
+        r.draft_no = s.draft_no;
+        r.next_id = s.next_id.max(1);
+        r.world.portal_destroyed = s.portal_destroyed;
+        for h in s.held.iter().filter(|h| h.seals > 0) {
+            let Some(c) = r.index_of(&h.id).filter(|_| known(h.owner)) else {
+                r.parked.push(h.clone());
+                continue;
+            };
+            let seals = h.seals.min(if r.cards[c].tier == Tier::Greedmark { u32::MAX } else { r.cards[c].seals.max().unwrap_or(u32::MAX) });
+            let (list, map) = r.copies(h.owner);
+            if map.insert(c, seals).is_none() {
+                list.push(c);
+            }
+            r.held_ever.insert(c);
+        }
+        r.greedmarks_island = s.greedmarks_island.iter().filter_map(|i| r.index_of(i)).collect();
+        for (o, id) in &s.banished {
+            let Some(c) = r.index_of(id) else { continue };
+            match o {
+                Owner::Crew => {
+                    r.kingdom_banished.insert(c);
+                }
+                Owner::Player(p) if *p < players => {
+                    r.players[*p].banished.insert(c);
+                }
+                _ => {}
+            }
+        }
+        for (o, n) in &s.rerolls {
+            match o {
+                Owner::Crew => r.crew_rerolls_used = *n,
+                Owner::Player(p) if *p < players => r.players[*p].rerolls_used = *n,
+                _ => {}
+            }
+        }
+        for p in s.pending.iter().filter(|p| known(p.owner)) {
+            r.pending.push(Pending { event: p.event, condition: p.condition, who: p.who, waive_gates: p.waive_gates, owner: p.owner });
+        }
+        for x in s.screens.iter().filter(|x| known(x.owner)) {
+            let mut sc = Screen {
+                id: x.id,
+                owner: x.owner,
+                tier: x.tier,
+                offers: x.offers.iter().filter_map(|(id, k)| r.index_of(id).map(|card| Offer { card, kind: *k })).collect(),
+                greedmark: x.greedmark.as_ref().and_then(|g| r.index_of(g)),
+                opening: x.opening,
+                bonus: x.bonus,
+                waive_gates: x.waive_gates,
+                draft: x.draft,
+                size: x.size.clamp(1, 8),
+                seen: x.seen.iter().filter_map(|i| r.index_of(i)).collect(),
+            };
+            while sc.offers.len() < x.offers.len().min(sc.size) {
+                let on: Vec<CardIx> = sc.offers.iter().map(|o| o.card).collect();
+                let Some(o) = r.draw_slot(&sc, SlotKind::Pulled, &on) else { break };
+                sc.seen.insert(o.card);
+                sc.offers.push(o);
+            }
+            r.next_id = r.next_id.max(x.id + 1);
+            r.screens.push(sc);
+        }
+        r
+    }
+
+    /// A holder's writs (pick order) and their seals.
+    fn copies(&mut self, holder: Owner) -> (&mut Vec<CardIx>, &mut std::collections::BTreeMap<CardIx, u32>) {
+        match holder {
+            Owner::Player(p) => {
+                let ps = &mut self.players[p];
+                (&mut ps.hand, &mut ps.seals)
+            }
+            Owner::Crew => (&mut self.kingdom, &mut self.kingdom_seals),
+        }
+    }
+
+    /// Held writs of a restored snapshot this pack does not have.
+    pub fn parked(&self) -> &[HeldSnap] {
+        &self.parked
+    }
+
+    /// Test and debug: one seal of `c` for `owner` with no screen (the last seal and unique rules
+    /// still hold). Returns the holder and its seals, or None when nothing can be added.
+    pub fn grant(&mut self, owner: Owner, c: CardIx) -> Option<(Owner, u32)> {
+        let holder = self.holder(owner, c);
+        let have = self.seals(holder, c);
+        if self.cards[c].seals.max().is_some_and(|m| have >= m) {
+            return None;
+        }
+        let (list, map) = self.copies(holder);
+        map.insert(c, have + 1);
+        if have == 0 {
+            list.push(c);
+        }
+        self.held_ever.insert(c);
+        self.redraw_unofferable();
+        Some((holder, have + 1))
     }
 
     // ------------------------------------------------------------ read access
@@ -1130,13 +1302,7 @@ impl Reign {
         let c = &self.cards[card];
         let to_kingdom = c.tier == Tier::Greedmark || owner == Owner::Crew || matches!(c.scope, Scope::Kingdom | Scope::All);
         let mut res = PickResult { card, to_kingdom, ..PickResult::default() };
-        let (list, seals) = match self.holder(owner, card) {
-            Owner::Player(p) => {
-                let ps = &mut self.players[p];
-                (&mut ps.hand, &mut ps.seals)
-            }
-            Owner::Crew => (&mut self.kingdom, &mut self.kingdom_seals),
-        };
+        let (list, seals) = self.copies(self.holder(owner, card));
         let n = seals.entry(card).or_insert(0);
         *n += 1;
         res.seals = *n;

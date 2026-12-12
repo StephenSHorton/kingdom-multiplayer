@@ -8,7 +8,8 @@
 //!
 //! - D4 power readers: `P_army` from the counter mod's reader of the `Kingdom` sets (one reader),
 //!   `P_def` from `Kingdom._walls` / `_towers` levels and live ballistas and catapults. `P_card`
-//!   and `P_steed` are 0 until Coinfall and modded steeds exist.
+//!   is Coinfall's (`coinfall::card_power`, 0 while it does not act); `P_steed` is 0 until
+//!   modded steeds exist.
 //! - D5 hook glue (all through the hook multiplexer, owner `director`, priority -10 so it wraps
 //!   `coop-rules`):
 //!   - `EnemyManager.AddEnemies` prefix: the one applier of the whole capped count product
@@ -81,6 +82,8 @@ pub const DEFAULT_TEXT: &str = "\n[mods]\n\
 # The threat director (docs/design/DIFFICULTY.md). Off unless turned on here, and then it acts\n\
 # only in a campaign that opted in (opt_in_new below, or the ctl command director {set:{opt_in:true}}).\n\
 director = false\n\
+# Coinfall, the draft-a-writ mode (docs/design/AUGMENTS.md); settings under [coinfall].\n\
+coinfall = false\n\
 \n[director]\n\
 enabled = true\n\
 opt_in_new = false\n\
@@ -629,6 +632,11 @@ pub fn owns_add() -> bool {
     OWNS_ADD.load(Ordering::Acquire)
 }
 
+/// The tier of the campaign the director is running now (Coinfall's draft step).
+pub fn active_tier() -> Option<u8> {
+    active().then(|| with_state(|st| st.camp.as_ref().map(|c| c.tier.index() as u8))).flatten()
+}
+
 pub fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
 }
@@ -776,12 +784,11 @@ unsafe fn live_count(rt: &Runtime, class: &str) -> u32 {
     crate::rules::find_objects(rt, class).len() as u32
 }
 
-/// Coinfall's `P_card` read now: the writs held, weighed (AUGMENTS §2.7). `None` = not measured,
-/// which is every campaign today: Coinfall has no runtime in the loader yet (its hooks are C4),
-/// so there is nothing to read. Return `Some` only for a real reading with Coinfall on (0 writs
-/// held is `Some(0.0)`): it moves the campaign from the no-card `E_ref` table to the long one.
-unsafe fn card_power(_rt: &Runtime) -> Option<f64> {
-    None
+/// Coinfall's `P_card` read now: the writs held, weighed (AUGMENTS §2.7). `None` = Coinfall does
+/// not act in this campaign. `Some` (0 writs held is `Some(0.0)`) moves the campaign from the
+/// no-card `E_ref` table to the long one.
+fn card_power() -> Option<f64> {
+    crate::coinfall::card_power()
 }
 
 /// DIFFICULTY §3.3 `P_army + P_def` read now (host or solo), plus the D4 completeness probes:
@@ -806,7 +813,7 @@ unsafe fn measure(rt: &Runtime) -> Measured {
     let def = Defence { wall_levels: walls.clone(), ballistas: live_count(rt, "Ballista"), catapults: live_count(rt, "Catapult"), tower_levels: towers.clone() };
     let walls_pts: f64 = walls.iter().map(|l| kmp_director::power::wall_points(*l)).sum();
     let towers_pts: f64 = towers.iter().map(|l| 2.0 * *l as f64).sum();
-    let card = card_power(rt);
+    let card = card_power();
     let power = Power { card: card.unwrap_or(0.0), army: kmp_director::power::p_army(&army), def: kmp_director::power::p_def(&def), steed: 0.0 };
     let snap = Snap {
         units: vec![

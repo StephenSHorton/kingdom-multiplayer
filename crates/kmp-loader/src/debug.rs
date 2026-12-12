@@ -420,33 +420,33 @@ unsafe fn need_authority(rt: &Runtime, what: &str) -> Result<Role, Json> {
     }
 }
 
-unsafe fn director(rt: &Runtime) -> Option<Ptr> {
+pub(crate) unsafe fn director(rt: &Runtime) -> Option<Ptr> {
     let m = singleton(rt, "Managers")?;
     rt.get_field::<Ptr>(m, "director").filter(|p| !p.is_null())
 }
 
 /// The monarch this game controls: playerOne, or playerTwo on a vanilla-path client.
-unsafe fn local_monarch(rt: &Runtime) -> Option<Ptr> {
+pub(crate) unsafe fn local_monarch(rt: &Runtime) -> Option<Ptr> {
     player(rt, coop::is_client(rt))
 }
 
-unsafe fn call_i32(rt: &Runtime, obj: Ptr, m: &str) -> Option<i32> {
+pub(crate) unsafe fn call_i32(rt: &Runtime, obj: Ptr, m: &str) -> Option<i32> {
     invoke_inst(rt, obj, m, &mut []).ok().and_then(|b| rt.unbox::<i32>(b))
 }
-unsafe fn call_f32(rt: &Runtime, obj: Ptr, m: &str) -> Option<f32> {
+pub(crate) unsafe fn call_f32(rt: &Runtime, obj: Ptr, m: &str) -> Option<f32> {
     invoke_inst(rt, obj, m, &mut []).ok().and_then(|b| rt.unbox::<f32>(b))
 }
-unsafe fn call_bool(rt: &Runtime, obj: Ptr, m: &str) -> Option<bool> {
+pub(crate) unsafe fn call_bool(rt: &Runtime, obj: Ptr, m: &str) -> Option<bool> {
     invoke_inst(rt, obj, m, &mut []).ok().and_then(|b| rt.unbox::<u8>(b)).map(|v| v != 0)
 }
-unsafe fn field_i32(rt: &Runtime, obj: Ptr, name: &str) -> Option<i32> {
+pub(crate) unsafe fn field_i32(rt: &Runtime, obj: Ptr, name: &str) -> Option<i32> {
     field_addr(rt, obj, name).map(|a| *(a as *const i32))
 }
-unsafe fn field_ptr(rt: &Runtime, obj: Ptr, name: &str) -> Option<Ptr> {
+pub(crate) unsafe fn field_ptr(rt: &Runtime, obj: Ptr, name: &str) -> Option<Ptr> {
     field_addr(rt, obj, name).map(|a| *(a as *const Ptr)).filter(|p| !p.is_null())
 }
 
-unsafe fn position(rt: &Runtime, comp: Ptr) -> Option<[f32; 3]> {
+pub(crate) unsafe fn position(rt: &Runtime, comp: Ptr) -> Option<[f32; 3]> {
     let tr = invoke_inst(rt, comp, "get_transform", &mut []).ok().filter(|p| !p.is_null())?;
     let boxed = invoke_inst(rt, tr, "get_position", &mut []).ok()?;
     rt.unbox::<[f32; 3]>(boxed)
@@ -457,11 +457,11 @@ unsafe fn set_position(rt: &Runtime, comp: Ptr, mut v: [f32; 3]) -> Result<(), S
     invoke_inst(rt, tr, "set_position", &mut [v.as_mut_ptr() as *mut c_void]).map(|_| ())
 }
 
-unsafe fn wallet_of(rt: &Runtime, p: Ptr) -> Option<Ptr> {
+pub(crate) unsafe fn wallet_of(rt: &Runtime, p: Ptr) -> Option<Ptr> {
     invoke_inst(rt, p, "get_wallet", &mut []).ok().filter(|w| !w.is_null())
 }
 
-unsafe fn currency(rt: &Runtime, wallet: Ptr, ty: i32) -> Option<i32> {
+pub(crate) unsafe fn currency(rt: &Runtime, wallet: Ptr, ty: i32) -> Option<i32> {
     let mut t = ty;
     invoke_inst(rt, wallet, "GetCurrency", &mut [&mut t as *mut i32 as *mut c_void]).ok().and_then(|b| rt.unbox::<i32>(b))
 }
@@ -471,17 +471,17 @@ unsafe fn steed_type_of(rt: &Runtime, p: Ptr) -> Option<i32> {
 }
 
 /// Day, hour and clock facts of the Director.
-struct Clock {
-    island_day: i32,
-    reign_days: Option<i32>,
-    time: f32,
-    night: Option<bool>,
-    season: Option<i32>,
-    year: Option<i32>,
-    synced_day: Option<i32>,
+pub(crate) struct Clock {
+    pub island_day: i32,
+    pub reign_days: Option<i32>,
+    pub time: f32,
+    pub night: Option<bool>,
+    pub season: Option<i32>,
+    pub year: Option<i32>,
+    pub synced_day: Option<i32>,
 }
 
-unsafe fn clock(rt: &Runtime) -> Option<Clock> {
+pub(crate) unsafe fn clock(rt: &Runtime) -> Option<Clock> {
     let d = director(rt)?;
     let island_day = call_i32(rt, d, "get_CurrentIslandDays")?;
     let time = call_f32(rt, d, "get_currentTime")?;
@@ -497,7 +497,7 @@ unsafe fn clock(rt: &Runtime) -> Option<Clock> {
     })
 }
 
-unsafe fn campaign(rt: &Runtime) -> Option<Ptr> {
+pub(crate) unsafe fn campaign(rt: &Runtime) -> Option<Ptr> {
     rt.call_static(ACS, "", "CampaignSaveData", "get_current", &mut []).ok().filter(|p| !p.is_null())
 }
 

@@ -381,6 +381,10 @@ static ST: Mutex<State> = Mutex::new(State {
     log: Vec::new(),
 });
 
+/// True while a round is being made (it is enabled inside the call). A round is a clone of the
+/// game's arrow with the gun's own numbers: Coinfall's arrow writs leave it alone.
+pub static MAKING_ROUND: AtomicBool = AtomicBool::new(false);
+
 /// Set by the ability hook, taken by the next tick.
 static PULL: AtomicBool = AtomicBool::new(false);
 pub static T_RIDER: AtomicUsize = AtomicUsize::new(0);
@@ -653,7 +657,10 @@ unsafe fn fire(rt: &Runtime, st: &mut State, gi: usize, player: Ptr, emit: &str)
     let mut force = [v[0] * arms.mass, v[1] * arms.mass];
     let mut perfect = 0u8;
     let src = get_obj(rt, player, "get_gameObject").ok_or("monarch object")?;
-    invoke_inst(rt, target(rt, arms.attack), "FireArrowInternal", &mut [src, pos.as_mut_ptr() as *mut c_void, &mut perfect as *mut u8 as *mut c_void, force.as_mut_ptr() as *mut c_void])?;
+    MAKING_ROUND.store(true, Ordering::Release);
+    let made = invoke_inst(rt, target(rt, arms.attack), "FireArrowInternal", &mut [src, pos.as_mut_ptr() as *mut c_void, &mut perfect as *mut u8 as *mut c_void, force.as_mut_ptr() as *mut c_void]);
+    MAKING_ROUND.store(false, Ordering::Release);
+    made?;
     st.dir = dir;
     st.shots += 1;
     // What the rounds do to the greed they are aimed at, for the report.

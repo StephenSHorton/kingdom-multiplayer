@@ -1,6 +1,6 @@
 # AUGMENTS: Coinfall, a draft-a-card mode for Kingdom Two Crowns
 
-Status: design, 2026-12-11; content pass 2026-12-12; seals pass 2026-12-12 (writs kept for the whole reign, §2.5); spill pass 2026-12-12 (unbounded power: Spill and Might, §2.5). C1 and C2 are built (no game hooks): `crates/kmp-coinfall` holds the writ schema, validator and draft engine, `mods/coinfall/cards/` 100 writs (91 launch, 9 later; §3.10; seals §3.12), and `coinfall-sim` prints offer distributions and the power curve per island. The engine's choices where this doc is silent are listed at the top of `crates/kmp-coinfall/src/engine.rs`; the decisions taken since are in §2.9.
+Status: first playable slice in the game, solo (2026-12-12, §3.13, STATUS.md); design, 2026-12-11; content pass 2026-12-12; seals pass 2026-12-12 (writs kept for the whole reign, §2.5); spill pass 2026-12-12 (unbounded power: Spill and Might, §2.5). C1 and C2 are built (no game hooks): `crates/kmp-coinfall` holds the writ schema, validator and draft engine, `mods/coinfall/cards/` 100 writs (91 launch, 9 later; §3.10; seals §3.12), and `coinfall-sim` prints offer distributions and the power curve per island. The engine's choices where this doc is silent are listed at the top of `crates/kmp-coinfall/src/engine.rs`; the decisions taken since are in §2.9.
 
 Sources:
 - `research/AUG-MECHANICS.md` (genre mechanics, and the list of Riot things we must not copy);
@@ -327,7 +327,7 @@ Higher steps also print more Tithe pips per writ, because `k_up` rises.
 | 6 | Ember Fletching | Gem | Perfect arrows catch fire. | Perfect shot → fire arrow (as #4) | Arrow (C); telling a perfect shot from the `Archer.Shoot` path (I) | B | K | same | Later |
 | 7 | Murder Holes | Gem, Yew+Bastion | Tower archers shoot as if a knight stood by. | Tower archers' `shootCooldownTime` := `shootCooldownWithKnightTime`; counts toward the 35% cap | Archer 0x4C/0x58 (C); telling a tower archer from others (I) | S | K | same | Later |
 | 8 | Huntsman's Share | Copper, Yew+Sheaf | Game pays better. | `Deer.numCoinsDropped` +1; at most 6 bonus coins a day ÷ N | Deer 0x20 (C); daily counter | S | K | same | Later |
-| 66 | Bowyer's Charter | Crown (gate: Yew 3+ or Archer statue) | The realm's bowyers answer to the crown. | Archers' `perfectArrowProbability` +0.2 (capped at 0.6, a cap shared with #5 and #48) and `shootRange` ×1.15 | Archer 0x78/0x5C (C); gate via the `GetDeityStatus` readers (C) | S | K | same | **L** |
+| 66 | Bowyer's Charter | Crown (gate: Yew 3+ or Archer statue) | Archers shoot further, and more of their arrows fly true. | Archers' `perfectArrowProbability` +0.2 (capped at 0.6, a cap shared with #5 and #48) and `shootRange` ×1.15 | Archer 0x78/0x5C (C); gate via the `GetDeityStatus` readers (C) | S | K | same | **L** |
 | 9 | Ashen Vigil | Crown (gate: Yew 3+ or Archer statue) | When the moon bleeds, the towers never break. | During a blood moon: all arrows burn (as #4) and archers' `fleeRange` = 0; Tithe +5 | as #4, Archer 0x60 (C) | B | K | same | **L** (content pass; excluded with #4) |
 
 ### 3.2 Banner of the Sheaf (farms, economy)
@@ -424,7 +424,7 @@ Higher steps also print more Tithe pips per writ, because `k_up` rises.
 | 61 | Greed's Wager | Greedmark | Tonight Greed surges. Lose no wall and a Crown screen waits at dawn. | On pick, the threat director re-plans tonight as a forced Surge and re-sends the forecast (§2.7); at the next dawn, no wall lost → a Crown screen with gates waived once | director forced Surge (DIFFICULTY §4.1), wall `Damageable` tracking (C) | B | K | same | **L** |
 | 62 | Many-Crowned Toll | Greedmark | Greed hungers for a crowded realm. | An immediate extra Crown screen for every player; the director's `m_night` ×1.15 for the rest of the island, the same at every crew size (§2.7) | draft + director night plan | B | K | same | **L** |
 | 63 | Mystery Purse | Greedmark | Two writs, sight unseen. Two hard nights follow. | Grants 2 random writs of the screen's tier (never on a Crown screen); tonight and tomorrow night are forced Surges (§2.7) | director forced Surge (DIFFICULTY §4.1) | B | K | same | Later |
-| 64 | Loaded Bones | Copper, Meta | Fortune favours the prepared. | +1 free reroll at every draft | draft only | S | P | same | **L** (content pass) |
+| 64 | Loaded Bones | Copper, Meta | One more free reroll at every draft. | +1 free reroll at every draft | draft only | S | P | same | **L** (content pass) |
 | 65 | Council at Dawn | Copper, Meta | Gather at the throne and the lots run deep. | If every monarch is in the castle radius when a draft opens, personal screens show 4 writs | draft only | B | K | you at the castle | Later |
 
 Sections 3.1-3.9 have 67 rows (§3.10 adds 64 more, #68-#131). Cards #61-65 are draft-system writs, so the effect pool is 62: the 60 asked for plus two stat-tweak launch Crowns (#66 Bowyer's Charter, #67 Royal Muster, listed in their Banner tables), added so the launch set can fill a Crown screen with Crowns (§2.3). They need no new art. **The launch set is 24 writs**, marked **L**:
@@ -562,6 +562,19 @@ The stacking rule each writ prints (§2.5). Every writ not listed is unique: eve
 
 Several sealed writs share a group and reach its cap before their last seal. The engine stops offering a seal there; a seal that is only partly clipped spills the clipped part into Might. Examples: steed stamina (Long Stride, Moonlit Pace, Sunlit Road, Smooth Roads, Royal Stable), steed power cost (Light Burden, Lantern Saddle), archer cooldown (Fletcher's Due alone fills 0.30 of 0.35), and the camp interval (Open Gates, Royal Muster).
 
+### 3.13 What the first playable slice does instead (2026-12-12)
+The loader drafts only writs it can honour in full (`effects::playable`). Bonuses of §3.11 whose hook is not built use a stand-in, so no Banner weight and no spilled seal is an empty bill:
+
+| Bonus in §3.11 | In the slice | Until |
+|---|---|---|
+| Yew, Sheaf, Bastion Raised (blessings) | their documented fallbacks, always | the deity override |
+| Wall hit points (Mortared Stone, Bastion ranks), a field the game uses only under the Worker blessing | the same share of the wall's own hit points, added in `Wall.GetTotalMaxHitPoints`, blessing or not | stays |
+| Bastion Full, `repairRate` x2 at night | +1 (the game's rate is 1), outside the writs' cap | stays |
+| Camp Full, a free recruit per dawn | each camp holds one more vagrant | promote |
+| Bounty Full, `rebuildDays` +1 | only the gem per crumble | portals with a rebuild time are seen |
+| Saddle ranks (area), Camp ranks (recruits) | the same +0.05 per rank as the Crown's Edge, realm-wide | proximity sweep, promote |
+| Crown's Edge | arrows and knights (a pikeman has no damage field) | a `ReceiveDamage` hook |
+
 ---
 
 ## 4. Card UI and art
@@ -694,6 +707,15 @@ The mod uses `MOD_RELIABLE` (ECOSYSTEM §2.5.6), which arrives with M7. Messages
 | `STATE` | host → joiner | full pick list, banner counts, caps, RNG position (the director's own state and forecast go in its catch-up, DIFFICULTY §4.4); sent in join catch-up before world load |
 
 Clients never roll and never apply a K card themselves.
+
+**Build plan after the solo slice (C9).** The solo code already keeps the pieces apart, so this is what is missing, in order:
+1. Engine: `Reign::add_player` (a joiner's empty hand) and one `PlayerState` per slot; `snapshot` already carries any number.
+2. Host: run the engine for every slot, with `poll` unchanged; send `OFFER` per slot and `STATE` on join (the snapshot JSON fits `MOD_RELIABLE`).
+3. Client: `ui.rs` and `input.rs` draw the slot's own `OFFER`; a commit sends `ACT` instead of calling the engine; nothing else changes on screen.
+4. Costs: the client charges its own wallet when the host's `CONFIRM` arrives (the host cannot: a remote wallet is synced from its owner, TESTING "give").
+5. Effects: the host applies host-side field plans and pays rewards at each slot's monarch; each client applies only the owner-side plans (Steed, SteedAbility, Player, ItemOfPower) from `CONFIRM`/`STATE`. `FieldTable` already names the side of every field.
+6. Crew screen: the host decides first, the coin vote after.
+Until then the mod stands down in a session and keeps its state for solo play.
 
 ### 5.5 Saves
 - **The sidecar holds Coinfall's own state:**

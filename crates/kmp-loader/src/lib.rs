@@ -11,6 +11,7 @@
 #[macro_use]
 pub mod log;
 pub mod builds;
+pub mod coinfall;
 pub mod commands;
 pub mod config;
 pub mod content;

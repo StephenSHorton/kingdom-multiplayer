@@ -47,6 +47,8 @@ pub struct Config {
     pub offscreen: crate::offscreen::OffscreenConfig,
     /// `[director]` (director.rs): the threat director's settings (the mod itself is `[mods] director`).
     pub director: crate::director::Settings,
+    /// `[coinfall]` (coinfall/): the draft mode's settings (the mod itself is `[mods] coinfall`).
+    pub coinfall: crate::coinfall::Settings,
     /// `[mods]`: `<mod id> = true|false` per mod (ECOSYSTEM R4). A mod not listed is on.
     pub mods: BTreeMap<String, bool>,
     pub warnings: Vec<String>,
@@ -95,6 +97,7 @@ impl Default for Config {
             counter: crate::counter::CounterConfig::default(),
             offscreen: crate::offscreen::OffscreenConfig::default(),
             director: crate::director::Settings::default(),
+            coinfall: crate::coinfall::Settings::default(),
             mods: BTreeMap::new(),
             warnings: Vec::new(),
         }
@@ -216,6 +219,11 @@ impl Config {
                         warnings.push(format!("unknown or mistyped key '{k}'"));
                     }
                 }
+                (k, v) if crate::coinfall::Settings::is_key(k) => {
+                    if !c.coinfall.apply(k, v) {
+                        warnings.push(format!("unknown or mistyped key '{k}'"));
+                    }
+                }
                 (k, v) if crate::counter::CounterConfig::is_key(k) => {
                     if !c.counter.apply(k, v) {
                         warnings.push(format!("unknown or mistyped key '{k}'"));
@@ -253,7 +261,7 @@ impl Config {
             Ok(t) => Config::from_text(&t),
             Err(_) => {
                 let _ = std::fs::create_dir_all(crate::log::home_dir());
-                let _ = std::fs::write(&path, format!("{DEFAULT_TEXT}{}{}{}{}", crate::rules::DEFAULT_TEXT, crate::counter::DEFAULT_TEXT, crate::offscreen::DEFAULT_TEXT, crate::director::DEFAULT_TEXT));
+                let _ = std::fs::write(&path, format!("{DEFAULT_TEXT}{}{}{}{}{}", crate::rules::DEFAULT_TEXT, crate::counter::DEFAULT_TEXT, crate::offscreen::DEFAULT_TEXT, crate::director::DEFAULT_TEXT, crate::coinfall::DEFAULT_TEXT));
                 Config::from_text(DEFAULT_TEXT)
             }
         }
