@@ -261,11 +261,25 @@ unsafe fn live_sprite(rt: &Runtime, class: &str) -> Option<Ptr> {
     None
 }
 
-/// Fills in icons that are still missing. Prefab sprites are kept for the session; a live
-/// unit's sprite is copied once.
-unsafe fn ensure_icons(rt: &Runtime) {
+/// Last time (ms) an icon was looked for and not found, per kind key.
+static ICON_MISS: Mutex<Vec<(&'static str, u64)>> = Mutex::new(Vec::new());
+/// A missing icon is looked for again at most this often (a miss walks the prefab list and
+/// scans the scene for a live unit).
+const ICON_RETRY_MS: u64 = 1000;
+
+/// Fills in the icons of the kinds in `want` that are still missing. Prefab sprites are kept
+/// for the session; a live unit's sprite is copied once. Only kinds that are on screen are
+/// looked for, and a miss is retried at most once per [`ICON_RETRY_MS`].
+unsafe fn ensure_icons(rt: &Runtime, want: &[&'static str]) {
+    let now = crate::win::tick_ms();
     for k in KINDS {
         let Some(icon) = k.icon else { continue };
+        if !want.contains(&k.key) {
+            continue;
+        }
+        if lock(&ICON_MISS).iter().any(|m| m.0 == k.key && now.saturating_sub(m.1) < ICON_RETRY_MS) {
+            continue;
+        }
         let have = lock(&ICONS).iter().find(|x| x.0 == k.key).map(|x| x.1);
         if let Some(h) = have {
             let s = (rt.api.il2cpp_gchandle_get_target)(h);
@@ -294,6 +308,11 @@ unsafe fn ensure_icons(rt: &Runtime) {
             let h = (rt.api.il2cpp_gchandle_new)(icon, false);
             info!("counter: icon for {} from {note}", k.key);
             lock(&ICONS).push((k.key, h, note));
+            lock(&ICON_MISS).retain(|m| m.0 != k.key);
+        } else {
+            let mut miss = lock(&ICON_MISS);
+            miss.retain(|m| m.0 != k.key);
+            miss.push((k.key, now));
         }
     }
 }
@@ -427,7 +446,8 @@ unsafe fn view_tick(rt: &Runtime) {
     };
     match (&why, &snap) {
         (None, Some(s)) => {
-            ensure_icons(rt);
+            let want: Vec<&'static str> = shown(s).into_iter().map(|(k, _)| k).collect();
+            ensure_icons(rt, &want);
             if overlay::ready(rt) {
                 draw(rt, s);
                 overlay::set_visible(rt, ID, true);

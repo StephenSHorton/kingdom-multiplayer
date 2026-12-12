@@ -346,3 +346,8 @@ method opt UnityEngine.CoreModule.dll UnityEngine RenderTexture get_active 0
 method opt UnityEngine.CoreModule.dll UnityEngine RenderTexture set_active 1
 method opt UnityEngine.CoreModule.dll UnityEngine Sprite get_packingRotation 0
 method opt UnityEngine.CoreModule.dll UnityEngine Texture get_isReadable 0
+method opt UnityEngine.CoreModule.dll UnityEngine Transform get_lossyScale 0
+method opt UnityEngine.CoreModule.dll UnityEngine Transform get_position 0
+method opt UnityEngine.CoreModule.dll UnityEngine Sprite get_rect 0
+method opt UnityEngine.CoreModule.dll UnityEngine Camera get_targetTexture 0
+method opt UnityEngine.CoreModule.dll UnityEngine Resources Load 1
