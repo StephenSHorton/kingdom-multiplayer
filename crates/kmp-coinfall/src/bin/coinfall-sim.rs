@@ -132,6 +132,9 @@ struct Stats {
     kingdom_seals: BTreeMap<u32, f64>,
     // island -> (picks, picks that added a seal to a held writ, picks of a standing writ)
     pick_kinds: BTreeMap<u32, [u64; 3]>,
+    // island -> (writ picks, sum of effect added in printed effects, sum of weight added);
+    // Greedmarks (one-shot rewards, weight 0) are left out.
+    pick_value: BTreeMap<u32, (u64, f64, f64)>,
 }
 
 fn main() {
@@ -324,6 +327,13 @@ fn resolve_all(r: &mut Reign, rng: &mut Rng, gems: &mut [u32], st: &mut Stats) {
         kinds[0] += 1;
         kinds[1] += u64::from(res.seals > 1);
         kinds[2] += u64::from(r.card(res.card).seals.is_endless());
+        let c = r.card(res.card);
+        if c.tier != kmp_coinfall::card::Tier::Greedmark {
+            let v = st.pick_value.entry(island).or_default();
+            v.0 += 1;
+            v.1 += c.seals.strength(res.seals) - c.seals.strength(res.seals - 1);
+            v.2 += c.seals.seal_weight(c.power_weight, res.seals) as f64;
+        }
         if choice == Choice::Greedmark {
             st.greedmark_taken += 1;
         }
@@ -404,15 +414,18 @@ fn report(a: &Args, ncards: usize, st: &Stats) {
     );
 
     println!("\nEnd of island (mean). seal% / stand%: share of that island's picks that sealed a held writ again / were standing writs.");
+    println!("eff/pick: effect a writ pick added that island, in printed effects (1 = a new writ or a capped seal); wt/pick: weight it added.");
     println!(
-        "  {:<7} {:>8} {:>8} {:>8} {:>9} {:>9} {:>8} {:>8} {:>8} {:>7} {:>7}",
-        "island", "k.writs", "k.seals", "k.weight", "p.writs", "p.seals", "p.weight", "P_card", "pips", "seal%", "stand%"
+        "  {:<7} {:>8} {:>8} {:>8} {:>9} {:>9} {:>8} {:>8} {:>8} {:>7} {:>7} {:>9} {:>8}",
+        "island", "k.writs", "k.seals", "k.weight", "p.writs", "p.seals", "p.weight", "P_card", "pips", "seal%", "stand%", "eff/pick", "wt/pick"
     );
     for (i, w) in &st.kingdom_weight {
         let k = st.pick_kinds.get(i).copied().unwrap_or_default();
         let picks = k[0].max(1) as f64;
+        let v = st.pick_value.get(i).copied().unwrap_or_default();
+        let vn = v.0.max(1) as f64;
         println!(
-            "  {:<7} {:>8.1} {:>8.1} {:>8.1} {:>9.1} {:>9.1} {:>8.1} {:>8.1} {:>8.1} {:>7.1} {:>7.1}",
+            "  {:<7} {:>8.1} {:>8.1} {:>8.1} {:>9.1} {:>9.1} {:>8.1} {:>8.1} {:>8.1} {:>7.1} {:>7.1} {:>9.2} {:>8.2}",
             i,
             st.kingdom_writs[i] / runs,
             st.kingdom_seals.get(i).copied().unwrap_or(0.0) / runs,
@@ -423,7 +436,9 @@ fn report(a: &Args, ncards: usize, st: &Stats) {
             st.p_card[i] / runs,
             st.tithe_pips[i] / runs,
             100.0 * k[1] as f64 / picks,
-            100.0 * k[2] as f64 / picks
+            100.0 * k[2] as f64 / picks,
+            v.1 / vn,
+            v.2 / vn
         );
     }
 

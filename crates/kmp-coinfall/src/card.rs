@@ -283,6 +283,9 @@ pub const CAP_GROUPS: &[CapGroup] = &[
     CapGroup { id: "purse_coin_gap", class: "Player", field: "timeBetweenCoins", kind: CapKind::MulFloor(0.35) },
     CapGroup { id: "purse_transaction_delay", class: "Player", field: "timeBeforeTransaction", kind: CapKind::MulFloor(0.35) },
     CapGroup { id: "relic_cooldown", class: "ItemOfPower", field: "_itemCooldown", kind: CapKind::MulFloor(0.4) },
+    // The game clamps a purse at 1000 coins: no writ, at any seal, adds past that (runtime
+    // clamps the final value; offline the engine counts the additions).
+    CapGroup { id: "wallet_capacity", class: "Wallet", field: "TotalCapacity", kind: CapKind::ValueMax(1000.0) },
 ];
 
 /// Seals on a sealed generator, at its top seal (AUGMENTS §2.5): coins per day or night, and

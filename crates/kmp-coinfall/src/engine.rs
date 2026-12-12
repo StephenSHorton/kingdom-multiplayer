@@ -360,7 +360,7 @@ impl Reign {
     }
     fn held_weight(&self, holder: Owner, c: CardIx) -> u32 {
         let card = &self.cards[c];
-        card.seals.total_weight(card.power_weight, self.seals(holder, c).max(1))
+        card.seals.total_weight(card.power_weight, self.seals(holder, c))
     }
     /// Kingdom writs (every seal) plus kingdom-wide Banner thresholds (Saddle is booked per
     /// player).
@@ -1692,10 +1692,12 @@ mod tests {
         }
         let mut r = Reign::new(cards, 2, Step::Dusk, 1, Rules::default());
         r.kingdom = vec![0, 1, 2];
+        r.kingdom_seals = (0..5).map(|c| (c, 1)).collect();
         assert_eq!(r.kingdom_weight(), 9 + 4, "3 Coppers + Yew Raised");
         r.kingdom = vec![0, 1, 2, 3, 4];
         assert_eq!(r.kingdom_weight(), 15 + 8, "Full replaces Raised");
         r.players[0].hand = vec![5, 6, 7];
+        r.players[0].seals = (5..8).map(|c| (c, 1)).collect();
         assert_eq!(r.personal_weight(0), 18 + 4, "Saddle Raised is personal weight");
         assert_eq!(r.kingdom_weight(), 23, "Saddle is not booked on the kingdom");
         // mean personal = 11, clip 16.5: player 0's 22 is clipped.

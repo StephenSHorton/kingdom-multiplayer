@@ -443,11 +443,12 @@ INSTALL STATE: game folder `version.dll` = sha256 97004c3c82feddec1961e5ddf5b9d9
   - A seal is offered only while one of its cap groups has room (`Reign::seal_live`).
   - Banner counts count distinct writs. Weight is added per seal: full on a sealed writ, fading but at least 1 on a standing one.
   - Greedmarks repeat once per island. Standing writs cannot be banished.
-- Validator: 46 more cap groups (50 in all; `MulCeil` added) for every field a sealed writ writes, plus the seal rules (§5.3). Per pack, a standing writ's groups must never bind (`check_standing_groups`), and `standing_supply_issues` asks for at least 3 standing writs per screen class.
+- Validator: 47 more cap groups (51 in all, `wallet_capacity` at 1000 included; `MulCeil` added) for every field a sealed writ writes, plus the seal rules (§5.3). Per pack, a standing writ's groups must never bind (`check_standing_groups`), and `standing_supply_issues` asks for at least 3 standing writs per screen class.
 - Cards: 18 standing (8 personal, 10 kingdom) and 33 sealed launch writs; cap keys added where groups are new. No new game fields.
-- Sim: per-island tables up to 40 islands, seal and standing pick shares, `P_card` per island; `--full-hand` removed. Before: personal screens over 50% empty from island 9 / 5 / 4 / 3 at 1-4 players, crew screens from island 7, `P_card` flat after island 7. After: 0 empty screens of any kind through 30 islands at 1-4 players, launch set alone included. `P_card` keeps rising (532 / 704 / 877 / 1052 after island 12).
+- Sim: per-island tables up to 40 islands, seal and standing pick shares, `P_card` per island; `--full-hand` removed. Before: personal screens over 50% empty from island 9 / 5 / 4 / 3 at 1-4 players, crew screens from island 7, `P_card` flat after island 7. After: 0 empty screens of any kind through 30 islands at 1-4 players, launch set alone included. `P_card` (the Tithe) keeps rising: 532 / 704 / 877 / 1052 after island 12. The **effect** per pick does not: it falls to 0.4-0.5 of a writ by island 12, 0.13-0.18 by island 20 and about 0.02 by island 30, while each pick still adds at least 1 weight (AUGMENTS §2.7 table, §7 Q20).
 - Tests: kmp-coinfall 65 (with the dump), 51 before. No loader change.
 - Open:
+  - AUGMENTS §7 Q20-25 wait for Stephen. Q20 asks whether the bill rising for ever while the effect flattens is what he wants. Q23: Crown screens go hollow (92% carry a fill card at 3 players), but the Crown-paying Greedmarks still repeat.
   - The director's `E_ref` still assumes a 7-writ hand (DIFFICULTY-SIM §4, `tools/sim/director_sim.py`), so long reigns read as high rolls and can hit `ceil_hard`. It needs a refit to the no-cap curve (AUGMENTS §2.7).
   - The cap group bounds are first guesses, for the live checks (C6) and the balance soak (C12).
   - Card-face seal pips (§4.1) wait for the overlay (C7).
