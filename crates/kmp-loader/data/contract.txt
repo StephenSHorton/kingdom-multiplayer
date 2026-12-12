@@ -450,6 +450,7 @@ class  opt Assembly-CSharp.dll - Ballista
 class  opt Assembly-CSharp.dll - Catapult
 class  opt Assembly-CSharp.dll - Pikeman
 class  opt Assembly-CSharp.dll - Worker
-method opt Assembly-CSharp.dll - CloudSaveManager OnFilerFileSavedNoCloud 2
-method opt Assembly-CSharp.dll - CloudSaveManager OnFilerFileSavedWithCloud 2
+method opt Assembly-CSharp.dll - GlobalSaveData SaveAsync 1
 field  opt Assembly-CSharp.dll - CampaignSaveData reign
+field  opt Assembly-CSharp.dll - CampaignSaveData _islands
+field  opt Assembly-CSharp.dll - IslandSaveData realStartDateTime

@@ -9,10 +9,11 @@
 //! - Keys and mod ids are `[A-Za-z0-9_-]{1,64}`; anything else is refused, so a path can never
 //!   leave `<home>/sidecar/`.
 //! - Writes are atomic: a temp file in the same folder, then a rename over the old file.
-//! - "After the game's own save": mods mark their state dirty and register a flusher; the core
-//!   hooks the game's save-completed callbacks (`CloudSaveManager.OnFilerFileSaved*`, the two
-//!   handlers the game subscribes to `Filer.OnFileSaved`) and runs the flushers after them. A mod
-//!   may also write at once (an explicit opt-in that must not wait for the next save).
+//! - "With the game's own save": mods mark their state dirty and register a flusher; the core
+//!   hooks `GlobalSaveData.SaveAsync` (where every game save starts) and runs the flushers right
+//!   after it. `CloudSaveManager.OnFilerFileSaved*` were tried first: they are subscribed only
+//!   while cloud callbacks are on and never fired in rig profiles. A mod may also write at once
+//!   (an explicit opt-in that must not wait for the next save).
 //! - Host-owned in co-op: only the instance with world authority writes (callers check).
 
 use crate::coop::lock;
@@ -135,7 +136,7 @@ pub fn last_save_file() -> String {
 
 fn after_save(file: String) {
     let n = SAVES_SEEN.fetch_add(1, Ordering::Relaxed) + 1;
-    info!("sidecar: game save #{n} completed ({file}); flushing sidecars");
+    info!("sidecar: game save #{n} ({file}); flushing sidecars");
     *lock(&LAST_SAVE_FILE) = file;
     let fl: Vec<(&'static str, Flusher)> = lock(&FLUSHERS).clone();
     for (owner, f) in fl {
@@ -145,49 +146,37 @@ fn after_save(file: String) {
     }
 }
 
-static T_SAVED_NO_CLOUD: AtomicUsize = AtomicUsize::new(0);
-static T_SAVED_CLOUD: AtomicUsize = AtomicUsize::new(0);
-type SavedFn = unsafe extern "C-unwind" fn(Ptr, Ptr, Ptr, *const c_void);
+static T_SAVE_ASYNC: AtomicUsize = AtomicUsize::new(0);
+type SaveAsyncFn = unsafe extern "C-unwind" fn(Ptr, Ptr, *const c_void);
 
-unsafe fn file_name(name: Ptr) -> String {
-    crate::shared().and_then(|s| s.rt.read_string(name)).unwrap_or_default()
-}
-
-unsafe extern "C-unwind" fn h_saved_no_cloud(this: Ptr, name: Ptr, data: Ptr, mi: *const c_void) {
-    std::mem::transmute::<usize, SavedFn>(T_SAVED_NO_CLOUD.load(Ordering::Acquire))(this, name, data, mi);
-    let _ = catch_unwind(|| after_save(file_name(name)));
-}
-
-unsafe extern "C-unwind" fn h_saved_cloud(this: Ptr, name: Ptr, data: Ptr, mi: *const c_void) {
-    std::mem::transmute::<usize, SavedFn>(T_SAVED_CLOUD.load(Ordering::Acquire))(this, name, data, mi);
-    let _ = catch_unwind(|| after_save(file_name(name)));
+/// `GlobalSaveData.SaveAsync(Action<SaveLoadResult>)`: the game starts writing its save file
+/// (`ProgramDirector`'s run loop and `Game.TriggerSave` both end here). The sidecars are written
+/// right after the call returns, in the same frame as the game's own save.
+unsafe extern "C-unwind" fn h_save_async(this: Ptr, callback: Ptr, mi: *const c_void) {
+    std::mem::transmute::<usize, SaveAsyncFn>(T_SAVE_ASYNC.load(Ordering::Acquire))(this, callback, mi);
+    let _ = catch_unwind(|| after_save("GlobalSaveData.SaveAsync".to_string()));
 }
 
 /// Owner id of the core's own hook links.
 pub const OWNER: &str = "sidecar";
 
-/// Hooks the game's save-completed handlers once (the first mod that needs sidecars calls it).
-/// Returns how many of the two were hooked.
+/// Hooks the game's save entry once (the first mod that needs sidecars calls it). Returns 1 when
+/// hooked.
 pub unsafe fn install(rt: &Runtime) -> usize {
     if INSTALLED.swap(true, Ordering::AcqRel) {
-        return 2;
+        return 1;
     }
     let mut n = 0;
-    for (m, h, slot) in [
-        ("OnFilerFileSavedNoCloud", h_saved_no_cloud as *const () as usize, &T_SAVED_NO_CLOUD),
-        ("OnFilerFileSavedWithCloud", h_saved_cloud as *const () as usize, &T_SAVED_CLOUD),
-    ] {
-        let p = rt.class(crate::coop::ACS, "", "CloudSaveManager").and_then(|k| rt.method(k, m, 2)).and_then(|mi| rt.method_pointer(mi)).filter(|p| rt.in_module(*p));
-        match p {
-            Some(p) => match crate::detour::hook(p, OWNER, h, slot) {
-                Ok(hk) => {
-                    n += 1;
-                    info!("sidecar: hooked CloudSaveManager.{m} at GameAssembly+0x{:X} (stole {})", p - rt.base, hk.stolen);
-                }
-                Err(e) => error!("sidecar: cannot hook CloudSaveManager.{m}: {e}"),
-            },
-            None => warn!("sidecar: CloudSaveManager.{m}/2 not found"),
-        }
+    let p = rt.class(crate::coop::ACS, "", "GlobalSaveData").and_then(|k| rt.method(k, "SaveAsync", 1)).and_then(|mi| rt.method_pointer(mi)).filter(|p| rt.in_module(*p));
+    match p {
+        Some(p) => match crate::detour::hook(p, OWNER, h_save_async as *const () as usize, &T_SAVE_ASYNC) {
+            Ok(hk) => {
+                n += 1;
+                info!("sidecar: hooked GlobalSaveData.SaveAsync at GameAssembly+0x{:X} (stole {})", p - rt.base, hk.stolen);
+            }
+            Err(e) => error!("sidecar: cannot hook GlobalSaveData.SaveAsync: {e}"),
+        },
+        None => warn!("sidecar: GlobalSaveData.SaveAsync/1 not found"),
     }
     n
 }

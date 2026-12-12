@@ -547,6 +547,9 @@ struct Campaign {
     /// `CampaignSaveData.reign` the counters belong to (a lost crown starts a new reign and its
     /// day count from 1 again).
     reign: i32,
+    /// Fingerprint of the campaign: island 0's `IslandSaveData.realStartDateTime` (DateTime
+    /// ticks). 0 = not readable yet.
+    fp: u64,
 }
 
 /// Tonight's frozen plan and what happened to it.
@@ -598,6 +601,8 @@ static OWNS_ADD: AtomicBool = AtomicBool::new(false);
 /// Dry-run scope (dawn pricing, wavecalc): product applied, nothing appended or logged.
 static DRY: AtomicBool = AtomicBool::new(false);
 static DRY_IDX: AtomicU32 = AtomicU32::new(0);
+/// The night a dry run prices (dawn runs before the plan exists, so `st.plan` is last night's).
+static DRY_N: AtomicU32 = AtomicU32::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
 pub static C_ADD_APPLIED: AtomicU64 = AtomicU64::new(0);
@@ -619,10 +624,12 @@ pub fn active() -> bool {
 }
 
 /// Runs `f` with the director's hooks in dry-run mode (no appends, no plan changes, no logs).
-pub fn dry_scope<T>(idx: u32, f: impl FnOnce() -> T) -> T {
+pub fn dry_scope<T>(idx: u32, n: u32, f: impl FnOnce() -> T) -> T {
     let prev = DRY.swap(true, Ordering::AcqRel);
     let prev_idx = DRY_IDX.swap(idx, Ordering::AcqRel);
+    let prev_n = DRY_N.swap(n, Ordering::AcqRel);
     let r = f();
+    DRY_N.store(prev_n, Ordering::Release);
     DRY_IDX.store(prev_idx, Ordering::Release);
     DRY.store(prev, Ordering::Release);
     r
@@ -946,6 +953,7 @@ fn camp_json(c: &Campaign) -> Json {
         .with("seed", format!("{:016x}", c.seed))
         .with("last_n", c.last_n)
         .with("reign", c.reign)
+        .with("fp", format!("{:016x}", c.fp))
         .with("ema", c.ema.value.map(fin))
         .with("rhythm", rhythm_json(&c.rhythm))
         .with("seen", c.seen.iter().map(|k| Json::from(kind_name(*k))).collect::<Vec<_>>())
@@ -972,7 +980,12 @@ fn camp_from(j: &Json, key: &str, s: &Settings) -> Campaign {
         dirty: false,
         land: None,
         reign: j.num("reign").map(|x| x as i32).unwrap_or(0),
+        fp: sidecar_fp(j),
     }
+}
+
+fn sidecar_fp(j: &Json) -> u64 {
+    j.str("fp").and_then(|h| u64::from_str_radix(h, 16).ok()).unwrap_or(0)
 }
 
 fn derive_seed(s: &Settings, key: &str) -> u64 {
@@ -1008,6 +1021,7 @@ fn new_campaign(key: &str, s: &Settings, tier: TierId) -> Campaign {
         dirty: true,
         land: None,
         reign: 0,
+        fp: 0,
     }
 }
 
@@ -1021,6 +1035,18 @@ pub const STALE_SLACK: u32 = 3;
 
 pub fn stale_sidecar(saved_reign: i32, saved_n: u32, reign: i32, n: u32) -> bool {
     saved_reign > reign || (saved_reign == reign && saved_n > n + STALE_SLACK)
+}
+
+/// Another campaign's file for sure: both fingerprints known and different.
+pub fn fp_mismatch(saved: u64, now: u64) -> bool {
+    saved != 0 && now != 0 && saved != now
+}
+
+/// Island 0's start time (DateTime ticks) of the campaign, 0 if not readable.
+unsafe fn campaign_fp(rt: &Runtime, cs: Ptr) -> u64 {
+    let Some(list) = rt.get_field::<Ptr>(cs, "_islands").filter(|p| !p.is_null()) else { return 0 };
+    let Some(isd) = list_items(rt, list, 1).first().copied().filter(|p| !p.is_null()) else { return 0 };
+    field_addr(rt, isd, "realStartDateTime").map(|a| *(a as *const u64) & 0x3FFF_FFFF_FFFF_FFFF).unwrap_or(0)
 }
 
 const PROFILE_KEY: &str = "profile";
@@ -1111,7 +1137,10 @@ unsafe fn before_geten(rt: &Runtime, wave: Ptr, td: i32, md: i32) -> Option<Wave
             Some(p) if p.wave == wave as usize && p.td == td && (p.builds.len() as u32) < p.sides => (p.builds.len() as u32, true),
             _ => (0, false),
         };
-        Some((c.seed, st.plan.as_ref().map(|p| p.n).unwrap_or(c.last_n), c.tier, idx, tonight))
+        // The roll seed's night: the night a dry run prices, else tonight's plan (the same n, so
+        // the dawn pricing and the dusk build roll alike).
+        let n = if dry { DRY_N.load(Ordering::Acquire) } else { st.plan.as_ref().map(|p| p.n).unwrap_or(c.last_n) };
+        Some((c.seed, n, c.tier, idx, tonight))
     })?;
     let t = kmp_director::config::tier(tier);
     Some(WaveCtx { dry, rampup: ramp, seed, n, idx, tier_volume: t.tier_volume, cap_total: s.cfg.cap_total, tonight, adds: vec![] })
@@ -1213,8 +1242,7 @@ unsafe fn after_geten(rt: &Runtime, ctx: WaveCtx, wave: Ptr, td: i32, md: i32, d
         let wtype = rt.get_field::<i32>(wave, "type").unwrap_or(-1);
         let late = (1..=3).contains(&wtype) && with_state(|st| st.plan.is_none() || st.plan.as_ref().map(|p| p.n) != st.camp.as_ref().map(|c| reign_n_cached(c)));
         info!("director: wave '{name}' day {td} (mult day {md}, island day {days}) rampup {:.2}: product only -> {} enemies {:?}; adds {}", ctx.rampup, total(&vanilla), vanilla, adds_json(&ctx.adds).dump());
-        if late {
-            late_plan(rt, wave, &name, td, md, days, wtype, &vanilla);
+        if late && late_plan(rt, wave, &name, td, md, days, wtype, &vanilla) {
             // The late plan treats this build as side 0 of tonight's wave.
             apply_to_build(rt, list, wave, &name, td, 0, vanilla, &ctx);
         }
@@ -1434,10 +1462,10 @@ unsafe fn tonight_wave(rt: &Runtime) -> Result<TonightWave, String> {
 }
 
 /// Dry run of `GetEnemies` (product and seeded rolls as at dusk), counts by type name.
-unsafe fn dry_build(rt: &Runtime, w: &TonightWave, idx: u32) -> Result<Vec<(String, u32)>, String> {
+unsafe fn dry_build(rt: &Runtime, w: &TonightWave, idx: u32, n: u32) -> Result<Vec<(String, u32)>, String> {
     let em = managers_field(rt, "enemies").ok_or("Managers.enemies is null")?;
     let (mut td, mut md, mut days, mut logs) = (w.td, w.md, w.days, 0u8);
-    let r = dry_scope(idx, || {
+    let r = dry_scope(idx, n, || {
         invoke_inst(
             rt,
             em,
@@ -1583,8 +1611,9 @@ fn freeze(st: &mut State, s: &Settings, n: u32, how: &'static str, w: (&str, usi
     c.last_n = n;
     c.snap = Some(inp.m.snap.clone());
     c.dirty = true;
-    // Dawn write: the game's save-completed callbacks did not fire in rig profiles (no game save
-    // happened there at all), so the state is also written once per planned night.
+    // Dawn write as well as with the game's save (sidecar.rs hooks GlobalSaveData.SaveAsync): a
+    // fresh rig profile made no game save in 17 in-game days, so the state is also written once
+    // per planned night.
     flush_now(c, "dawn");
     let nf = crate::players::players().wave_factors();
     let p_total = inp.p_used.total();
@@ -1710,7 +1739,7 @@ unsafe fn plan_now(rt: &Runtime, n: u32, how: &'static str) -> Result<(), String
     let w = tonight_wave(rt)?;
     let mut sides = Vec::new();
     for k in 0..w.sides {
-        sides.push(dry_build(rt, &w, k)?);
+        sides.push(dry_build(rt, &w, k, n)?);
     }
     let fp = with_state(|st| st.force_power);
     let vk = to_kinds(&sides.iter().flatten().cloned().collect::<Vec<_>>());
@@ -1725,14 +1754,22 @@ unsafe fn plan_now(rt: &Runtime, n: u32, how: &'static str) -> Result<(), String
 
 /// A scheduled wave built with no plan for today (dawn missed, e.g. after a day skip): plan from
 /// this build as one side.
-unsafe fn late_plan(rt: &Runtime, wave: Ptr, name: &str, td: i32, md: i32, days: i32, wtype: i32, vanilla: &[(String, u32)]) {
-    let Some(d) = managers_field(rt, "director") else { return };
+unsafe fn late_plan(rt: &Runtime, wave: Ptr, name: &str, td: i32, md: i32, days: i32, wtype: i32, vanilla: &[(String, u32)]) -> bool {
+    let Some(d) = managers_field(rt, "director") else { return false };
     let n = call_i32(rt, d, "get_TotalDaysInReign").unwrap_or(0).max(1) as u32;
+    // Tonight was already planned before a reload (the sidecar's last_n is today): planning it
+    // again would advance the rhythm and bank twice. Tonight gets the product only.
+    let done = with_state(|st| st.camp.as_ref().map(|c| c.last_n >= n).unwrap_or(true));
+    if done {
+        info!("director: night {n} was planned before (sidecar last_n); no second plan, product only");
+        return false;
+    }
     let fp = with_state(|st| st.force_power);
     let inp = inputs(rt, md, &to_kinds(vanilla), fp);
     let s = settings();
     TODAY_N.store(n, Ordering::Release);
     with_state(|st| freeze(st, &s, n, "late", (name, wave as usize, td, md, days, 1, wtype), vec![vanilla.to_vec()], inp, wtype == 2));
+    true
 }
 
 // ---------------------------------------------------------------- tick
@@ -1787,6 +1824,7 @@ unsafe fn poll(rt: &Runtime) {
     let reign = call_i32(rt, d, "get_TotalDaysInReign").unwrap_or(0).max(0) as u32;
     let land = call_i32(rt, cs, "get_CurrentLand");
     let reign_no = rt.get_field::<i32>(cs, "reign").unwrap_or(0);
+    let fp = campaign_fp(rt, cs);
     // Campaign change: load its sidecar, or opt a new one in.
     let changed = with_state(|st| st.camp.as_ref().map(|c| c.key != key).unwrap_or(true));
     if changed {
@@ -1796,12 +1834,13 @@ unsafe fn poll(rt: &Runtime) {
             load_unlocks(st);
             st.plan = None;
             st.camp = match &loaded {
-                Ok(Some(j)) if stale_sidecar(j.num("reign").map(|x| x as i32).unwrap_or(0), j.num("last_n").map(|x| x.max(0.0) as u32).unwrap_or(0), reign_no, reign) => {
+                Ok(Some(j)) if fp_mismatch(sidecar_fp(j), fp) || stale_sidecar(j.num("reign").map(|x| x as i32).unwrap_or(0), j.num("last_n").map(|x| x.max(0.0) as u32).unwrap_or(0), reign_no, reign) => {
                     let opt = s.opt_in_new && reign <= 1;
-                    warn!("director: campaign {key}: sidecar belongs to an older campaign in this slot (it is at reign {:?} day {:?}, the game at reign {reign_no} day {reign}); starting over, opted in {opt}", j.num("reign"), j.num("last_n"));
+                    warn!("director: campaign {key}: sidecar belongs to another campaign in this slot (it: reign {:?} day {:?} fp {:?}; the game: reign {reign_no} day {reign} fp {fp:016x}); starting over, opted in {opt}", j.num("reign"), j.num("last_n"), j.str("fp"));
                     let mut c = new_campaign(&key, &s, s.tier);
                     c.opted_in = opt;
                     c.reign = reign_no;
+                    c.fp = fp;
                     flush_now(&mut c, "stale sidecar replaced");
                     Some(c)
                 }
@@ -1813,6 +1852,8 @@ unsafe fn poll(rt: &Runtime) {
                 Ok(None) if s.opt_in_new && reign <= 1 => {
                     let tier = pick_tier(st, &s, s.tier).unwrap_or(TierId::Dusk);
                     let mut c = new_campaign(&key, &s, tier);
+                    c.reign = reign_no;
+                    c.fp = fp;
                     info!("director: campaign {key}: new campaign opted in at {} (opt_in_new)", tier.name());
                     flush_now(&mut c, "opt-in");
                     Some(c)
@@ -1836,6 +1877,10 @@ unsafe fn poll(rt: &Runtime) {
     }
     // A new reign (the crown was lost and an heir took over): the reign's day count starts again.
     with_state(|st| {
+        if let Some(c) = st.camp.as_mut().filter(|c| c.fp == 0 && fp != 0) {
+            c.fp = fp;
+            c.dirty = true;
+        }
         if let Some(c) = st.camp.as_mut().filter(|c| c.opted_in && reign_no > c.reign) {
             info!("director: new reign {reign_no} (was {}): night counter restarts", c.reign);
             c.reign = reign_no;
@@ -2198,10 +2243,11 @@ pub fn wavecalc(args: &Json) -> Json {
             Ok(w) => w,
             Err(e) => return fail("not_supported", e),
         };
+        let n_dry = args.num("n").map(|x| x.max(1.0) as u32).unwrap_or_else(|| with_state(|st| st.plan.as_ref().map(|p| p.n).or(st.camp.as_ref().map(|c| c.last_n)).unwrap_or(1)).max(1));
         let was = ACTIVE.swap(true, Ordering::AcqRel);
         let mut sides = Vec::new();
         for k in 0..w.sides {
-            match dry_build(rt, &w, k) {
+            match dry_build(rt, &w, k, n_dry) {
                 Ok(v) => sides.push(v),
                 Err(e) => {
                     ACTIVE.store(was, Ordering::Release);
@@ -2213,7 +2259,8 @@ pub fn wavecalc(args: &Json) -> Json {
         let s = settings();
         let (mut camp, n_now) = with_state(|st| (st.camp.clone(), st.camp.as_ref().map(|c| c.last_n).unwrap_or(1)));
         let tier = args.num("tier").and_then(|t| TierId::from_index(t as usize)).or(camp.as_ref().map(|c| c.tier)).unwrap_or(s.tier);
-        let n = args.num("n").map(|x| x.max(1.0) as u32).unwrap_or(n_now.max(1));
+        let _ = n_now;
+        let n = n_dry;
         let vk = to_kinds(&sides.iter().flatten().cloned().collect::<Vec<_>>());
         let inp = inputs(rt, w.md, &vk, args.num("power"));
         let key = camp.as_ref().map(|c| c.key.clone()).unwrap_or_else(|| "wavecalc".into());
@@ -2288,6 +2335,18 @@ mod tests {
         assert!(c.mod_enabled(ID));
         assert!(c.director.opt_in_new);
         assert_eq!(c.director.tier, TierId::Gloam);
+    }
+
+    #[test]
+    fn the_whole_default_kmp_toml_parses_clean_with_the_director_off() {
+        let full = format!("{}{}{}{}", crate::config::DEFAULT_TEXT, crate::rules::DEFAULT_TEXT, crate::counter::DEFAULT_TEXT, DEFAULT_TEXT);
+        let c = crate::config::Config::from_text(&full);
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        assert!(!c.mod_enabled(ID));
+        assert_eq!(c.director, Settings::default());
+        for m in [crate::mods::MULTIPLAYER, crate::mods::COOP_RULES, crate::mods::RIDERS, crate::mods::COUNTER] {
+            assert!(c.mod_enabled(m), "{m} stays on");
+        }
     }
 
     #[test]
@@ -2430,6 +2489,8 @@ mod tests {
         assert!(!stale_sidecar(1, 12, 2, 1), "a later reign of this campaign");
         assert!(stale_sidecar(1, 12, 1, 1), "slot restarted: day 1 again");
         assert!(stale_sidecar(3, 2, 1, 5), "older campaign had more reigns");
+        assert!(fp_mismatch(5, 6));
+        assert!(!fp_mismatch(0, 6) && !fp_mismatch(5, 0) && !fp_mismatch(7, 7), "unknown fingerprints never decide");
     }
 
     #[test]
@@ -2441,8 +2502,8 @@ mod tests {
         assert!((o.stress() - 5.0).abs() < 1e-9);
     }
 
-    /// Replay: the plan from logged inputs is a pure function of them (the live check feeds the
-    /// jsonl inputs here and compares the purchases).
+    /// The plan is a pure function of its inputs: the same inputs give the same plan, rhythm and
+    /// purchases (what makes a logged plan line reproducible).
     #[test]
     fn plan_night_is_deterministic_and_tops_up_to_t() {
         let s = Settings::default();
