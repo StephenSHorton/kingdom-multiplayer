@@ -1,0 +1,44 @@
+# Chain-gun steed (ECOSYSTEM mod 4, ideas/STEEDS.md section 1). Placeholder numbers, not balanced.
+# The weapon art is the Mint spec in src/; this file holds only numbers and references.
+
+[entry]
+key = "chaingun"
+type = "steed"
+name = "Chain-gun steed"
+
+[base]
+# Clone source; keeps its component set (ECOSYSTEM 2.5.1). A SteedType name, or
+# "probe:spit_ability" until the live probe picks a prefab that carries SpitSteedAbility
+# (research/STEED-PREFABS.md section 8). validate_packs.py --strict refuses the probe value.
+prefab = "probe:spit_ability"
+
+[look]
+# Decision 19: the vanilla warhorse body, recoloured by the game at runtime.
+body = "P1Warhorse"
+weapon_layer = "src/chaingun_weapon.toml"
+mount = "rider_offset_anchor"
+# Decision 24: off until the _RecolorA/B/C key rule is decoded.
+weapon_recolour = "off"
+
+[stats]
+# Multipliers of the base prefab's own serialized values (Steed fields, STEED-PREFABS.md section 4).
+run_speed = 0.9
+walk_speed = 0.95
+run_stamina_rate = 1.2
+
+[power]
+# P_steed in docs/design/DIFFICULTY.md section 3.
+power_weight = 8
+
+[ability]
+kind = "mounted_gun"
+weapon = "chain_gun"
+projectile = "chaingun_bullet"
+# Rounds per second. Must equal the emit keys per second of the weapon layer's fire sequence
+# (decision 25): src/chaingun_weapon.toml fires 2 rounds per 6 ticks at 30 Hz = 10.
+fire_rate = 10
+# Targeting range in game pixels (32 per unit).
+range_px = 192
+# Seconds of continuous fire before overheat, then seconds in overheat before spin-down.
+overheat_after_s = 4.0
+cool_s = 2.5

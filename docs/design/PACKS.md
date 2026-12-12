@@ -1,0 +1,174 @@
+# PACKS: the content pack schema (ECOSYSTEM step 3b)
+
+Status: schema, validator and sheet template built 2026-12-11; nothing in the game reads packs yet (that is `kmp-mod-content`, ECOSYSTEM 3c). Built from ECOSYSTEM.md §2.4-2.7 and §4 (mods 3-4), SPRITE-STUDIO.md §2.4-2.6 and §8.1, DECISIONS-2026-12-11.md items 19-25, and the dump facts in `research/STEED-PREFABS.md` (step 3a).
+
+Tools:
+- `python -I tools/validate_packs.py [PACK_DIR ...] [--strict] [--json]` checks every folder under `packs/` when given none. `--self-test` runs its fixture suite.
+- `python -I tools/gen_steed_sheet.py INPUT.toml -o OUT.png` writes an empty frame-sheet template (section 5). `--self-test` runs its checks.
+
+Both are single-file, standard-library Python, safe under `python -I`.
+
+**How these relate to Mint.** SPRITE-STUDIO §5 and §11 plan one Rust implementation (`kmp-mint` S6 critics, S5 spec skeleton, S8 export) and drop the Python names. These two tools are the **schema-level gate** that exists before Mint does. They define and enforce the file shapes, ids, references, timing and fire-rate rule that Mint must read and write. They are not the pixel critics: palette, near-copy hashes, `body_map` coverage, feet row and the 1x size budget need the catalog and stay Mint's job. When Mint's S6/S8 land, they must accept every pack this validator accepts and refuse every fixture in its self-test, or this document changes first.
+
+---
+
+## 1. Layout
+
+Two forms of the same pack:
+
+| Form | Where | Holds |
+|---|---|---|
+| **Source** (in git) | `packs/<id>/` | `mod.toml`, `content/*.toml`, `src/*.toml` (Mint spec sources, our own art as text). No PNGs (decision 22; `.gitignore` has `packs/**/*.png` and `packs/**/sprites/`) |
+| **Exported / installed** | `%LOCALAPPDATA%/kingdom-multiplayer/mods/<id>/` (ECOSYSTEM 2.7) | the same files plus `sprites/*.png` rendered by Mint's `pack_export` (S8) |
+
+- Only `mod.toml`, `content/`, `src/`, `sprites/` and an optional `README.md` may sit at the top level.
+- `content/` holds one `.toml` file per entry, and the file name equals the entry's `key`.
+- `src/` holds only `.toml` specs, each named by its `[asset] id`.
+- The validator checks PNGs only when `sprites/` exists.
+
+## 2. The TOML subset
+
+Packs are read in game by our own parser (`crates/kmp-loader/src/config.rs`), not a full TOML library, so packs use only what it reads:
+- `[section]` headers, dotted names allowed (`[sequence.fire]`); one `key = value` per line; bare keys only;
+- double-quoted strings without escaped quotes; integers, floats, `true` / `false`;
+- arrays on one line. In `mod.toml` and `content/` arrays may hold strings only. In `src/` (read by Mint, ours too) they may also hold integers (points, sizes, key ticks).
+
+The validator refuses all of the following: `[[array of tables]]`, inline tables, multi-line strings or arrays, single-quoted strings, dotted keys, and dates.
+
+This departs from SPRITE-STUDIO's sketches, which use `[[emit]]` and inline tables. Here repeated things are named sections (`[emit.muzzle_l]`, `[sequence.fire]`), and motion references are strings (`"clip:bomb_ready@loop"`). Before 3c the loader parser needs one addition for `src/`-derived data it reads at runtime: integer arrays.
+
+## 3. `mod.toml`
+
+Top-level keys, only the ECOSYSTEM §2.7 set, all enforced:
+
+| Key | Type | Rule |
+|---|---|---|
+| `id` | string | `[a-z][a-z0-9_-]*`, at most 48 characters; equals the pack folder name |
+| `name` | string | shown to players |
+| `version` | string | `MAJOR.MINOR.PATCH` |
+| `api` | int | pack API version; `1` |
+| `kind` | string | `"data"` for a pack (code mods are compiled in, ECOSYSTEM 2.1) |
+| `multiplayer` | string | `client_required`, `host_only` or `local_only` (there is no `client_only`) |
+| `dev` | bool | optional |
+| `affects_gameplay` | bool | optional |
+| `[dependencies]` | table | optional; `<mod id> = ">=X.Y.Z"` or `"=X.Y.Z"` |
+| `provides`, `contract`, `hooks_replace` | | code mods only; refused in a data pack |
+
+Any other key is an error (ECOSYSTEM 2.2 "fewer fields, all enforced").
+
+## 4. Content entries (`content/<key>.toml`)
+
+Every entry starts with:
+
+| `[entry]` | Rule |
+|---|---|
+| `key` | `[a-z][a-z0-9_]*`; unique in the pack; equals the file name |
+| `type` | `steed` or `projectile`. `critter`, `enemy`, `effect` and `building` are refused until mods 5-7 add them |
+| `name` | string |
+
+**Ids are never written in a pack.** `SteedType` values, fixed net ids, pool `syncID`s and prefab paths are derived on every peer from the sorted (mod id, content key) list (ECOSYSTEM 2.5.3). The validator refuses keys such as `steed_type`, `net_id`, `sync_id`, `pool_id`, `prefab_path` anywhere in a pack.
+
+### 4.1 `type = "steed"`
+
+| Table | Key | Rule |
+|---|---|---|
+| `[base]` | `prefab` | the clone source, whose component set the clone keeps (ECOSYSTEM 2.5.1): a `SteedType` name (STEED-PREFABS §1), or `"probe:spit_ability"` while a live probe still has to pick a prefab that carries `SpitSteedAbility`. The probe value is a warning, and an error under `--strict` (an export must resolve it) |
+| `[look]` | `body` | the `SteedType` whose vanilla frames show on screen (decision 19: `P1Warhorse`, recoloured by the game). It may differ from `prefab`: then 3c remaps the clone's sprites to the body's frames at runtime |
+| | `weapon_layer` | optional; `src/<asset>.toml`, a spec with `kind = "weapon_layer"` |
+| | `mount` | with a weapon layer: `rider_offset_anchor` or `passenger`; must match the spec's `[asset] mount` |
+| | `weapon_recolour` | with a weapon layer: must be `"off"` until the `_RecolorA/B/C` key rule is decoded (decision 24; 3a could not decode it from code) |
+| `[stats]` | float fields | **multipliers** of the base prefab's own value, in (0, 10]: `walk_speed`, `run_speed`, `forest_speed_multiplier`, `walk_stamina_rate`, `run_stamina_rate`, `glide_stamina_rate`, `stand_stamina_rate`, `reserve_stamina`, `rearing_duration`, `rearing_cooldown`, `eat_duration`, `well_fed_duration`, `tired_duration`, `wander_range` (the `Steed` fields of the same name in camelCase, STEED-PREFABS §4) |
+| | bool fields | set directly: `can_eat`, `only_eats_at_night`, `attracts_deer` |
+| `[power]` | `power_weight` | number >= 0; the steed's `P_steed` term in DIFFICULTY.md §3 |
+| `[ability]` | `kind` | optional table; a first-party ability kind, `mounted_gun` only for now |
+
+Multipliers are used because the base values live in prefab data the dump does not hold; a multiplier stays right on whatever base the probe picks.
+
+**`[ability] kind = "mounted_gun"`** (ECOSYSTEM mod 4):
+
+| Key | Rule |
+|---|---|
+| `weapon` | `chain_gun`, `artillery` or `missile_rack`; fixes the sequences the weapon layer must have (section 6) |
+| `projectile` | content key of a `projectile` entry in the same pack |
+| `fire_rate` | rounds per second, > 0. **Must equal the emit keys per second of the weapon layer's fire sequence** (decision 25), checked as exact fractions: emits x `tick_hz` / `length_ticks` (a float is read by its decimal spelling, so `10.0` equals `10` and `9.99` does not). A one-shot fire sequence is not cross-checked (a warning) |
+| `range_px` | whole game px (32 per unit), > 0 |
+| `overheat_after_s`, `cool_s` | chain gun: seconds of continuous fire before overheat, then seconds in overheat before `spin_down`; > 0 |
+| `reload_s`, `splash_px` | reserved for artillery and missiles; read when those weapons are built |
+
+Spin-up and spin-down time are not numbers here: they are the lengths of the `spin_up` and `spin_down` sequences, so art and behaviour cannot disagree.
+
+### 4.2 `type = "projectile"`
+
+| Table | Key | Rule |
+|---|---|---|
+| `[base]` | `prefab` | `arrow` (one rotated sprite, 8x4 class) or `fire_arrow` (own 4-key loop) (SPRITES.md §4) |
+| `[look]` | `sprite` | `src/<asset>.toml` with `kind = "projectile"` |
+| `[stats]` | `hit_damage`, `perfect_damage_multiplier` | whole numbers >= 0 (`Arrow` int fields) |
+| | `can_bounce` | bool |
+
+## 5. Frame map and sheet template
+
+A **frame map** says how many drawings each state needs and on what canvas:
+- for a vanilla body it is a `[frame_map]` file: `canvas = [w, h]`, `pivot = [x, y]` and `[frame_map.rows]` with `state = drawings`. `tools/frame_maps/warhorse.toml` holds the warhorse census numbers (idle 15, walk 8, eat 14, gallop 12, rearing 13 on 64x64, pivot 32,0);
+- for our own asset it is the spec itself: one row per `[sequence.<state>]`, one cell per key, canvas and pivot from `[asset]`.
+
+`gen_steed_sheet.py` turns either into an empty template PNG:
+- rows in file order; each cell is the canvas size and transparent;
+- a 1 px opaque grey gutter around every cell; slots past a row's count are filled with gutter;
+- one magenta pixel on each cell's pivot (+y up from the cell's bottom-left).
+
+The size is `cols x (w + 1) + 1` by `rows x (h + 1) + 1`, and the same input gives the same bytes. The template is a guide and is never committed or shipped. In an exported pack, a `sprites/<asset>.png` sheet must have exactly the size its spec's frame map gives; the validator checks that, plus 8-bit RGBA, non-interlaced, and binary alpha (no anti-aliasing).
+
+SPRITE-STUDIO S5 later replaces this template with a spec skeleton from the donor (key times, anchors, targets). The frame-map shape stays the input both read.
+
+## 6. Mint spec sources (`src/<asset>.toml`): the part the validator checks
+
+Mint (S7) owns the full spec: parts, variants, palette, patches, rig and review. The validator checks only what is decidable without art, and lets Mint's own tables (`parts`, `palette`, `targets`, `patches`, `rig`, `body_map`, `review`) through unchecked.
+
+| Table | Key | Rule |
+|---|---|---|
+| `[asset]` | `id` | equals the file name |
+| | `kind` | `weapon_layer`, `projectile`, `effect`, `body`; must match what the entry expects |
+| | `ppu` | `32` only (CLAUDE.md pixel scale) |
+| | `canvas` | `[w, h]`, positive, at most 256 |
+| | `pivot` | `[x, y]` inside the canvas; game px, +x forward, +y up from the bottom-left (SPRITE-STUDIO 2.5) |
+| | `mount` | weapon layer: `rider_offset_anchor` or `passenger` |
+| | `donor` | name of the vanilla sprite or prefab measured for targets; without it `[references]` is required |
+| `[references]` | `scale`, `colour`, `motion` | each a non-empty string array (SPRITE-STUDIO 2.4). Motion entries are `code:<name>[@role]` or `clip:<name>[@role]` |
+| `[runtime]` | `recolour` | `"off"` only, until the key rule is decoded (decision 24) |
+| any | `filter`, `filter_mode`, `mipmaps` | refused: sprites are always point-filtered with no mipmaps |
+| `[sequence.<state>]` | `loop` | bool |
+| | `tick_hz` | a game frame rate: 4, 6, 8, 10, 12, 15, 30 or 60 (key intervals are whole multiples of the game's frame times) |
+| | `length_ticks` | > 0; the sequence lasts `length_ticks / tick_hz` s |
+| | `keys` | whole ticks, starting at 0, strictly increasing, all before `length_ticks` |
+| | `emit` | one name per key (`""` = none); each a defined `[emit.<name>]` |
+| `[emit.<name>]` | `role` | `muzzle`, `exhaust`, `shell`, `vent`, `flash` |
+| | `part`, `at`, `dir` | part name; `at` whole layer px from the part's pivot; `dir` whole numbers, not (0, 0) |
+
+**Per weapon** (SPRITE-STUDIO 2.5), required sequences with loop flags, and the emit role of the fire keys:
+
+| Weapon | Sequences | Fire sequence: role |
+|---|---|---|
+| `chain_gun` | `rest` L, `spin_up` 1, `fire` L, `spin_down` 1, `overheat` L | `fire`: `muzzle`, alternating between exactly two points (`muzzle_l`, `muzzle_r`) |
+| `artillery` | `rest` L, `brace` 1, `fire` 1, `reload` 1 | `fire`: `shell` |
+| `missile_rack` | `rest` L, `rack_raise` 1, `launch` 1, `rack_lower` 1, `reload` 1 | `launch`: `exhaust` |
+
+Where the emit point becomes a world position is mod 4 work. The dump shows that `ArrowAttack.FireArrow` takes its origin from the `source` GameObject's position plus the asset's `_arrowOriginOffset`, mirrored toward the target, and that spit spawns at the ability's Transform plus `_spitOffset` (STEED-PREFABS §5-6). Neither has a separate fire-origin Transform.
+
+## 7. The example pack: `packs/steeds-extra/`
+
+A placeholder, filled in for the chain-gun steed with numbers only and no art:
+- `mod.toml`: `client_required`, depends on `content >=0.1.0`.
+- `content/chaingun.toml`: steed; `[base] prefab = "probe:spit_ability"` (unresolved, see below); `[look] body = "P1Warhorse"` with the weapon layer on the rider anchor, recolour off; speed and stamina multipliers; `power_weight = 8`; `mounted_gun` chain gun, `fire_rate = 10`, `range_px = 192`, overheat after 4 s, cool 2.5 s. All placeholder numbers, not balanced.
+- `content/chaingun_bullet.toml`: projectile from `arrow`, `hit_damage = 1`.
+- `src/chaingun_weapon.toml`: weapon layer canvas 32x16, pivot (8, 0). References are the hammer and bow gallop items for scale, catapult, bomb and barrel for colour, and ballista, bomb, coin and flicker loops for motion. The five chain-gun sequences: `fire` is 4 keys over 6 ticks at 30 Hz, emitting `muzzle_l` and `muzzle_r` once each, so 2 rounds per 0.2 s = 10 per second, matching `fire_rate`. Emit points are `muzzle_l`, `muzzle_r` and `vent`.
+- `src/chaingun_bullet.toml`: projectile 8x4, pivot (4, 2), donor `arrow`.
+
+`python -I tools/validate_packs.py` passes it with one warning (the probe value). `--strict` fails it until the probe is resolved.
+
+## 8. Open
+
+- **Which prefab the chain gun clones.** Decision 19 keeps the warhorse look, but mod 4 wants a clone that carries `SpitSteedAbility`. The asset research lists `BuffUnitsSteedAbility` on the warhorse, not spit. Either clone a spit steed and remap its frames to the warhorse body (frame counts and Transform bindings of the two controllers must then fit, SPRITE-STUDIO §8), or clone the warhorse and fire from our own code without the spit ability. A live `GetComponentsInChildren` probe in 3c/mod 4 decides, and the pack's `[base] prefab` then gets a `SteedType` name.
+- **Loader parser.** It needs integer arrays before 3c reads `src/`-derived data at runtime.
+- **The recolour key rule** (`_RecolorA/B/C`) is not in code; it needs a live read. Until then weapon-layer recolour stays `"off"`.
+- **Mint takes over.** When `kmp-mint` S6/S8 exist they implement this schema in Rust; these Python tools then become thin wrappers or are retired, with their self-test fixtures moved into Mint's tests.

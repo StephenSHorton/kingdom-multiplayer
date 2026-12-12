@@ -1,0 +1,13 @@
+# Pack manifest (docs/design/PACKS.md section 2). Placeholder pack: numbers only, no art yet.
+id = "steeds-extra"
+name = "Extra steeds"
+version = "0.1.0"
+api = 1
+kind = "data"
+multiplayer = "client_required"
+dev = false
+affects_gameplay = true
+
+[dependencies]
+# The first-party content mod reads packs and owns the mounted_gun ability kind (ECOSYSTEM 3c, mod 4).
+content = ">=0.1.0"

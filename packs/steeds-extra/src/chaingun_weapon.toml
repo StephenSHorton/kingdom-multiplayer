@@ -1,0 +1,79 @@
+# Mint spec source for the chain-gun weapon layer (SPRITE-STUDIO section 2). Placeholder:
+# timing, emit points and references only. Parts, variants and pixels are drawn later
+# through Mint (S7); rendered PNGs are built on export and never committed (decision 22).
+
+[asset]
+id = "chaingun_weapon"
+kind = "weapon_layer"
+ppu = 32
+# Layer canvas in game px (width, height) and pivot (+x forward, +y up, from the bottom-left).
+canvas = [32, 16]
+pivot = [8, 0]
+mount = "rider_offset_anchor"
+
+[references]
+# Donorless asset: scale, colour and motion references are required (SPRITE-STUDIO 2.4).
+scale = ["rulers:player_armour_king_hammer_back_gallop_greece", "rulers:player_armour_king_bow_back_gallop_greece"]
+colour = ["objects:catapult_frame", "objects:bomb_main", "objects:oil_barrel_idle"]
+motion = ["code:Ballista.reloadFrames@recoil", "clip:bomb_ready@loop", "clip:coin_spin@spin", "clip:bomb_flickering_highlight@flicker"]
+
+[runtime]
+recolour = "off"
+
+# Sequences: the mounted_gun state ids for a chain gun (SPRITE-STUDIO 2.5). Key times are
+# whole ticks of 1/tick_hz s; emit lists the emit point fired on each key ("" = none).
+
+[sequence.rest]
+loop = true
+tick_hz = 12
+length_ticks = 12
+keys = [0]
+emit = [""]
+
+[sequence.spin_up]
+loop = false
+tick_hz = 15
+length_ticks = 8
+keys = [0, 2, 4, 6]
+emit = ["", "", "", ""]
+
+[sequence.fire]
+loop = true
+tick_hz = 30
+length_ticks = 6
+keys = [0, 1, 3, 4]
+emit = ["muzzle_l", "", "muzzle_r", ""]
+
+[sequence.spin_down]
+loop = false
+tick_hz = 15
+length_ticks = 8
+keys = [0, 2, 4, 6]
+emit = ["", "", "", ""]
+
+[sequence.overheat]
+loop = true
+tick_hz = 8
+length_ticks = 8
+keys = [0, 4]
+emit = ["vent", ""]
+
+# Emit points (SPRITE-STUDIO 2.6): layer px relative to the part's pivot, whole-number direction.
+
+[emit.muzzle_l]
+role = "muzzle"
+part = "barrel_l"
+at = [19, 3]
+dir = [1, 0]
+
+[emit.muzzle_r]
+role = "muzzle"
+part = "barrel_r"
+at = [19, 1]
+dir = [1, 0]
+
+[emit.vent]
+role = "vent"
+part = "housing"
+at = [6, 8]
+dir = [0, 1]

@@ -9,3 +9,6 @@ target/
 tools-dl/
 dist/
 __pycache__/
+# Rendered pack art is built on export, never committed (decision 22)
+packs/**/*.png
+packs/**/sprites/
