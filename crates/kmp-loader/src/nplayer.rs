@@ -550,7 +550,7 @@ impl NpNet {
                 let (a, b) = id_window(fslot, self.cap_or_default());
                 if id < a || id > b {
                     self.st.id_window_violations += 1;
-                    if self.st.id_window_violations <= 5 {
+                    if m[0] == 111 && self.st.id_window_violations <= 5 {
                         warn!("np: slot {fslot} made a pooled object under id {id}, outside its window {a}..={b}; not relayed");
                     }
                     continue;
