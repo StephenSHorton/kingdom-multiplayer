@@ -97,7 +97,7 @@ content packs (data only, drop-in folders):
 
 ### 2.5 Sync-safety rule for content in co-op
 1. **Same components, data-only edits.** A content clone keeps its base prefab's component set and order. Never add or remove `IRPCable` components; CRPC function ids are list indices from `CRPCHeader.RegisterComponents`.
-2. **One mods hash, in HELLO.** `mods_hash = sha256(sorted (mod id, version, content hash, id assignments))` over every `client_required` mod. It goes in kmp-net HELLO next to `proto`, `game_build_hash` and `mod_version`, and in the Steam lobby data (`kmp_mods`). A mismatch is refused before any game byte flows, with a new reject reason `Mods` that lists the differences by name. `local_only` mods are not in it.
+2. **One mods hash, in HELLO.** `mods_hash = sha256(sorted (mod id, version, content hash, id assignments))` over every `client_required` mod. It goes in kmp-net HELLO next to `proto`, `game_build_hash` and `mod_version`, and in the Steam lobby data (`kmp_mods`). A mismatch is refused before any game byte flows, with a new reject reason `Mods` that lists the differences by name. `local_only` mods are not in it. (Built 2026-12-12 as `ModsMismatch` over (id, version) of every mod that is on except debug; content hash and id assignments are not in it yet, and there is no `local_only` class yet.)
 3. **One id allocation rule for all four id spaces.** Every peer builds ids from the sorted (mod id, content key) list, in order, so the hash guarantees they match:
    - `SteedType` values: a mod range above `Total` (for example 100+);
    - fixed net ids for steeds: **one per player slot per steed type**, from a mod block **below 700** (candidate 100-699, must be probed free). 800-899 is N-player's P3+ block, and 700-799 is reserved as its extension (N-PLAYER.md §2.2), so content never takes 700-899;
@@ -105,7 +105,7 @@ content packs (data only, drop-in folders):
    - pool name keys / prefab paths: `kmp:<mod>/<key>`.
 4. **Custom steeds plug into the N-player steed id scheme.** `nplayer.rs` already hooks `NetworkPostbox.SteedTypeToCode` and remaps P2's default horse for slot >= 2 (`sigma`). Special steeds for P3+ are still open there (N-PLAYER.md §3.5). The content mod's `SteedTypeToCode` handler and that per-slot remap must be one mechanism in the multiplexer chain, not two hooks fighting.
 5. **Host authority.** Damage, kills, spawns and firing run on the host. Clients see results through the game's own replication (pool spawns, soft-sim velocity) or a mod net channel.
-6. **Mod net channels:** two fixed app kinds, `MOD_RELIABLE` (35) on BULK and `MOD_STATE` (36) on STATE. Built (R7) with a `mod id str` header instead of the planned `mod_channel u16` index: while mismatched mod lists are allowed in one session, indices from each peer's sorted list would not agree. Mod traffic never rides GAME.
+6. **Mod net channels:** two fixed app kinds, `MOD_RELIABLE` (35) on BULK and `MOD_STATE` (36) on STATE. Built (R7) with a `mod id str` header instead of the planned `mod_channel u16` index (chosen while mismatched lists were still allowed; since 2026-12-12 they are refused, so an index would now agree, but the string header stays). Mod traffic never rides GAME.
 7. **Settings tagged `sim` or `client`.** Sim settings come from the host for the session. Mod toggles are locked during a session.
 8. **A sync lint from the first host-only hook** (pitt `fx_sink_lint`): each host-only or gated hook is listed with what client feedback it hides, and stale allowlist entries fail.
 

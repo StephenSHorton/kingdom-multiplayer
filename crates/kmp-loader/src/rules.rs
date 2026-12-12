@@ -923,6 +923,9 @@ fn cmd_wavecalc(req: &Json) -> Json {
         _ => vec![1, 2, 3, 4, 6, 8],
     };
     unsafe {
+        if let Some(r) = crate::debug::refuse_on_client(rt, "wavespawn") {
+            return r;
+        }
         let Some(em) = managers_field(rt, "enemies") else { return err("Managers.enemies is null") };
         let Some(wave) = pick_wave(rt, em, req.str("name")) else { return err("no wave found") };
         let prev = crate::players::players().wave_override();
@@ -988,6 +991,9 @@ fn cmd_crownloss(req: &Json) -> Json {
     let Some(slot) = req.num("slot").map(|v| v as u8) else { return err("need slot") };
     let phase = req.str("phase").unwrap_or("drop");
     unsafe {
+        if let Some(r) = crate::debug::refuse_on_client(rt, "crownloss") {
+            return r;
+        }
         if session().is_none() {
             return err("not a kmp host with a caught-up client");
         }

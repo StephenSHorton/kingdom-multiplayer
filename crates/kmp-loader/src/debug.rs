@@ -303,6 +303,14 @@ unsafe fn role(rt: &Runtime) -> Role {
     }
 }
 
+/// For `host_only` commands outside this mod: `Some(not_host reply)` on a co-op client.
+pub(crate) unsafe fn refuse_on_client(rt: &Runtime, what: &str) -> Option<Json> {
+    match role(rt) {
+        Role::Client => Some(fail("not_host", format!("{what} changes the world: run it on the host (this game is a client)"))),
+        _ => None,
+    }
+}
+
 /// World-changing commands: solo or host, else a `not_host` / `not_in_game` reply.
 unsafe fn need_authority(rt: &Runtime, what: &str) -> Result<Role, Json> {
     match role(rt) {
