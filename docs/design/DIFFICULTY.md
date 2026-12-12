@@ -655,6 +655,9 @@ Built in `crates/kmp-loader/src/director.rs` as the `director` mod, inside the l
 - **Boss levels**: the `Instantiate` postfix pops one bought level per vanilla Boss, KillerBoss or GauntletBoss in spawn order. It calls `SetStartingLevel(level + add)` and keeps the old level in a side table, restored when the boss's GameObject goes inactive (pooled) or the boss spawns again.
 - **Outcome (§4.3)**: two dawn snapshots give units lost and built wall segments lost. Coins stolen and buildings lost are logged as null (not measured yet), and crowns dropped is 0.
 - **D7**: the VeryHard row is the `DifficultyData` in `BiomeHolder._difficultyLevels` with `difficultyLevel` 4. Its 12 numeric fields are copied onto the campaign's row, and its 3 multipliers onto `EnemyManager`'s copies. Each field is saved once on an undo list and restored on exit; a destroyed `EnemyManager` is skipped, because its successor reads the restored asset. `CampaignSaveData.difficultyLevel` is never written.
-- **Sidecar key**: `c<realStartDateTime>-b<biomeIndex>`. `realStartDateTime` is a day-of-year number, so a slot restarted on the same day finds the old file. The stale guard treats a file as another campaign's when it holds a later reign, or the same reign more than 3 nights ahead.
+- **Sidecar key**: `c<realStartDateTime>-b<biomeIndex>`. `realStartDateTime` is a day-of-year number, so the file also stores a fingerprint: island 0's `IslandSaveData.realStartDateTime`.
+  - The file is treated as another campaign's when the fingerprints differ (both known), when it holds a later reign, or when it is in the same reign more than 3 nights ahead.
   - A new reign (`CampaignSaveData.reign` going up) restarts the night counter.
-  - State is written at opt-in, at every dawn plan, and after a game save (the save-completed hooks did not fire in rig profiles).
+  - State is written at opt-in, at every dawn plan, and with every game save (`GlobalSaveData.SaveAsync` hook in `sidecar.rs`).
+  - A night already planned before a reload gets the product only, never a second plan.
+- **Roll seed**: a dawn dry run seeds the remainder roll with the night it prices (`dry_scope(side, n)`), so the dusk build of the same night rolls the same.

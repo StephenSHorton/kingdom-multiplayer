@@ -433,9 +433,12 @@ INSTALL STATE: game folder `version.dll` = sha256 97004c3c82feddec1961e5ddf5b9d9
   - D5, degraded path (§5.1, while D6 is unbuilt): a new kind is appended as its base kind and the difference is refunded. Conversions and elites are refunded in full and logged (`degraded`). `entity_cap` is respected through `entity_room`.
   - D7: the VeryHard `DifficultyData` dials are copied in memory onto the campaign's row and the 3 `EnemyManager` copies, with an undo list. `difficultyLevel` is never written. The undo runs on campaign exit, when the campaign is not opted in, on a client and on a campaign change. The tier is locked in the sidecar. Unlocks are kept in `<home>/sidecar/director/profile.json` (CurrentLand going up counts as a clear), and opting in to a locked tier is refused unless `force_tier` is set.
   - D8: `<home>/director.jsonl` gets plan, wave and outcome lines with the §9.2 fields; non-finite values are logged as null. ctl `director {set, dump_plan, probe, force_power, replan}`; `wavecalc {players, director:{n?, tier?, power?}}` is a dry run.
-- `crates/kmp-loader/src/sidecar.rs` (core R4b): files at `<home>/sidecar/<mod>/<key>.json`. Names must match `[A-Za-z0-9_-]{1,64}` and writes are atomic (tmp + rename). It hooks `CloudSaveManager.OnFilerFileSaved{NoCloud,WithCloud}` and runs mod flushers after a game save. The campaign key is `c<realStartDateTime>-b<biome>`. **`realStartDateTime` is a day of year (346 on 12-12), not a time**, so a stale-sidecar guard compares reign and night with 3 nights of slack. The director also writes at every dawn plan.
+- `crates/kmp-loader/src/sidecar.rs` (core R4b): files at `<home>/sidecar/<mod>/<key>.json`. Names must match `[A-Za-z0-9_-]{1,64}` and writes are atomic (tmp + rename).
+  - It hooks `GlobalSaveData.SaveAsync` (where `ProgramDirector`'s save and `Game.TriggerSave` start) and runs mod flushers right after it. `CloudSaveManager.OnFilerFileSaved*` were tried first and never fired: they are subscribed only while cloud callbacks are on.
+  - The campaign key is `c<realStartDateTime>-b<biome>`. **`realStartDateTime` is a day of year (346 on 12-12), not a time**, so the sidecar also stores a fingerprint: island 0's `IslandSaveData.realStartDateTime` (DateTime ticks). A different fingerprint, a later reign, or the same reign more than 3 nights ahead means the file belongs to another campaign; it is replaced and not opted in (unless `opt_in_new` applies).
+  - The director writes at opt-in, at every dawn plan and with every game save. A night already planned before a reload is not planned again.
 - kmp-rig `launch --extra-toml <file>` appends a file to every instance's kmp.toml (rig runs only; it is how the director was turned on).
-- Tests: kmp-loader 135, kmp-rig 19, kmp-director unchanged. Contract 428 ok; overlap PASSED.
+- Tests: kmp-loader 136, kmp-rig 19, kmp-director 45 (40 + 5 parity, unchanged). Contract 429 ok; overlap PASSED.
 - LIVE solo run-1797069141 (first build b3e4743c, director on, opt_in_new):
   - Opt-in at day 1; VeryHard override wrote 15 fields (Normal campaign; VeryHard regular 2.0, boss 1.1).
   - Night 1 plan: vanilla 4+4 (Normal was 2+2 in the probe), and both builds matched.
@@ -445,16 +448,27 @@ INSTALL STATE: game folder `version.dll` = sha256 97004c3c82feddec1961e5ddf5b9d9
   - `wavecalc director` at N 1/2/3/4/6 gave vanilla 18/18/22/27/27 per side; the cap held at N >= 4, and `rules_add_scaled` stayed 0.
   - The game's debug day skip re-fires the skipped days' ScheduleWave events on the target day (about 19 day-12 builds). The director logs them as "product only" and does not plan them.
 - LIVE 2-instance run-1797069881 (loader 1f937e8a, director on, `drive.py join 2`): host plans at N 2 for nights 1, 10, 11 and 12. Every build matched the plan, and the appends landed (night 10: 12+1 per side). The client's director stayed inactive ("co-op client: the host plans"), and its own pre-join override was undone. `counts 2`: exc 0, inpool 0, kmpERR 0 on both.
+- LIVE seeded solo run-1797071251 (loader f7c99da9 = final code minus the save hook; profile seeded from `profiles-seed/rig0-Release-global-v35`: island 5, reign day 158, director mod on, no `opt_in_new`):
+  - D4 with real buildings: walls `[5,5,5,5,5]`, towers up to 5, 8 ballistas, 1 catapult, 43 archers. P_army 95.4, P_def 111, P 206.4. Pikemen set = live = 5, and workers set = live = 9. The fingerprint was readable (08df57ff...).
+  - ctl: before opt-in it was inactive ("campaign not opted in"). `set:{tier:3}` was then accepted, because no campaign tier was locked yet. `set:{opt_in:true}` at Blackwater answered not_supported ("Blackwater is locked: clear island 3 on Gloam first"). `set:{tier:0}` + `opt_in` was ok. After that, `set:{tier:3}` answered not_supported ("the tier is locked for this campaign").
+  - The VeryHard override wrote 14 fields on a Hard (3) campaign.
+  - Night 158: vanilla 81 [Boss 1, ToughTroll 16, TrollWeak 64]. The Boss took the seeded remainder roll (curve 1 x 1.1, rolled 1, passed 1.25). Planned = actual, and 7 appends landed (88). `appended_spawned` 7.
+  - Night 159: `force_power 900` + `replan` bought boss levels [1, 1]. Both side builds matched (81 each). "Boss levelled 0 -> 1 (+1)" twice; at dawn one was "pooled boss restored to level 0" (`boss_restored` 1). Outcome: units_lost 2, stress 2. Player.log exceptions: 0.
+- LIVE seeded solo run-1797074102 (final loader 8d46c8cf): ctl opt-in, then `Game.TriggerSave` wrote the save (global-v35 747329 bytes). Log: "sidecar: game save #1 (GlobalSaveData.SaveAsync); flushing sidecars"; `sidecar_saves_seen` 1; campaign no longer dirty. Exceptions: 0.
 - LIVE 3-instance regression run-1797070546 (loader 1f937e8a, director OFF):
   - `mods` shows director disabled with 0 links, and ctl `director` is unknown. Wavecalc Debug gives 20/20/22/32/39/39 (unchanged).
   - `drive.py join 3`. Client 1 took 12 camp coins and dropped 2 next to client 2, which picked both up (c10 / c2, the same on all 3 instances).
   - `counts 3`: exc 0 and kmpERR 0 on all, and inpool 0 on the host. Client i2 inpool 2: the known "Coin already in pool" from the 12-11 note above, present on master.
+- LIVE final 3-instance regression run-1797074552 (final loader 8d46c8cf, director OFF):
+  - `mods` shows director disabled, and ctl `director` is unknown. Wavecalc Debug gives 20/20/22/32/39/39.
+  - `drive.py join 3`. Client 1 took 12 camp coins and dropped 2 next to client 2, which picked both up (c10 / c2 on all 3).
+  - `counts 3`: exc 0 and kmpERR 0 on all, and inpool 0 on the host. Client i2 inpool 2 is the known item.
 - Isolation, every run: registry restored, audio peak 0, no game left, Steam version.dll a647d4d7 before and after.
 - Open:
-  - The save-completed hooks never fired in rig profiles: a fresh test profile wrote no save at all over 17 in-game days, even after `Game.TriggerSave` with `CanSave` true. The dawn write is the path that works.
-  - Sidecar reload was proven by unit test only.
-  - Catapult spawned by `debug.spawn` read 0 (a bare instance; possibly an inactive object).
+  - Sidecar reload was proven by unit test only: a rig run has its own home, so a second launch cannot see the first run's sidecar, and the rig has no go-to-menu-and-continue.
+  - A catapult spawned by `debug.spawn` read 0 on a fresh campaign (a bare instance); the seeded campaign's own catapult read 1.
   - `appended_spawned` is low after `set_time` jumps (the night is skipped before every enemy spawns).
-  - The bank grows with degraded-purchase refunds until D6 exists (night 16 bank 92).
-  - Walls, ballistas and boss levels have not been read live with non-zero values (none were built, and no vanilla boss came in these nights).
+  - The bank grows with degraded-purchase refunds until D6 exists (fresh night 16: bank 92; seeded night 159: 277).
   - The client's view of the appended enemies was not counted.
+  - Coins stolen and buildings lost are not measured (logged as null).
+  - During a lock wait, the 12-12 seeded script once sent `director` (unknown there) and `invoke Managers.game TriggerSave` to another agent's run (`kmp-rig cmd` targets the current run). The scripts now stop unless their own launch is ready.
