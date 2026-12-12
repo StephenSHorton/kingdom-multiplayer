@@ -1,0 +1,16 @@
+# Coinfall writ #13 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "harvest_feast"
+number = 13
+name = "Harvest Feast"
+tier = "gem"
+scope = "kingdom"
+banner = "sheaf"
+text = "The first dawn of autumn, every field bursts."
+set = "launch"
+
+[effect_1]
+verb = "on_event"
+event = "season_autumn"
+action = "empower_farmland"
+target = "all"

@@ -1,0 +1,25 @@
+# Coinfall writ #18 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "quick_mortar"
+number = 18
+name = "Quick Mortar"
+tier = "copper"
+scope = "kingdom"
+banner = "bastion"
+text = "Builders build and mend faster."
+set = "launch"
+
+[effect_1]
+verb = "field_mul"
+class = "Worker"
+field = "workSpeedMultiplier"
+value = 1.3
+reapply = ["OnEnable", "Character.Promote"]
+
+[effect_2]
+verb = "field_mul"
+class = "Wall"
+field = "repairRate"
+value = 1.5
+reapply = ["OnEnable", "PayableUpgrade.OnPayableUpgraded"]
+

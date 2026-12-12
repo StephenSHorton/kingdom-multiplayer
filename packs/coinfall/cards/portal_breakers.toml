@@ -1,0 +1,18 @@
+# Coinfall writ #41 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "portal_breakers"
+number = 41
+name = "Portal Breakers"
+tier = "copper"
+scope = "kingdom"
+banner = "bounty"
+text = "Knights hit portals harder."
+set = "launch"
+
+[effect_1]
+verb = "field_mul"
+class = "Knight"
+field = "_portalDamage"
+value = 1.5
+reapply = ["OnEnable", "Character.Promote"]
+

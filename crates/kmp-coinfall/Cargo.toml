@@ -1,0 +1,17 @@
+[package]
+name = "kmp-coinfall"
+version = "0.1.0"
+edition = "2021"
+description = "Coinfall (the draft-a-writ mode): card schema, validator and draft engine. Pure Rust, no game code."
+license = "MIT"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "coinfall-sim"
+path = "src/bin/coinfall-sim.rs"
+
+[dependencies]
+# Intentionally none: std only.

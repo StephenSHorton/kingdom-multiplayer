@@ -1,0 +1,18 @@
+# Coinfall writ #11 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "another_acre"
+number = 11
+name = "Another Acre"
+tier = "copper"
+scope = "kingdom"
+banner = "sheaf"
+text = "Each farmhouse tills one more field."
+set = "launch"
+
+[effect_1]
+verb = "field_add"
+class = "Farmhouse"
+field = "maxFarmlands"
+value = 1
+reapply = ["OnEnable", "PayableUpgrade.OnPayableUpgraded"]
+

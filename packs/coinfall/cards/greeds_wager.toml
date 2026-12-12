@@ -1,0 +1,24 @@
+# Coinfall writ #61 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "greeds_wager"
+number = 61
+name = "Greed's Wager"
+tier = "greedmark"
+scope = "kingdom"
+text = "Tonight Greed surges. Lose no wall and a Crown screen waits at dawn."
+set = "launch"
+
+[effect_1]
+verb = "director_event"
+kind = "forced_surge"
+nights = 1
+
+[effect_2]
+verb = "on_event"
+event = "day_start"
+condition = "no_wall_lost"
+once = true
+action = "open_screen"
+tier = "crown"
+who = "crew"
+waive_gates = true

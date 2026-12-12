@@ -1,0 +1,25 @@
+# Coinfall writ #19 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "muster_horn"
+number = 19
+name = "Muster Horn"
+tier = "gem"
+scope = "kingdom"
+banner = "bastion"
+text = "Knights lead more men."
+set = "launch"
+
+[effect_1]
+verb = "field_add"
+class = "Knight"
+field = "_numAdditionalChargeFollowers"
+value = 2
+reapply = ["OnEnable", "Character.Promote"]
+
+[effect_2]
+verb = "field_add"
+class = "Knight"
+field = "_maxArchers"
+value = 1
+reapply = ["OnEnable", "Character.Promote"]
+

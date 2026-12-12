@@ -1,0 +1,24 @@
+# Coinfall writ #20 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "oath_of_spear_and_shield"
+number = 20
+name = "Oath of Spear and Shield"
+tier = "crown"
+scope = "all"
+banner = "bastion"
+text = "The old gods of knight and pike wake."
+set = "launch"
+gate = "bastion>=3 or statue:knight"
+
+[effect_1]
+verb = "deity"
+deities = ["knight", "pike"]
+statue_buff = true
+
+# When both gods already wake: knights slash faster instead.
+[effect_1_fallback]
+verb = "field_mul"
+class = "Knight"
+field = "_slashCooldown"
+value = 0.8
+reapply = ["OnEnable", "Character.Promote"]

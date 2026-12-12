@@ -1,0 +1,25 @@
+# Coinfall writ #12 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "keen_sickles"
+number = 12
+name = "Keen Sickles"
+tier = "copper"
+scope = "kingdom"
+banner = "sheaf"
+text = "Farmers work faster."
+set = "launch"
+
+[effect_1]
+verb = "field_mul"
+class = "Farmer"
+field = "_farmTime"
+value = 0.75
+reapply = ["OnEnable", "Character.Promote"]
+
+[effect_2]
+verb = "field_mul"
+class = "Farmer"
+field = "_forageTime"
+value = 0.75
+reapply = ["OnEnable", "Character.Promote"]
+

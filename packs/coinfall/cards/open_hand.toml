@@ -1,0 +1,23 @@
+# Coinfall writ #29 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "open_hand"
+number = 29
+name = "Open Hand"
+tier = "copper"
+scope = "personal"
+banner = "saddle"
+text = "You pay faster."
+set = "launch"
+
+[effect_1]
+verb = "field_mul"
+class = "Player"
+field = "timeBetweenCoins"
+value = 0.6
+
+[effect_2]
+verb = "field_mul"
+class = "Player"
+field = "timeBeforeTransaction"
+value = 0.6
+

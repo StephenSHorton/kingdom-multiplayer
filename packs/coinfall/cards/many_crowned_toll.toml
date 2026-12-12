@@ -1,0 +1,24 @@
+# Coinfall writ #62 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "many_crowned_toll"
+number = 62
+name = "Many-Crowned Toll"
+tier = "greedmark"
+scope = "kingdom"
+text = "Greed hungers for a crowded realm."
+set = "launch"
+
+[effect_1]
+verb = "on_event"
+event = "picked"
+action = "open_screen"
+tier = "crown"
+who = "everyone"
+waive_gates = true
+
+# The same at every crew size (AUGMENTS §2.7).
+[effect_2]
+verb = "director_event"
+kind = "night_mult"
+mult = 1.15
+until = "island"

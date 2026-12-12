@@ -1,0 +1,27 @@
+# Coinfall writ #66 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "bowyers_charter"
+number = 66
+name = "Bowyer's Charter"
+tier = "crown"
+scope = "kingdom"
+banner = "yew"
+text = "The realm's bowyers answer to the crown."
+set = "launch"
+gate = "yew>=3 or statue:archer"
+
+[effect_1]
+verb = "field_add"
+class = "Archer"
+field = "perfectArrowProbability"
+value = 0.2
+cap = "perfect_arrow"
+reapply = ["OnEnable", "Character.Promote"]
+
+[effect_2]
+verb = "field_mul"
+class = "Archer"
+field = "shootRange"
+value = 1.15
+reapply = ["OnEnable", "Character.Promote"]
+

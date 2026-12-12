@@ -1,0 +1,20 @@
+# Coinfall writ #37 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "hand_me_downs"
+number = 37
+name = "Hand-Me-Downs"
+tier = "gem"
+scope = "kingdom"
+banner = "camp"
+text = "Some recruits arrive already holding a tool."
+set = "launch"
+
+[effect_1]
+verb = "on_event"
+event = "beggar_recruited"
+chance = 0.25
+action = "promote"
+tools = ["bow", "hammer", "scythe"]
+cap = 3
+cap_per = "day"
+divide_by_players = true

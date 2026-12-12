@@ -1,0 +1,19 @@
+# Coinfall writ #10 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "deep_furrows"
+number = 10
+name = "Deep Furrows"
+tier = "copper"
+scope = "kingdom"
+banner = "sheaf"
+text = "Fields yield more."
+set = "launch"
+
+[effect_1]
+verb = "field_add"
+class = "Farmland"
+field = "coinYield"
+value = 1
+prefab = "Holder.farmlandPrefab"
+reapply = "OnEnable"
+
