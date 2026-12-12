@@ -45,6 +45,14 @@ pub unsafe fn facts(rt: &Runtime, campaign: Ptr) -> Option<Facts> {
     })
 }
 
+/// A session of any kind: ours, or the game's own Steam co-op, which runs without a kmp session
+/// (`NetworkBigBoss.IsOnline`, the test the content and counter mods use too).
+pub unsafe fn in_session(rt: &Runtime) -> bool {
+    crate::modnet::role() != crate::modnet::Role::None
+        || crate::coop::is_client(rt)
+        || rt.call_static(ACS, "", "NetworkBigBoss", "get_IsOnline", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)) == Some(1)
+}
+
 /// The kingdom's borders (left, right).
 unsafe fn borders(rt: &Runtime) -> Option<(f32, f32)> {
     let k = kingdom(rt)?;

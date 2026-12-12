@@ -694,9 +694,7 @@ field  opt Assembly-CSharp.dll - Kingdom _farmHouses
 field  opt Assembly-CSharp.dll - Kingdom _portals
 # Kingdom.<BeggarCamps>k__BackingField is read by name too (seen live); the checker cannot parse it
 method opt UnityEngine.UIModule.dll UnityEngine Canvas set_renderMode 1
-method opt UnityEngine.UIModule.dll UnityEngine Canvas get_scaleFactor 0
 method opt UnityEngine.UIModule.dll UnityEngine Canvas set_scaleFactor 1
-method opt UnityEngine.UIModule.dll UnityEngine Canvas get_referencePixelsPerUnit 0
 method opt UnityEngine.UIModule.dll UnityEngine Canvas set_referencePixelsPerUnit 1
 method opt UnityEngine.UIModule.dll UnityEngine Canvas get_sortingOrder 0
 method opt UnityEngine.UIModule.dll UnityEngine Canvas set_sortingOrder 1
@@ -709,3 +707,11 @@ field  opt Assembly-CSharp.dll - Beggar _coinScanner
 field  opt Assembly-CSharp.dll - Knight _enemyScanner
 field  opt Assembly-CSharp.dll - Scanner range
 field  opt Assembly-CSharp.dll - Scanner rangeBehind
+method opt UnityEngine.UI.dll UnityEngine.UI CanvasScaler get_uiScaleMode 0
+method opt UnityEngine.UI.dll UnityEngine.UI CanvasScaler get_scaleFactor 0
+method opt UnityEngine.UI.dll UnityEngine.UI CanvasScaler get_referenceResolution 0
+method opt UnityEngine.UI.dll UnityEngine.UI CanvasScaler get_screenMatchMode 0
+method opt UnityEngine.UI.dll UnityEngine.UI CanvasScaler get_matchWidthOrHeight 0
+method opt UnityEngine.UI.dll UnityEngine.UI CanvasScaler get_referencePixelsPerUnit 0
+method opt UnityEngine.CoreModule.dll UnityEngine Screen get_width 0
+method opt UnityEngine.CoreModule.dll UnityEngine Screen get_height 0

@@ -773,3 +773,12 @@ INSTALL STATE: game folder `version.dll` = sha256 97004c3c82feddec1961e5ddf5b9d9
 - **Owed:** a real keyboard and gamepad (no input harness may run on this PC); the first draft of a fresh campaign (the rig cannot pass the opening); blood moon, season and portal events; a new reign; another window size than 960x540.
 - **Balance, for C12:** archers here already have `perfectArrowProbability` 0.9, above the writs' 0.6 cap, so Steady Hand and half of Bowyer's Charter do nothing in this biome.
 - **Seen, not ours:** `debug.teleport` 250 units away and back leaves the monarch invisible, with Coinfall inactive too.
+
+### Coinfall slice, adversarial review (2026-12-12)
+- **Fixed:**
+  - The draft was drawn at half size in the top-left corner whenever the game's interface canvas was switched off, which is its usual state (run-1797108728, twice). The scale is now worked out from the game's `CanvasScaler` settings, always a whole number. Seen right in run-1797109248 with the same steps.
+  - A lost crown overwrote the sidecar with an empty hand at once, but the game saves the new reign only after its game-over screen: quitting there brought the old reign back without its writs. The new reign is now written with the game's next save (run-1797109913: game over, quit, the sidecar still holds reign 0 and all 8 writs).
+  - The game's own Steam co-op runs without a kmp session, so Coinfall would have kept acting on that host. The stand-down now also checks `NetworkBigBoss.IsOnline`, like `content` and `counter`.
+  - Standing down with only arrow writs held and no arrow shot yet left the arrow hook applying them in the session (`fields::forget_plans`, unit test).
+  - Statues are read when a campaign becomes active, so a redraw after a relaunch does not close a statue gate. "1 coins" is "1 coin".
+- **New reign seen live:** `Game.Lose` raises `reign` 0 to 1 and the hand, screens and field changes go. Playing on into the new reign needs a real key, so that stays owed.

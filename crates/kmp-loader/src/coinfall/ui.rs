@@ -3,7 +3,9 @@
 //! It is a twin of the game's `Interface Overlay Canvas`, the pixel-perfect canvas that shows the
 //! day banner and the notification popup at a whole number of screen pixels per unit: same scale,
 //! same sorting. Our own, because the game switches its canvas off as soon as it has nothing to
-//! say, which would blank a draft in the middle of a choice (seen live). A card is
+//! say, which would blank a draft in the middle of a choice (seen live). While it is off its
+//! `CanvasScaler` has put the canvas back to scale 1, so the scale is worked out from the scaler's
+//! own settings ([`scaler_scale`]) and never read from the canvas. A card is
 //! the popup's own nine-slice panel sprite, the game's `KingdomMenu` pixel font at the two sizes
 //! the popup uses, and one of the game's own unit sprites as the Banner's picture, one sprite
 //! texel per canvas unit. Nothing is shipped, smoothed, faded or scaled, and every position is a
@@ -70,7 +72,7 @@ struct Built {
     coin_row: usize,
     sel: usize,
     held: usize,
-    canvas: (i32, i32),
+    scale: Scale,
 }
 
 static B: Mutex<Option<Built>> = Mutex::new(None);
@@ -117,11 +119,59 @@ pub unsafe fn day_banner_up(rt: &Runtime) -> bool {
     rt.get_field::<Ptr>(io, "dayCounterPanel").filter(|p| !p.is_null()).and_then(|p| val::<f32>(rt, p, "get_alpha")).is_some_and(|a| a > 0.0)
 }
 
+/// The scale a `CanvasScaler` gives its canvas on a `screen` this big. `mode` 0 = constant, 1 =
+/// with the screen size; `fit` 0 = `matching` between width and height, 1 = expand, 2 = shrink.
+fn scaler_scale(mode: i32, factor: f32, reference: [f32; 2], fit: i32, matching: f32, screen: (i32, i32)) -> f32 {
+    if mode != 1 || reference[0] <= 0.0 || reference[1] <= 0.0 {
+        return factor;
+    }
+    let (w, h) = (screen.0 as f32 / reference[0], screen.1 as f32 / reference[1]);
+    match fit {
+        1 => w.min(h),
+        2 => w.max(h),
+        _ => (w.log2() * (1.0 - matching) + h.log2() * matching).exp2(),
+    }
+}
+
+/// Our canvas: a whole number of screen pixels per unit (one size for every pixel, also where the
+/// game's own scale is a fraction), and its size in units.
+fn whole_canvas(scale: f32, screen: (i32, i32)) -> (i32, (i32, i32)) {
+    let s = ((scale + 0.01).floor() as i32).max(1);
+    (s, (screen.0 / s, screen.1 / s))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Scale {
+    /// Screen pixels per canvas unit.
+    px: i32,
+    units: (i32, i32),
+    /// The scaler's reference pixels per unit (the panel's nine-slice borders use it).
+    reference: f32,
+    game: f32,
+}
+
+unsafe fn scale(rt: &Runtime, overlay: Ptr) -> Result<Scale, String> {
+    let side = |m| rt.call_static(CORE, "UnityEngine", "Screen", m, &mut []).ok().and_then(|b| rt.unbox::<i32>(b)).filter(|x| *x > 0).ok_or("screen size");
+    let screen = (side("get_width")?, side("get_height")?);
+    let sc = crate::nplayer::component(rt, obj(rt, overlay, "get_gameObject")?, UI, "UnityEngine.UI", "CanvasScaler", false)?;
+    let game = scaler_scale(
+        val(rt, sc, "get_uiScaleMode").ok_or("scaler mode")?,
+        val(rt, sc, "get_scaleFactor").ok_or("scaler factor")?,
+        val(rt, sc, "get_referenceResolution").ok_or("scaler resolution")?,
+        val(rt, sc, "get_screenMatchMode").ok_or("scaler fit")?,
+        val(rt, sc, "get_matchWidthOrHeight").ok_or("scaler matching")?,
+        screen,
+    );
+    let (px, units) = whole_canvas(game, screen);
+    Ok(Scale { px, units, reference: val(rt, sc, "get_referencePixelsPerUnit").ok_or("scaler reference")?, game })
+}
+
 /// What the game's own popup is drawn with.
 struct Kit {
-    /// The game's Canvas component, whose settings ours copies.
+    /// The game's Canvas component, whose sorting ours copies.
     source: Ptr,
     layer: i32,
+    scale: Scale,
     canvas: (i32, i32),
     panel: Ptr,
     ppu_mult: f32,
@@ -139,13 +189,13 @@ unsafe fn kit(rt: &Runtime) -> Result<Kit, String> {
     let t2 = rt.get_field::<Ptr>(popup, "Text2").filter(|p| !p.is_null()).ok_or("popup Text2")?;
     let go = obj(rt, popup, "get_gameObject")?;
     let img = crate::nplayer::component(rt, go, UI, "UnityEngine.UI", "Image", false)?;
-    let parent = obj(rt, io, "get_transform")?;
-    let r = val::<[f32; 4]>(rt, parent, "get_rect").ok_or("canvas rect")?;
+    let scale = scale(rt, io)?;
     let source = crate::nplayer::component(rt, obj(rt, io, "get_gameObject")?, UIM, "UnityEngine", "Canvas", false)?;
     Ok(Kit {
         source,
         layer: val::<i32>(rt, go, "get_layer").unwrap_or(5),
-        canvas: (r[2] as i32, r[3] as i32),
+        scale,
+        canvas: scale.units,
         panel: obj(rt, img, "get_sprite")?,
         ppu_mult: val::<f32>(rt, img, "get_pixelsPerUnitMultiplier").unwrap_or(1.0),
         font: obj(rt, t1, "get_font")?,
@@ -219,8 +269,8 @@ unsafe fn twin_canvas(rt: &Runtime, k: &Kit) -> Result<Ptr, String> {
         }
         set(rt, go, "set_layer", k.layer)?;
         set(rt, c, "set_renderMode", 0i32)?; // ScreenSpaceOverlay, as the game's
-        set(rt, c, "set_scaleFactor", val::<f32>(rt, k.source, "get_scaleFactor").ok_or("canvas scale")?)?;
-        set(rt, c, "set_referencePixelsPerUnit", val::<f32>(rt, k.source, "get_referencePixelsPerUnit").ok_or("canvas ppu")?)?;
+        set(rt, c, "set_scaleFactor", k.scale.px as f32)?;
+        set(rt, c, "set_referencePixelsPerUnit", k.scale.reference)?;
         set(rt, c, "set_sortingOrder", val::<i32>(rt, k.source, "get_sortingOrder").unwrap_or(0))?;
         obj(rt, go, "get_transform")
     };
@@ -309,7 +359,7 @@ unsafe fn build(rt: &Runtime, v: &View) -> Result<Built, String> {
     let k = kit(rt)?;
     let canvas = twin_canvas(rt, &k)?;
     let rh = hold(rt, obj(rt, canvas, "get_gameObject")?);
-    let mut b = Built { view: v.clone(), root: rh, spots: Vec::new(), coins: Vec::new(), coin_row: 0, sel: usize::MAX, held: 0, canvas: k.canvas };
+    let mut b = Built { view: v.clone(), root: rh, spots: Vec::new(), coins: Vec::new(), coin_row: 0, sel: usize::MAX, held: 0, scale: k.scale };
     // On any error the half-built tree goes.
     let filled = node(rt, &k, "draft", canvas, None, k.canvas.0 / 2, k.canvas.1 / 2, 2, 2).and_then(|(_, root, _)| fill(rt, &k, v, root, &mut b));
     if let Err(e) = filled {
@@ -377,8 +427,8 @@ unsafe fn drop_built(rt: &Runtime, b: Built) {
 /// there to draw on (the draft must then not hold the monarch).
 pub unsafe fn show(rt: &Runtime, view: &View, sel: usize, held: usize) -> bool {
     let mut g = lock(&B);
-    let canvas = overlay_object(rt).and_then(|o| obj(rt, o, "get_transform")).ok().and_then(|t| val::<[f32; 4]>(rt, t, "get_rect")).map(|r| (r[2] as i32, r[3] as i32));
-    let fresh = g.as_ref().is_some_and(|b| b.view == *view && Some(b.canvas) == canvas && crate::overlay::alive(rt, get(rt, b.root)));
+    let now = overlay_object(rt).and_then(|o| scale(rt, o)).ok();
+    let fresh = g.as_ref().is_some_and(|b| b.view == *view && Some(b.scale) == now && crate::overlay::alive(rt, get(rt, b.root)));
     if !fresh {
         if let Some(b) = g.take() {
             drop_built(rt, b);
@@ -437,12 +487,29 @@ pub fn state_json() -> Json {
         .with("shown", g.is_some())
         .with("error", lock(&ERR).clone())
         .with("selected", g.as_ref().map(|b| b.sel))
-        .with("canvas", g.as_ref().map(|b| Json::from(vec![Json::from(b.canvas.0), Json::from(b.canvas.1)])))
+        .with("canvas", g.as_ref().map(|b| Json::from(vec![Json::from(b.scale.units.0), Json::from(b.scale.units.1)])))
+        .with("scale", g.as_ref().map(|b| Json::obj().with("px", b.scale.px).with("game", b.scale.game as f64).with("reference", b.scale.reference as f64)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The scale comes from the scaler's settings, so a canvas the game has switched off (its
+    /// scale reads 1 then) does not shrink the cards; and it is a whole number on every screen.
+    #[test]
+    fn the_scale_follows_the_games_scaler() {
+        let r = [480.0, 270.0];
+        assert_eq!(scaler_scale(1, 1.0, r, 0, 0.0, (960, 540)), 2.0);
+        assert_eq!(scaler_scale(1, 1.0, r, 1, 0.0, (1920, 1200)), 4.0);
+        assert!((scaler_scale(1, 1.0, r, 2, 0.0, (1920, 1200)) - 4.4444).abs() < 1e-3);
+        assert!((scaler_scale(1, 1.0, r, 0, 0.5, (1920, 1080)) - 4.0).abs() < 1e-4);
+        assert_eq!(scaler_scale(0, 3.0, r, 0, 0.0, (960, 540)), 3.0);
+        assert_eq!(whole_canvas(2.0, (960, 540)), (2, (480, 270)));
+        assert_eq!(whole_canvas(5.3333, (2560, 1440)), (5, (512, 288)));
+        assert_eq!(whole_canvas(3.9999, (1920, 1080)), (4, (480, 270)));
+        assert_eq!(whole_canvas(0.4, (320, 180)).0, 1);
+    }
 
     #[test]
     fn rows_fit_the_canvas_on_whole_units() {

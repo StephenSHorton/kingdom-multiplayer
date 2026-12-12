@@ -337,9 +337,17 @@ pub unsafe fn step(rt: &Runtime) -> bool {
     true
 }
 
+/// Nothing is planned from here on: the two bonuses that work through a hook stop at once, also
+/// when no object was changed yet (an arrow-only writ before the first shot).
+fn forget_plans() {
+    WALL_BONUS.store(0, Ordering::Release);
+    ARROWS_ON.store(false, Ordering::Release);
+    lock(&ARROWS).clear();
+}
+
 /// Everything back to the game's own values, now.
 pub unsafe fn restore_all(rt: &Runtime) {
-    WALL_BONUS.store(0, Ordering::Release);
+    forget_plans();
     if let Some(s) = lock(&S).as_mut() {
         s.running = false;
         if s.slots.is_empty() {
@@ -423,4 +431,21 @@ pub fn json(rt: &Runtime) -> Json {
         .with("scanners", Json::Obj(scanners.into_iter().map(|(k, (n, v))| (k.to_string(), Json::obj().with("following", n).with("range", r(v)))).collect()))
         .with("wall_hit_points", unsafe { walls_json(rt) })
         .with("fields", f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Standing down before any arrow was shot (Red Sky Embers alone, then hosting) must still
+    /// stop the arrow hook and the wall bonus: they work without a tracked field.
+    #[test]
+    fn standing_down_stops_the_hooked_bonuses() {
+        let plan = |class: &str, field: &str| FieldPlan { class: class.into(), field: field.into(), mul: 1.0, add: 0.2, set: None, min: None, max: None, edge: 0.0, from: vec![] };
+        begin(vec![plan("Arrow", "hitDamage"), plan("Wall", "bonusHitPointsMultiplier")]);
+        assert!(ARROWS_ON.load(Ordering::Acquire) && !lock(&ARROWS).is_empty() && wall_bonus() > 0.0);
+        assert!(lock(&S).as_ref().is_some_and(|s| s.slots.is_empty()));
+        forget_plans();
+        assert!(!ARROWS_ON.load(Ordering::Acquire) && lock(&ARROWS).is_empty() && wall_bonus() == 0.0);
+    }
 }

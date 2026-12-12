@@ -365,6 +365,7 @@ fn tier_tint(t: ScreenTier) -> ui::Tint {
 fn cost_text(c: Cost) -> String {
     match (c.coins, c.gems) {
         (0, 0) => "free".into(),
+        (1, 0) => "1 coin".into(),
         (c, 0) => format!("{c} coins"),
         (_, 1) => "1 gem".into(),
         (_, g) => format!("{g} gems"),
@@ -607,7 +608,7 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
         l.camp = None;
         return stand_down(rt, l, "not in a campaign");
     };
-    if crate::modnet::role() != crate::modnet::Role::None || crate::coop::is_client(rt) {
+    if game::in_session(rt) {
         return stand_down(rt, l, "co-op session: Coinfall is solo only for now");
     }
     let Some(ident) = crate::sidecar::campaign_now(rt, cs) else {
@@ -625,8 +626,10 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
     }
     if f.reign > c.reign_no {
         info!("coinfall: reign {} (was {}): the crown passed on, the writs went with the old monarch", f.reign, c.reign_no);
+        // Not flushed here: the game saves the new reign only after its game-over screen. Quitting
+        // there brings the old reign back, and its hand must still be in the sidecar then. The
+        // game's next save writes both.
         *c = Camp { opted_in: true, ..new_camp(&ident.key, f.reign) };
-        flush(c, "new reign");
         l.screen = 0;
     }
     if card_power().is_none() {
@@ -635,6 +638,10 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
     l.why.clear();
     c.reign.step = crate::director::active_tier().or(Some(settings().step)).and_then(Step::from_index).unwrap_or(Step::Dusk);
     let was = l.facts.replace(f);
+    if was.is_none() {
+        // Gates read the statues, and a restored screen can redraw before the next dawn looks.
+        c.reign.world.statues = game::statues(rt);
+    }
 
     // Edges. Nothing is raised by the first look at a campaign: a loaded save repeats no event.
     for _ in 0..PORTALS.swap(0, Ordering::AcqRel) {
@@ -897,7 +904,9 @@ fn cmd_draft(req: &Json) -> Json {
             }
             let mut s = c.reign.snapshot();
             s.screens[0].offers = want.into_iter().map(|w| (w, kmp_coinfall::engine::SlotKind::Pulled)).collect();
+            let world = c.reign.world.clone();
             c.reign = restore_reign(&s);
+            c.reign.world = world;
         }
         l.forced = true;
         l.closed = false;
@@ -1047,6 +1056,7 @@ mod tests {
         let s = c.reign.screens()[0].clone();
         let (v, ch) = view(&c.reign, &s, Mode::Choose, (1, 1), true);
         assert_eq!(v.actions[0], ("Reroll (2 coins)".to_string(), false));
+        assert_eq!(cost_text(Cost { coins: 1, gems: 0 }), "1 coin");
         assert_eq!(ch[4], Some(Pick::Gamble));
         assert!(v.cards.iter().all(|c| c.foot.contains("Tithe")));
         let (v, ch) = view(&c.reign, &s, Mode::Reroll, (9, 9), true);
