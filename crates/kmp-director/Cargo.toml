@@ -1,0 +1,14 @@
+[package]
+name = "kmp-director"
+version = "0.1.0"
+edition = "2021"
+description = "Threat director planning maths (docs/design/DIFFICULTY.md D2) and the director-sim binary (D3). Pure Rust, no game access."
+license = "MIT"
+publish = false
+
+[dependencies]
+# Intentionally none: std only.
+
+[[bin]]
+name = "director-sim"
+path = "src/bin/director-sim.rs"
