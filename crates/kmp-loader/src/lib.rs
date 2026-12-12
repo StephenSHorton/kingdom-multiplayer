@@ -39,6 +39,7 @@ pub mod riders;
 pub mod rules;
 pub mod sidecar;
 pub mod steam_session;
+pub mod steeds;
 pub mod testmode;
 pub mod win;
 

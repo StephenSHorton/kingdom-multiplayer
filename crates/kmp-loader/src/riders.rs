@@ -387,6 +387,24 @@ unsafe extern "C-unwind" fn h_dress(this: Ptr, app: *const u8, steed: i32, over:
         }
         own_model()
     }));
+    // A pack steed shows its own look here too: its template as the game's "override steed".
+    let given = over;
+    let over = catch_unwind(AssertUnwindSafe(|| {
+        let rt = &crate::shared()?.rt;
+        if !given.is_null() || !coop::session_active() {
+            return None;
+        }
+        let slot = match rt.get_field::<i32>(this, "_playerSlot") {
+            Some(0) => Some(0),
+            _ if !is_second(rt, this) => None,
+            _ if coop::CLIENT.load(Ordering::Acquire) => np::client_slot(),
+            _ => Some(1),
+        };
+        crate::steeds::loader_look(rt, slot, steed)
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(given);
     if let Ok(Some(m)) = own {
         let mut mine = copy;
         set_model(&mut mine, m);
@@ -397,7 +415,7 @@ unsafe extern "C-unwind" fn h_dress(this: Ptr, app: *const u8, steed: i32, over:
     let _ = catch_unwind(AssertUnwindSafe(|| {
         let Some(s) = crate::shared() else { return };
         if coop::session_active() && !app.is_null() && is_second(&s.rt, this) {
-            *lock(&DRESS) = Some((copy, steed, over as usize));
+            *lock(&DRESS) = Some((copy, steed, given as usize));
             sync(&s.rt, this);
         }
     }));

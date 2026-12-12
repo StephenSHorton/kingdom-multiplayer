@@ -5,7 +5,7 @@
 //! out as `gen_steed_sheet.py` does (one row per `[sequence.*]` in file order, one cell per key,
 //! 1 px gutters). Each cell becomes a 32 ppu, point-filtered sprite with the spec's pivot.
 //!
-//! At runtime (single player, the local monarch's ridden steed only) a child GameObject with a
+//! At runtime (every player's ridden steed) a child GameObject with a
 //! `SpriteRenderer` sits under the steed's `Rider Offset Anchor` (`Steed.riderAnchor`), so the
 //! body clips move it as they move the rider. It takes the steed's plain lit material
 //! (`Pow-Diffuse`, used by its hoof puff: biome light and ambient like the body, and no recolour
@@ -15,7 +15,7 @@
 //! mirrors our child for free; a rider `flipX` is copied too in case a steed uses that.
 //!
 //! The `mounted_gun` ability (firing, bullets, state sync) is mod 4 and not built: the layer
-//! plays `rest`, or a sequence a ctl command asks for (`content.layer`), on its own clock at the
+//! plays `rest`, or on the local monarch a sequence a ctl command asks for (`content.layer`), at the
 //! spec's `tick_hz`.
 
 use crate::content::{fail, field_i32, field_ptr, get_obj, obj_name, ridden_steed};
@@ -172,25 +172,36 @@ struct State {
     layers: Vec<Loaded>,
     /// (`pack/key`, GC handles of the cell sprites per row per key), built on first use.
     sprites: Vec<(String, Vec<Vec<usize>>)>,
-    /// The steed our layer is on, its GameObject and renderer (GC handles).
-    steed: usize,
-    go: usize,
-    sr: usize,
-    id: String,
+    /// One per ridden steed with a layer, every player's.
+    on: Vec<Attached>,
+    /// What the local monarch's layer plays (`content.layer`); the others play `rest` until
+    /// something (mod 4) drives them.
     state: String,
     started: u64,
     /// Frozen on this key by `content.layer {key}`.
     hold: Option<usize>,
     /// Runtime nudge in game px (ctl only, for tuning; the spec's pivot is the real placement).
     nudge: (i32, i32),
-    shown: (usize, usize),
-    last_refresh: u64,
     errors: u64,
     last_error: Option<String>,
     attached: u64,
 }
 
-static ST: Mutex<State> = Mutex::new(State { layers: Vec::new(), sprites: Vec::new(), steed: 0, go: 0, sr: 0, id: String::new(), state: String::new(), started: 0, hold: None, nudge: (0, 0), shown: (usize::MAX, usize::MAX), last_refresh: 0, errors: 0, last_error: None, attached: 0 });
+/// Our layer on one ridden steed.
+struct Attached {
+    /// The steed, and our GameObject and renderer on it (GC handles for ours).
+    steed: usize,
+    go: usize,
+    sr: usize,
+    id: String,
+    local: bool,
+    shown: (usize, usize),
+    last_refresh: u64,
+}
+
+const NOT_SHOWN: (usize, usize) = (usize::MAX, usize::MAX);
+
+static ST: Mutex<State> = Mutex::new(State { layers: Vec::new(), sprites: Vec::new(), on: Vec::new(), state: String::new(), started: 0, hold: None, nudge: (0, 0), errors: 0, last_error: None, attached: 0 });
 
 /// Loads a steed entry's layer: spec from `src/`, sheet from `sprites/`, size checked.
 pub fn load(pack_dir: &std::path::Path, id: &str, spec_ref: &str) -> Result<Loaded, String> {
@@ -217,12 +228,29 @@ pub fn load(pack_dir: &std::path::Path, id: &str, spec_ref: &str) -> Result<Load
 
 const MAX_SHEET_BYTES: u64 = 16 << 20;
 
-pub fn set_layers(v: Vec<Loaded>) {
-    lock(&ST).layers = v;
+/// The layers of the active pack set. Everything made from the old ones goes.
+pub unsafe fn set_layers(rt: &Runtime, v: Vec<Loaded>) {
+    let mut st = lock(&ST);
+    for a in std::mem::take(&mut st.on) {
+        detach(rt, a);
+    }
+    for (_, rows) in std::mem::take(&mut st.sprites) {
+        for h in rows.into_iter().flatten() {
+            crate::overlay::destroy(rt, target(rt, h));
+            (rt.api.il2cpp_gchandle_free)(h);
+        }
+    }
+    st.layers = v;
 }
 
 pub fn has_layers() -> bool {
     !lock(&ST).layers.is_empty()
+}
+
+unsafe fn detach(rt: &Runtime, a: Attached) {
+    crate::overlay::destroy(rt, target(rt, a.go));
+    (rt.api.il2cpp_gchandle_free)(a.go);
+    (rt.api.il2cpp_gchandle_free)(a.sr);
 }
 
 // ------------------------------------------------------------------ il2cpp helpers
@@ -359,7 +387,7 @@ unsafe fn rider_renderers(rt: &Runtime, anchor_go: Ptr, ours: Ptr) -> Vec<Ptr> {
 }
 
 /// Material, sorting and facing from the rider; position in whole game px.
-unsafe fn dress(rt: &Runtime, st: &State, steed: Ptr, anchor_go: Ptr, go: Ptr, sr: Ptr, spec: &LayerSpec) {
+unsafe fn dress(rt: &Runtime, nudge: (i32, i32), steed: Ptr, anchor_go: Ptr, go: Ptr, sr: Ptr, spec: &LayerSpec) {
     let riders = rider_renderers(rt, anchor_go, sr);
     let order = |r: &Ptr| get::<i32>(rt, *r, "get_sortingOrder").unwrap_or(0);
     let top = riders.iter().copied().max_by_key(order);
@@ -394,9 +422,9 @@ unsafe fn dress(rt: &Runtime, st: &State, steed: Ptr, anchor_go: Ptr, go: Ptr, s
     };
     if let Some(t) = get_obj(rt, go, "get_transform") {
         let parent_z = get_obj(rt, t, "get_parent").and_then(|pt| get::<[f32; 3]>(rt, pt, "get_position")).map(|p| p[2]).unwrap_or(0.0);
-        let dx = st.nudge.0 as f32 / PPU;
+        let dx = nudge.0 as f32 / PPU;
         let lz = want_z.map(|z| z - parent_z).unwrap_or(-Z_STEP);
-        let mut p = [if flip { -dx } else { dx }, st.nudge.1 as f32 / PPU, lz];
+        let mut p = [if flip { -dx } else { dx }, nudge.1 as f32 / PPU, lz];
         let _ = invoke_inst(rt, t, "set_localPosition", &mut [p.as_mut_ptr() as *mut c_void]);
     }
 }
@@ -404,101 +432,101 @@ unsafe fn dress(rt: &Runtime, st: &State, steed: Ptr, anchor_go: Ptr, go: Ptr, s
 /// Our depth step against the rider's layers (the game's own steps are 0.001).
 const Z_STEP: f32 = 0.001;
 
-/// Every pumped frame: keep the layer on the local monarch's ridden steed and show its key.
-pub unsafe fn tick(rt: &Runtime, solo: bool) {
-    let mut st = lock(&ST);
+/// Every pumped frame: keep a layer on every ridden steed that has one and show its key.
+/// `ridden`: every player's steed here, with whether it is the local monarch's.
+pub unsafe fn tick(rt: &Runtime, ridden: &[(Ptr, bool)]) {
+    let mut g = lock(&ST);
+    let st = &mut *g;
     if st.layers.is_empty() {
         return;
     }
     let now = crate::win::tick_ms();
-    let steed = if solo { ridden_steed(rt) } else { None };
-    let ty = steed.and_then(|s| field_i32(rt, s, "steedType")).unwrap_or(-1);
-    let id = crate::content::layer_id_of_type(ty);
-    let want = steed.filter(|_| id.is_some());
-    // Drop the layer when the steed changed or is no mod steed with a layer.
-    let cur = target(rt, st.go);
-    if !cur.is_null() && (want.map(|s| s as usize) != Some(st.steed) || id.as_deref() != Some(st.id.as_str())) {
-        crate::overlay::destroy(rt, cur);
-    }
-    if want.map(|s| s as usize) != Some(st.steed) || target(rt, st.go).is_null() {
-        if st.go != 0 {
-            (rt.api.il2cpp_gchandle_free)(st.go);
-            (rt.api.il2cpp_gchandle_free)(st.sr);
+    let want: Vec<(Ptr, bool, String)> = ridden.iter().filter_map(|&(s, local)| Some((s, local, crate::content::layer_id_of_type(field_i32(rt, s, "steedType")?)?))).filter(|w| st.layers.iter().any(|l| l.id == w.2)).collect();
+    // Drop the layers of steeds nobody rides any more (or that changed type).
+    let mut i = 0;
+    while i < st.on.len() {
+        let a = &st.on[i];
+        if want.iter().any(|w| w.0 as usize == a.steed && w.2 == a.id) && !target(rt, a.go).is_null() {
+            i += 1;
+        } else {
+            let a = st.on.remove(i);
+            detach(rt, a);
         }
-        st.go = 0;
-        st.sr = 0;
-        st.steed = 0;
-        st.shown = (usize::MAX, usize::MAX);
     }
-    let (Some(steed), Some(id)) = (want, id) else { return };
-    let Some(li) = st.layers.iter().position(|l| l.id == id) else { return };
-    if !st.sprites.iter().any(|s| s.0 == id) {
-        match build_sprites(rt, &st.layers[li]) {
-            Ok(v) => st.sprites.push((id.clone(), v)),
-            Err(e) => {
-                st.errors += 1;
-                if st.last_error.as_deref() != Some(e.as_str()) {
-                    warn!("content: weapon layer {id}: {e}");
-                }
-                st.last_error = Some(e);
-                return;
+    for (steed, local, id) in want {
+        if let Err(e) = tick_one(rt, st, now, steed, local, &id) {
+            st.errors += 1;
+            if st.last_error.as_deref() != Some(e.as_str()) {
+                warn!("content: weapon layer {id}: {e}");
             }
+            st.last_error = Some(e);
         }
+    }
+}
+
+unsafe fn tick_one(rt: &Runtime, st: &mut State, now: u64, steed: Ptr, local: bool, id: &str) -> Result<(), String> {
+    let Some(li) = st.layers.iter().position(|l| l.id == id) else { return Ok(()) };
+    if !st.sprites.iter().any(|s| s.0 == id) {
+        let v = build_sprites(rt, &st.layers[li])?;
+        st.sprites.push((id.to_string(), v));
     }
     let spec = st.layers[li].spec.clone();
-    let Some(anchor) = field_ptr(rt, steed, "riderAnchor") else { return };
-    let Some(anchor_go) = get_obj(rt, anchor, "get_gameObject") else { return };
-    if st.go == 0 {
-        let layer = get_obj(rt, steed, "get_gameObject").and_then(|g| get::<i32>(rt, g, "get_layer")).unwrap_or(0);
-        match new_child(rt, &format!("kmp weapon layer {}", spec.id), anchor, layer) {
-            Ok((go, sr)) => {
-                st.go = (rt.api.il2cpp_gchandle_new)(go, false);
-                st.sr = (rt.api.il2cpp_gchandle_new)(sr, false);
-                st.steed = steed as usize;
-                st.id = id.clone();
-                st.attached += 1;
-                if st.state.is_empty() || spec.seq_index(&st.state).is_none() {
-                    st.state = "rest".into();
-                    st.started = now;
-                }
-                st.last_refresh = 0;
-                info!("content: weapon layer {} attached to the ridden steed's rider anchor", spec.id);
-            }
-            Err(e) => {
-                st.errors += 1;
-                st.last_error = Some(e);
-                return;
-            }
+    let Some(anchor) = field_ptr(rt, steed, "riderAnchor") else { return Ok(()) };
+    let Some(anchor_go) = get_obj(rt, anchor, "get_gameObject") else { return Ok(()) };
+    let ai = match st.on.iter().position(|a| a.steed == steed as usize) {
+        Some(i) => i,
+        None => {
+            let layer = get_obj(rt, steed, "get_gameObject").and_then(|g| get::<i32>(rt, g, "get_layer")).unwrap_or(0);
+            let (go, sr) = new_child(rt, &format!("kmp weapon layer {}", spec.id), anchor, layer)?;
+            st.on.push(Attached { steed: steed as usize, go: (rt.api.il2cpp_gchandle_new)(go, false), sr: (rt.api.il2cpp_gchandle_new)(sr, false), id: id.to_string(), local, shown: NOT_SHOWN, last_refresh: 0 });
+            st.attached += 1;
+            info!("content: weapon layer {} attached to a ridden steed's rider anchor (local {local})", spec.id);
+            st.on.len() - 1
         }
-    }
-    let (go, sr) = (target(rt, st.go), target(rt, st.sr));
+    };
+    let nudge = st.nudge;
+    let a = &mut st.on[ai];
+    a.local = local;
+    let (go, sr) = (target(rt, a.go), target(rt, a.sr));
     if go.is_null() || sr.is_null() {
-        return;
+        return Ok(());
     }
     // Material, sorting and offset: on attach, then four times a second (a biome swap or a new
     // rider visual changes them; the facing comes free with the root's scale).
-    if st.last_refresh == 0 || now.saturating_sub(st.last_refresh) >= 250 {
-        dress(rt, &st, steed, anchor_go, go, sr, &spec);
-        st.last_refresh = now.max(1);
+    if a.last_refresh == 0 || now.saturating_sub(a.last_refresh) >= 250 {
+        dress(rt, nudge, steed, anchor_go, go, sr, &spec);
+        a.last_refresh = now.max(1);
     }
-    let Some(row) = spec.seq_index(&st.state) else { return };
-    let q = &spec.seqs[row];
-    let (mut key, done) = key_at(q, now.saturating_sub(st.started));
-    if let Some(h) = st.hold {
-        key = h.min(q.keys.len() - 1);
-    } else if done {
-        st.state = next_state(&q.name).into();
-        st.started = now;
-        return;
-    }
-    if st.shown != (row, key) {
+    let (row, key) = if local {
+        if st.state.is_empty() || spec.seq_index(&st.state).is_none() {
+            st.state = "rest".into();
+            st.started = now;
+        }
+        let Some(row) = spec.seq_index(&st.state) else { return Ok(()) };
+        let q = &spec.seqs[row];
+        let (key, done) = key_at(q, now.saturating_sub(st.started));
+        if let Some(h) = st.hold {
+            (row, h.min(q.keys.len() - 1))
+        } else if done {
+            st.state = next_state(&q.name).into();
+            st.started = now;
+            return Ok(());
+        } else {
+            (row, key)
+        }
+    } else {
+        let Some(row) = spec.seq_index("rest") else { return Ok(()) };
+        (row, key_at(&spec.seqs[row], now).0)
+    };
+    if a.shown != (row, key) {
         let h = st.sprites.iter().find(|s| s.0 == id).and_then(|s| s.1.get(row)).and_then(|r| r.get(key)).copied().unwrap_or(0);
         let sp = target(rt, h);
         if !sp.is_null() {
             let _ = invoke_inst(rt, sr, "set_sprite", &mut [sp]);
-            st.shown = (row, key);
+            a.shown = (row, key);
         }
     }
+    Ok(())
 }
 
 // ------------------------------------------------------------------ ctl
@@ -525,7 +553,6 @@ pub fn cmd_layer(req: &Json) -> Json {
         }
         st.state = name.to_string();
         st.started = crate::win::tick_ms();
-        st.shown = (usize::MAX, usize::MAX);
         st.hold = None;
     }
     if let Some(k) = key {
@@ -537,8 +564,10 @@ pub fn cmd_layer(req: &Json) -> Json {
             st.nudge = (n(&a[0]), n(&a[1]));
         }
     }
-    st.shown = (usize::MAX, usize::MAX);
-    st.last_refresh = 0;
+    for a in st.on.iter_mut() {
+        a.shown = NOT_SHOWN;
+        a.last_refresh = 0;
+    }
     let mut j = Json::obj()
         .with("layers", st.layers.iter().map(|l| Json::obj().with("id", l.id.as_str()).with("asset", l.spec.id.as_str()).with("sheet", format!("{}x{}", l.img.w, l.img.h)).with("sequences", l.spec.seqs.iter().map(|q| Json::from(format!("{} {}k {}t@{}Hz{}", q.name, q.keys.len(), q.length, q.tick_hz, if q.looped { " loop" } else { "" }))).collect::<Vec<_>>())).collect::<Vec<_>>())
         .with("state", st.state.as_str())
@@ -548,10 +577,11 @@ pub fn cmd_layer(req: &Json) -> Json {
         .with("errors", st.errors)
         .with("last_error", st.last_error.clone());
     unsafe {
-        let sr = target(rt, st.sr);
-        if !sr.is_null() {
-            j.set("renderer", renderer_json(rt, sr));
-        }
+        let one = |a: &Attached| {
+            let sr = target(rt, a.sr);
+            Json::obj().with("id", a.id.as_str()).with("local", a.local).with("renderer", (!sr.is_null()).then(|| renderer_json(rt, sr)))
+        };
+        j.set("on", st.on.iter().map(one).collect::<Vec<_>>());
     }
     j
 }

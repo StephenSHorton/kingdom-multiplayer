@@ -56,7 +56,7 @@ impl crate::mods::Mod for DebugMod {
             Command { name: "give", main_thread: true, handler: cmd_give, help: "{amount, currency?: coins|gems, slot?}: add currency to the local monarch's wallet (Wallet.AddCurrency; host or solo; another player's slot answers not_supported)" },
             Command { name: "set_time", main_thread: true, handler: cmd_set_time, help: "{day?, time?}: move the clock forward to island day and hour (DebugTools.OnButtonSkipDay + Director.AdvanceTime; host or solo, in a session too; never backwards)" },
             Command { name: "spawn", main_thread: true, handler: cmd_spawn, help: "{name?, dx?}: spawn a debug-list prefab by name next to the local monarch (DebugTools.SpawnPrefab; solo or a host with no client: not_supported in a session); no name lists the names" },
-            Command { name: "grant_steed", main_thread: true, handler: cmd_grant_steed, help: "{type: name or number}: the local monarch rides a new steed of that SteedType, or of a content-pack steed (pack/key, single player) (BiomeSpecificAssets.GetSteedByType + Player.Ride; solo or a host with no client: not_supported in a session)" },
+            Command { name: "grant_steed", main_thread: true, handler: cmd_grant_steed, help: "{type: name or number, slot?}: the local monarch (or on a session's host the player in slot) rides a new steed of that SteedType, or of a content-pack steed (pack/key) (BiomeSpecificAssets.GetSteedByType + Player.Ride); in a session it reaches every player when the host runs content packs, else not_supported once a client is in" },
             Command { name: "world", main_thread: true, handler: cmd_world, help: "world query: role, day, time, season, island, walls, towers, castle, unit counts, local wallet and steed; any role (read only)" },
             Command { name: "events_since", main_thread: false, handler: cmd_events_since, help: "{since?, limit?}: notable game events with sequence numbers after since (polled edges + debug commands); any role (read only)" },
             Command { name: "menu", main_thread: true, handler: cmd_menu, help: "{action: slots|save_quit|load|new|restart|delete, slot?}: campaign slots (save slots with start day, biome, reign, coat; ProgramDirector state) or press a menu action (Menu.OnButtonSaveAndQuit, SaveSlotsMenu.LoadCampaign/StartNewCampaign/RestartCampaign/DeleteCampaign)" },
@@ -914,17 +914,17 @@ unsafe fn steed_type_value(rt: &Runtime, v: Option<&Json>) -> Result<i32, String
             // static storage.
             Err(_) => match rt.field(k, s) {
                 Some(f) if is_static_literal((rt.api.il2cpp_field_get_flags)(f)) => rt.get_static_field::<i32>(k, s).ok_or_else(|| format!("no SteedType named '{s}'"))?,
-                // A content-pack steed (`pack/key` or its key), single player only.
+                // A content-pack steed (`pack/key` or its key).
                 _ => match crate::content::mod_type_by_name(s) {
-                    Some(t) if crate::content::may_create(rt) => return Ok(t),
-                    Some(_) => return Err(format!("'{s}' is a content-pack steed: single player only")),
+                    Some(t) if crate::content::may_create(rt, t) => return Ok(t),
+                    Some(_) => return Err(format!("'{s}' is a content-pack steed whose pack may not be used in this session (it is not client_required, or this is the game's own Steam co-op)")),
                     None => return Err(format!("no SteedType or content steed named '{s}'")),
                 },
             },
         },
         _ => return Err("need type (a SteedType name or number)".into()),
     };
-    if crate::content::mod_type_by_name(&ty.to_string()).is_some() && crate::content::may_create(rt) {
+    if crate::content::may_create(rt, ty) {
         return Ok(ty);
     }
     if ty < 0 || ty >= total {
@@ -941,12 +941,33 @@ fn cmd_grant_steed(req: &Json) -> Json {
             Ok(t) => t,
             Err(e) => return fail("bad_args", e),
         };
-        match need_authority(rt, "grant_steed") {
+        let slot = match opt_num(req, "slot") {
+            Ok(n) => n.unwrap_or(0.0),
             Err(e) => return e,
-            // Seen live (2 games): the host rode the new steed, the client kept showing the old
-            // one (same steed object, old type), so the swap does not reach a joined game.
-            Ok(Role::Host) => return not_supported("in a session the new steed does not reach the joined games (they keep showing the old one); grant steeds solo or before anyone joins"),
-            Ok(_) => {}
+        };
+        if slot < 0.0 || slot.fract() != 0.0 || slot > crate::nplayer::MAX_SLOT as f64 {
+            return fail("bad_args", "slot must be a player slot (0 = the host)");
+        }
+        let authority = need_authority(rt, "grant_steed");
+        if let Err(e) = authority {
+            return e;
+        }
+        // In a kmp session the host's steed table (steeds.rs) takes the swap to every game. It
+        // runs whenever a pack entry is usable; without one nothing would carry it.
+        if crate::coop::session_active() && crate::content::packs_live() {
+            return match crate::steeds::grant(rt, slot as u8, ty) {
+                Ok(after) => {
+                    push_event("grant_steed", "debug", Json::obj().with("type", ty).with("slot", slot).with("after", after));
+                    Json::obj().with("type", ty).with("slot", slot).with("after", after)
+                }
+                Err(e) => fail("failed", e),
+            };
+        }
+        if slot != 0.0 {
+            return not_supported("only the local monarch can get a steed without a kmp session that runs content packs");
+        }
+        if let Ok(Role::Host) = authority {
+            return not_supported("without a content pack the new steed does not reach the joined games (they keep showing the old one); grant steeds solo or before anyone joins");
         }
         let Some(p) = local_monarch(rt) else { return fail("failed", "local monarch not found") };
         let before = steed_type_of(rt, p);

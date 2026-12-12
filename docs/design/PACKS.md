@@ -1,6 +1,6 @@
 # PACKS: the content pack schema (ECOSYSTEM step 3b)
 
-Status: schema, validator and sheet template built 2026-12-11; nothing in the game reads packs yet (that is `kmp-mod-content`, ECOSYSTEM 3c). Built from ECOSYSTEM.md §2.4-2.7 and §4 (mods 3-4), SPRITE-STUDIO.md §2.4-2.6 and §8.1, DECISIONS-2026-12-11.md items 19-25, and the dump facts in `research/STEED-PREFABS.md` (step 3a).
+Status: schema, validator and sheet template built 2026-12-11; read in the game by the `content` mod since 3c (single player) and in co-op sessions since 2026-12-12 (sections 8 and 9). Built from ECOSYSTEM.md §2.4-2.7 and §4 (mods 3-4), SPRITE-STUDIO.md §2.4-2.6 and §8.1, DECISIONS-2026-12-11.md items 19-25, and the dump facts in `research/STEED-PREFABS.md` (step 3a).
 
 Tools:
 - `python -I tools/validate_packs.py [PACK_DIR ...] [--strict] [--json]` checks every folder under `packs/` when given none. `--self-test` runs its fixture suite.
@@ -66,7 +66,7 @@ Every entry starts with:
 | `type` | `steed` or `projectile`. `critter`, `enemy`, `effect` and `building` are refused until mods 5-7 add them |
 | `name` | string |
 
-**Ids are never written in a pack.** `SteedType` values, fixed net ids, pool `syncID`s and prefab paths are derived on every peer from the sorted (mod id, content key) list (ECOSYSTEM 2.5.3). The validator refuses keys such as `steed_type`, `net_id`, `sync_id`, `pool_id`, `prefab_path` anywhere in a pack.
+**Ids are never written in a pack.** `SteedType` values, fixed net ids, pool `syncID`s and prefab paths are derived on every peer from the sorted (mod id, content key) list (ECOSYSTEM 2.5.3), `client_required` packs first, so a host's own `host_only` / `local_only` packs never move the ids a session shares. The validator refuses keys such as `steed_type`, `net_id`, `sync_id`, `pool_id`, `prefab_path` anywhere in a pack.
 
 ### 4.1 `type = "steed"`
 
@@ -191,15 +191,29 @@ Stephen 2026-12-12 (ECOSYSTEM §5 Q3): a joiner gets the host's `client_required
 
 `content` itself is no longer in the code-mods list (it is on whenever it is enabled, with or without packs, so a joiner can receive packs); the pack set is the check for it.
 
-**Loaded for the session, inert.** The received (or matched) packs are parsed and given ids from the host's set (`content.packs` `session_packs`, `status.coop.packs`), and stay inert like all content in a session. Making a pack steed work in co-op is not built: see section 9.
+**In use for the session.** The received (or matched) packs are parsed, entries whose weapon-layer sheet is missing or bad are skipped exactly as on the host, and they get ids from the host's set (`content.packs` `session_packs`, `status.coop.packs`). Right after `DONE` they become the joiner's active set: base types resolved, weapon layers loaded, hooks installed if they were not yet. Section 9 says how the steeds work; when the session ends the installed packs are the active set again.
 
 **Test knobs.** `kmp-rig launch --packs <i>:<pack folder>` copies a pack into one instance's `home/packs` before it boots. ctl `content.pack_tamper {mode}` (test profile only; for joiners from then on, also in a running host session): `flip` (one byte flipped on the wire), `oversize` (a 5 MiB file added, offer consistent), `badfile` (`evil.dll` added), `escape` (`../evil.toml` added).
 
-## 9. Open
-- **Co-op activation of a session pack (follow-up, not built).** The joiner has the host's pack parsed with the host's ids; what is missing is turning content on in a session: the host creating the template and spawning the steed as a synced object (net id 100 + index * 12 + slot), the client building the same template from its session pack before the object arrives, and the safety mappings (`SteedTypeToCode` etc.) installed when packs arrive after boot (today hooks go in only when a pack loaded at boot).
+## 9. Pack steeds in co-op (built 2026-12-12)
 
+Code: `crates/kmp-loader/src/steeds.rs`, with the active set, templates and hooks in `content.rs`, per-steed weapon layers in `layer.rs`.
+
+- **Who may have one.** Alone: every loaded entry. In a kmp session: entries of `client_required` packs only, because every peer has those. In the game's own Steam co-op without a kmp session: none, the base steed is used.
+- **One table, from the host.** The host publishes per player slot what that monarch rides in its game: the steed's `pack/key` name (or the vanilla type), and its net id. MOD_RELIABLE, id `content`, sent whenever it changes or a peer joins. Numbers of pack types never travel in it.
+- **Clients follow it.** A monarch here that rides something else (its own, the host's, or a puppet) gets a new steed made from the pack's template, registered under the host's net id, mounted with the game's own `Player.Ride`. A steed never seen here is made at once; if the host's steed already exists here the mismatch must last 0.4 s first, because then the game's own message may still be on its way. Vanilla steeds are left to the game unless the host changed that slot's steed in this session, or a pack steed shows in its place.
+- **Clones.** P3+ on the host (Pk) and puppets on clients start on a copy of their source's steed. That steed is taken away before the mount (the game's dismount throws on it), and a new Pk copied from a P2 on a pack steed starts on the default horse.
+- **Net ids.** 100 + index * 12 + slot of the rider. A steed keeps its id when someone else mounts it; a taken id falls to the first free one of its twelve.
+- **Leave and rejoin.** P2's steed stays on the host as in the base game. A P3+ player's pack steed is remembered by player name until the session ends and given back on a rejoin, in any slot.
+- **Saves.** The host's sidecar also records player 2's pack steed (P3+ have no campaign record). Two players on steeds of one base share that base's single campaign record; the sidecar settles who rode what on the next load.
+- **Weapon layer.** Drawn on every player's steed, on every screen. `content.layer` drives the local monarch's; the others play `rest` until mod 4 sends states.
+- **Loading screen.** Riders show their pack steed (its template goes in as the game's override steed) once this game has the host's table.
+- ctl: `debug.grant_steed {type, slot}` on the host; `content.packs` `co_op` (steeds as shown here, the host's table, swaps, errors).
+
+## 10. Open
+- ~~Co-op activation of a session pack~~: built, section 9. Not covered there: a roaming pack steed (its rider paid for another one) in a session, P3+ swapping steeds by paying (open for vanilla steeds too), and island travel with more than two players (open for the whole mod).
 - ~~Which prefab the chain gun clones~~: resolved by the 3c probe (STEED-PREFABS §9): the warhorse carries `BuffUnitsSteedAbility`, not spit, so the chain gun clones `P1Warhorse` and mod 4 fires from its own code. Cloning a spit steed with warhorse frames would need the frame remap (SPRITE-STUDIO §8).
 - ~~**Loader parser.** It needs integer arrays~~: one-line all-integer arrays parse to `Value::Ints` (config.rs); the loader reads weapon-layer specs at runtime (`layer.rs`: kind, ppu, canvas, pivot, mount, sorting, sequences in file order) and the sheet with its own PNG decoder (`png.rs`).
-- **Weapon layer gaps:** only the ridden steed gets the layer (a roaming mod steed shows none); the layer state is driven by `content.layer` only, since mod 4 does not exist; `body_map` (per-frame offsets) is not built, so the layer follows the anchor only.
+- **Weapon layer gaps:** only ridden steeds get the layer (a roaming mod steed shows none); the layer state is driven by `content.layer` only, on the local monarch, since mod 4 does not exist; `body_map` (per-frame offsets) is not built, so the layer follows the anchor only.
 - **The recolour key rule** (`_RecolorA/B/C`): which `Steed` colour paints which body part is known live (STEED-PREFABS §9) and packs use it through `[look] coat_color` and friends. Which texel value selects a channel inside the shader is not decoded, so weapon-layer recolour stays `"off"`.
 - **Mint takes over.** When `kmp-mint` S6/S8 exist they implement this schema in Rust; these Python tools then become thin wrappers or are retired, with their self-test fixtures moved into Mint's tests.
