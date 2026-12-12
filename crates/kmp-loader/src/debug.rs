@@ -51,7 +51,7 @@ impl crate::mods::Mod for DebugMod {
             Command { name: "give", main_thread: true, handler: cmd_give, help: "{amount, currency?: coins|gems, slot?}: add currency to a player's wallet (Wallet.AddCurrency; host or solo)" },
             Command { name: "set_time", main_thread: true, handler: cmd_set_time, help: "{day?, time?}: move the clock forward to island day and hour (DebugTools.OnButtonSkipDay + Director.AdvanceTime; host or solo; never backwards)" },
             Command { name: "spawn", main_thread: true, handler: cmd_spawn, help: "{name?, dx?}: spawn a debug-list prefab by name next to the local monarch (DebugTools.SpawnPrefab; host or solo); no name lists the names" },
-            Command { name: "grant_steed", main_thread: true, handler: cmd_grant_steed, help: "{type: name or number}: the local monarch rides a new steed of that SteedType (BiomeSpecificAssets.GetSteedByType + Player.Ride; host or solo)" },
+            Command { name: "grant_steed", main_thread: true, handler: cmd_grant_steed, help: "{type: name or number}: the local monarch rides a new steed of that SteedType, or of a content-pack steed (pack/key, single player) (BiomeSpecificAssets.GetSteedByType + Player.Ride; host or solo)" },
             Command { name: "world", main_thread: true, handler: cmd_world, help: "world query: role, day, time, season, island, walls, towers, castle, unit counts, local wallet and steed" },
             Command { name: "events_since", main_thread: false, handler: cmd_events_since, help: "{since?, limit?}: notable game events with sequence numbers after since (polled edges + debug commands)" },
         ] {
@@ -801,11 +801,19 @@ unsafe fn steed_type_value(rt: &Runtime, v: Option<&Json>) -> Result<i32, String
             // static storage.
             Err(_) => match rt.field(k, s) {
                 Some(f) if is_static_literal((rt.api.il2cpp_field_get_flags)(f)) => rt.get_static_field::<i32>(k, s).ok_or_else(|| format!("no SteedType named '{s}'"))?,
-                _ => return Err(format!("no SteedType named '{s}'")),
+                // A content-pack steed (`pack/key` or its key), single player only.
+                _ => match crate::content::mod_type_by_name(s) {
+                    Some(t) if crate::content::may_create(rt) => return Ok(t),
+                    Some(_) => return Err(format!("'{s}' is a content-pack steed: single player only")),
+                    None => return Err(format!("no SteedType or content steed named '{s}'")),
+                },
             },
         },
         _ => return Err("need type (a SteedType name or number)".into()),
     };
+    if crate::content::mod_type_by_name(&ty.to_string()).is_some() && crate::content::may_create(rt) {
+        return Ok(ty);
+    }
     if ty < 0 || ty >= total {
         return Err(format!("steed type {ty} is outside 0..{total}"));
     }

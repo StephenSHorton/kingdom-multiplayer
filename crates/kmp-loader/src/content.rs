@@ -1,0 +1,1443 @@
+//! `content` mod (ECOSYSTEM mod 3c): content packs, single player only.
+//!
+//! A pack (`packs/<id>/`, docs/design/PACKS.md) is read from `%KMP_PACKS%`, `<mod home>/packs`
+//! and `<dll folder>/kmp-packs`. A steed entry becomes a hidden template: a clone of the base
+//! prefab made under an inactive holder (so `Awake` never runs on it), with the pack's colours
+//! and stats written into its `Steed` fields and its own `SteedType` (100 + its index in the
+//! sorted (pack, key) list). A steed made from the template runs the game's own `Awake`, which
+//! hands the colours to the renderer (decision 19: the vanilla body, recoloured at runtime).
+//!
+//! Saves only ever hold vanilla values (ECOSYSTEM 2.6): hooks map the mod type to the base type
+//! wherever it would index a campaign array or reach a save. A roaming mod steed is saved as its
+//! base with a name marker (`[kmp:<pack>/<key>]` on its GameObject, copied into
+//! `ObjectData.name`), which `IslandSaveData.TryCreateOrFind` turns back into the mod steed. A
+//! ridden steed is rebuilt by the campaign (`CampaignSaveData.ApplyAppearance`), so a sidecar
+//! (`<save folder>/kmp/content/ridden.toml`, outside the cloud-synced `Release/`) records which
+//! player rode which mod steed, written after the game's own save. With the mod or pack removed,
+//! everything loads as the base steed.
+//!
+//! Single player only: in a session (host or client) nothing is created or converted, and the
+//! safety mappings (mod type -> base) are all that runs.
+//!
+//! Probes (read-only, ECOSYSTEM 3a live part): `probe_steeds` lists every steed prefab's
+//! abilities, look fields and material; `probe_recolor` reads the ridden steed's recolour state
+//! and the raw colours of its current sprite. `recolor_test` (test only) sets one recolour
+//! channel on the ridden steed's renderer, for the key-rule screenshots.
+
+use crate::coop::{field_addr, invoke_inst, lock, ACS};
+use crate::ctl::{self, Command};
+use crate::il2cpp::{Ptr, Runtime};
+use crate::json::Json;
+use std::cell::Cell;
+use std::ffi::c_void;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+macro_rules! tramp {
+    ($slot:ident, $ty:ty) => {
+        std::mem::transmute::<usize, $ty>($slot.load(Ordering::Acquire))
+    };
+}
+
+pub const ID: &str = "content";
+const CORE: &str = "UnityEngine.CoreModule.dll";
+
+pub struct ContentMod;
+
+impl crate::mods::Mod for ContentMod {
+    fn id(&self) -> &'static str {
+        ID
+    }
+    unsafe fn on_load(&self, cx: &crate::mods::LoadCx) -> Result<crate::mods::Loaded, String> {
+        use crate::mods::Loaded;
+        if !cx.layout_ok {
+            return Ok(Loaded::Off("MethodInfo layout check failed".into()));
+        }
+        let dirs = pack_dirs();
+        let (packs, defs) = load_packs(&dirs);
+        for d in &defs {
+            match &d.skipped {
+                None => info!("content: steed {}/{} '{}' = SteedType {} (base {}), net id {}", d.pack, d.key, d.name, d.mod_type, d.base, net_id(d, 0)),
+                Some(why) => info!("content: steed {}/{} not loaded: {why}", d.pack, d.key),
+            }
+        }
+        let live = defs.iter().filter(|d| d.skipped.is_none()).count();
+        let debug_on = cx.test || cx.cfg.effective_ctl_port() != 0;
+        {
+            let mut r = lock(&REG);
+            r.dirs = dirs.iter().map(|d| d.display().to_string()).collect();
+            r.packs = packs;
+            r.defs = defs;
+        }
+        if live == 0 {
+            // Probes stay available on test launches; nothing is hooked.
+            return Ok(if debug_on { Loaded::On } else { Loaded::Off("no content pack with a loadable entry".into()) });
+        }
+        let bases: Result<Vec<i32>, String> = lock(&REG).defs.iter().filter(|d| d.skipped.is_none()).map(|d| steed_type_by_name(cx.rt, &d.base).ok_or_else(|| format!("unknown base SteedType {}", d.base))).collect();
+        let bases = bases?;
+        {
+            let mut r = lock(&REG);
+            let mut it = bases.into_iter();
+            for d in r.defs.iter_mut().filter(|d| d.skipped.is_none()) {
+                d.base_type = it.next().unwrap_or(-1);
+            }
+        }
+        let n = install_hooks(cx.rt);
+        info!("content: {live} steed(s) loaded, {n} hooks");
+        Ok(Loaded::On)
+    }
+    unsafe fn on_tick(&self, rt: &Runtime) {
+        tick_sidecar(rt);
+    }
+    fn register_commands(&self) {
+        register_commands();
+    }
+}
+
+fn fail(code: &str, e: impl Into<String>) -> Json {
+    Json::obj().with("ok", false).with("error", e.into()).with("code", code)
+}
+
+// ------------------------------------------------------------------ small il2cpp helpers
+
+unsafe fn get_obj(rt: &Runtime, obj: Ptr, m: &str) -> Option<Ptr> {
+    invoke_inst(rt, obj, m, &mut []).ok().filter(|p| !p.is_null())
+}
+
+unsafe fn obj_name(rt: &Runtime, obj: Ptr) -> Option<String> {
+    invoke_inst(rt, obj, "get_name", &mut []).ok().and_then(|s| rt.read_string(s))
+}
+
+unsafe fn field_ptr(rt: &Runtime, obj: Ptr, name: &str) -> Option<Ptr> {
+    field_addr(rt, obj, name).map(|a| *(a as *const Ptr)).filter(|p| !p.is_null())
+}
+
+unsafe fn field_i32(rt: &Runtime, obj: Ptr, name: &str) -> Option<i32> {
+    field_addr(rt, obj, name).map(|a| *(a as *const i32))
+}
+
+unsafe fn field_color(rt: &Runtime, obj: Ptr, name: &str) -> Option<[f32; 4]> {
+    field_addr(rt, obj, name).map(|a| *(a as *const [f32; 4]))
+}
+
+/// A Unity colour as `#rrggbb` (alpha appended when not opaque).
+pub fn hex(c: [f32; 4]) -> String {
+    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    if b(c[3]) == 255 {
+        format!("#{:02x}{:02x}{:02x}", b(c[0]), b(c[1]), b(c[2]))
+    } else {
+        format!("#{:02x}{:02x}{:02x}{:02x}", b(c[0]), b(c[1]), b(c[2]), b(c[3]))
+    }
+}
+
+/// `#rrggbb` (or `rrggbb`) to a Unity colour, alpha 1.
+pub fn parse_hex(s: &str) -> Option<[f32; 4]> {
+    let h = s.strip_prefix('#').unwrap_or(s);
+    if h.len() != 6 || !h.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let v = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok().map(|b| b as f32 / 255.0);
+    Some([v(0)?, v(2)?, v(4)?, 1.0])
+}
+
+unsafe fn resources_load(rt: &Runtime, path: &str) -> Result<Ptr, String> {
+    let k = rt.class(CORE, "UnityEngine", "Resources").ok_or("UnityEngine.Resources not found")?;
+    let load = rt.methods_named(k, "Load", 1).into_iter().find(|m| !(rt.api.il2cpp_method_is_generic)(*m)).ok_or("Resources.Load(string) not found")?;
+    rt.invoke(load, std::ptr::null_mut(), &mut [rt.new_string(path)])
+}
+
+/// `SteedX.GetPrefabPath(type)`: the `Resources` path of a steed type's prefab.
+unsafe fn prefab_path(rt: &Runtime, ty: i32) -> Option<String> {
+    let mut t = ty;
+    rt.call_static(ACS, "", "SteedX", "GetPrefabPath", &mut [&mut t as *mut i32 as *mut c_void]).ok().and_then(|s| rt.read_string(s))
+}
+
+/// `SteedType.Total` and the constant names by value.
+unsafe fn steed_type_names(rt: &Runtime) -> (i32, Vec<(i32, String)>) {
+    let Some(k) = rt.class(ACS, "", "SteedType") else { return (0, vec![]) };
+    let total = rt.get_static_field::<i32>(k, "Total").unwrap_or(0);
+    let mut out = Vec::new();
+    for v in 0..total.max(0) {
+        if let Some(name) = enum_name(rt, k, v) {
+            out.push((v, name));
+        }
+    }
+    (total, out)
+}
+
+/// `Enum.ToString()` of a boxed enum value of class `k`.
+unsafe fn enum_name(rt: &Runtime, k: Ptr, v: i32) -> Option<String> {
+    let boxed = (rt.api.il2cpp_object_new)(k);
+    if boxed.is_null() {
+        return None;
+    }
+    let p = (rt.api.il2cpp_object_unbox)(boxed) as *mut i32;
+    if p.is_null() {
+        return None;
+    }
+    *p = v;
+    invoke_inst(rt, boxed, "ToString", &mut []).ok().and_then(|s| rt.read_string(s))
+}
+
+/// The steed component of a prefab or instance GameObject.
+unsafe fn steed_of(rt: &Runtime, go: Ptr) -> Option<Ptr> {
+    crate::nplayer::component(rt, go, ACS, "", "Steed", false).ok()
+}
+
+/// Abilities in the GameObject and its children (prefab assets: no Awake runs).
+unsafe fn abilities_json(rt: &Runtime, go: Ptr) -> Vec<Json> {
+    crate::nplayer::components_in_children(rt, go, "SteedAbility")
+        .into_iter()
+        .map(|a| {
+            let class = rt.class_name_of(a);
+            let on = get_obj(rt, a, "get_gameObject").and_then(|g| obj_name(rt, g));
+            let mut j = Json::obj().with("class", class.as_str()).with("on", on);
+            if class == "SpitSteedAbility" {
+                let off = field_addr(rt, a, "_spitOffset").map(|p| *(p as *const [f32; 3]));
+                let spit = field_ptr(rt, a, "_spitPrefab").and_then(|g| obj_name(rt, g));
+                let ignore = field_addr(rt, a, "_ignoreAnimation").map(|p| *(p as *const u8) != 0);
+                let force = field_addr(rt, a, "_useForce").map(|p| *(p as *const u8) != 0);
+                j = j
+                    .with("spit_prefab", spit)
+                    .with("spit_offset", off.map(|v| Json::from(vec![Json::from(v[0] as f64), Json::from(v[1] as f64), Json::from(v[2] as f64)])))
+                    .with("ignore_animation", ignore)
+                    .with("use_force", force);
+            }
+            j
+        })
+        .collect()
+}
+
+/// Shader, keywords and recolour colours of a material.
+unsafe fn material_json(rt: &Runtime, mat: Ptr) -> Json {
+    let mut j = Json::obj().with("name", obj_name(rt, mat));
+    if let Some(sh) = get_obj(rt, mat, "get_shader") {
+        j = j.with("shader", obj_name(rt, sh));
+    }
+    let kw = invoke_inst(rt, mat, "IsKeywordEnabled", &mut [rt.new_string("RECOLOR_ON")]).ok().and_then(|b| rt.unbox::<u8>(b)).map(|v| v != 0);
+    j = j.with("recolor_on", kw);
+    if let Some(arr) = get_obj(rt, mat, "get_shaderKeywords") {
+        let n = (rt.api.il2cpp_array_length)(arr) as usize;
+        let mut kws = Vec::new();
+        for i in 0..n.min(32) {
+            let s = *((arr as usize + 0x20 + i * 8) as *const Ptr);
+            if let Some(t) = rt.read_string(s) {
+                kws.push(Json::from(t.as_str()));
+            }
+        }
+        j = j.with("keywords", kws);
+    }
+    let k = (rt.api.il2cpp_object_get_class)(mat);
+    let by_string = |name: &str| rt.methods_named(k, name, 1).into_iter().find(|m| rt.param_type_name(*m, 0) == "System.String");
+    if let (Some(has), Some(get)) = (by_string("HasProperty"), by_string("GetColor")) {
+        for p in ["_RecolorA", "_RecolorB", "_RecolorC", "_Overlay", "_OutlineColor"] {
+            let present = rt.invoke(has, mat, &mut [rt.new_string(p)]).ok().and_then(|b| rt.unbox::<u8>(b)).is_some_and(|v| v != 0);
+            if present {
+                if let Some(v) = rt.invoke(get, mat, &mut [rt.new_string(p)]).ok().and_then(|b| rt.unbox::<[f32; 4]>(b)) {
+                    j = j.with(p, hex(v));
+                }
+            }
+        }
+    }
+    j
+}
+
+/// Look fields of a Steed component.
+unsafe fn look_json(rt: &Runtime, steed: Ptr) -> Json {
+    let mut j = Json::obj()
+        .with("steed_type", field_i32(rt, steed, "steedType"))
+        .with("recolor_to_coat_of_arms", field_addr(rt, steed, "recolorToCoatOfArms").map(|a| *(a as *const u8) != 0));
+    for (k, f) in [("coat", "coatColor"), ("mane", "maneColor"), ("coat2", "coatColor2")] {
+        j = j.with(k, field_color(rt, steed, f).map(hex));
+    }
+    if let Some(fx) = field_ptr(rt, steed, "_spriteFX") {
+        j = j.with("fx", fx_json(rt, fx));
+    }
+    j
+}
+
+unsafe fn fx_json(rt: &Runtime, fx: Ptr) -> Json {
+    let mut j = Json::obj();
+    for (k, f) in [("recolor_a", "_recolorA"), ("recolor_b", "_recolorB"), ("recolor_c", "_recolorC")] {
+        j = j.with(k, field_color(rt, fx, f).map(hex));
+    }
+    j = j.with("deviates", field_addr(rt, fx, "_deviatesFromSharedMaterial").map(|a| *(a as *const u8) != 0));
+    if let Some(m) = field_ptr(rt, fx, "_sharedMaterial") {
+        j = j.with("shared_material", material_json(rt, m));
+    }
+    if let Some(m) = field_ptr(rt, fx, "_instancedMaterial") {
+        j = j.with("instanced_material", material_json(rt, m));
+    }
+    j
+}
+
+/// The SpriteRenderer of a GameObject's root (shared material and current sprite).
+unsafe fn renderer_of(rt: &Runtime, go: Ptr) -> Option<Ptr> {
+    crate::nplayer::component(rt, go, CORE, "UnityEngine", "SpriteRenderer", false).ok()
+}
+
+fn cmd_probe_steeds(req: &Json) -> Json {
+    let Some(s) = crate::shared() else { return fail("failed", "runtime not up") };
+    let rt = &s.rt;
+    unsafe {
+        let (total, names) = steed_type_names(rt);
+        let only = req.str("type").map(|t| t.to_string());
+        let mut list = Vec::new();
+        let (mut spit, mut buff) = (Vec::new(), Vec::new());
+        for (v, name) in &names {
+            if only.as_deref().is_some_and(|o| o != name && o != v.to_string()) {
+                continue;
+            }
+            let path = prefab_path(rt, *v);
+            let mut j = Json::obj().with("type", *v).with("name", name.as_str()).with("path", path.clone());
+            let go = path.as_deref().and_then(|p| resources_load(rt, p).ok()).filter(|g| !g.is_null());
+            match go {
+                None => j = j.with("loaded", false),
+                Some(go) => {
+                    j = j.with("loaded", true).with("prefab", obj_name(rt, go));
+                    let ab = abilities_json(rt, go);
+                    for a in &ab {
+                        match a.str("class") {
+                            Some("SpitSteedAbility") => spit.push(Json::from(name.as_str())),
+                            Some("BuffUnitsSteedAbility") => buff.push(Json::from(name.as_str())),
+                            _ => {}
+                        }
+                    }
+                    j = j.with("abilities", ab);
+                    if let Some(st) = steed_of(rt, go) {
+                        j = j.with("look", look_json(rt, st));
+                    }
+                    if let Some(r) = renderer_of(rt, go) {
+                        if let Some(m) = get_obj(rt, r, "get_sharedMaterial") {
+                            j = j.with("material", material_json(rt, m));
+                        }
+                        if let Some(sp) = get_obj(rt, r, "get_sprite") {
+                            j = j.with("sprite", obj_name(rt, sp));
+                        }
+                    }
+                }
+            }
+            list.push(j);
+        }
+        // The current biome's steed list (BiomeSpecificAssets.biomeSteeds).
+        let mut biome = Vec::new();
+        if let Some(assets) = cur_biome_assets(rt) {
+            if let Some(l) = field_ptr(rt, assets, "biomeSteeds") {
+                let n = field_i32(rt, l, "_size").unwrap_or(0).max(0) as usize;
+                if let Some(items) = field_ptr(rt, l, "_items") {
+                    for st in crate::rules::array_items(rt, items, n) {
+                        biome.push(Json::obj().with("type", field_i32(rt, st, "steedType")).with("prefab", get_obj(rt, st, "get_gameObject").and_then(|g| obj_name(rt, g))));
+                    }
+                }
+            }
+        }
+        Json::obj().with("total", total).with("steeds", list).with("spit", spit).with("buff_units", buff).with("biome_steeds", biome)
+    }
+}
+
+pub(crate) unsafe fn cur_biome_assets(rt: &Runtime) -> Option<Ptr> {
+    let holder = rt.call_static(ACS, "", "BiomeHolder", "get_Inst", &mut []).ok().filter(|o| !o.is_null())?;
+    get_obj(rt, holder, "get_curBiomeAssets")
+}
+
+unsafe fn ridden_steed(rt: &Runtime) -> Option<Ptr> {
+    let p = crate::coop::player(rt, crate::coop::is_client(rt))?;
+    field_ptr(rt, p, "_steed")
+}
+
+/// Distinct opaque colours of a sprite's texels with their counts (GPU read-back of the atlas).
+unsafe fn sprite_colors(rt: &Runtime, sprite: Ptr) -> Result<Json, String> {
+    let tex = get_obj(rt, sprite, "get_texture").ok_or("sprite texture")?;
+    let tr = rt.unbox::<[f32; 4]>(invoke_inst(rt, sprite, "get_textureRect", &mut [])?).ok_or("textureRect")?;
+    let r = [tr[0].round() as i32, tr[1].round() as i32, tr[2].round() as i32, tr[3].round() as i32];
+    if r[2] <= 0 || r[3] <= 0 || r[2] > 256 || r[3] > 256 {
+        return Err(format!("texture rect {r:?}"));
+    }
+    let px = crate::overlay::read_rgba(rt, tex, r)?;
+    let mut counts: Vec<(String, u32)> = Vec::new();
+    let mut semi = 0u32;
+    for c in &px {
+        if c[3] < 0.004 {
+            continue;
+        }
+        if c[3] < 0.996 {
+            semi += 1;
+        }
+        // Alpha kept: the warhorse atlas holds part-transparent texels (alpha may carry a key).
+        let h = hex([c[0], c[1], c[2], c[3]]);
+        match counts.iter_mut().find(|e| e.0 == h) {
+            Some(e) => e.1 += 1,
+            None => counts.push((h, 1)),
+        }
+    }
+    counts.sort_by(|a, b| b.1.cmp(&a.1));
+    let list: Vec<Json> = counts.iter().map(|(h, n)| Json::obj().with("c", h.as_str()).with("n", *n as u64)).collect();
+    Ok(Json::obj().with("rect", r.iter().map(|v| Json::from(*v as i64)).collect::<Vec<_>>()).with("colors", list).with("semi_transparent", semi as u64))
+}
+
+fn cmd_probe_recolor(_: &Json) -> Json {
+    let Some(s) = crate::shared() else { return fail("failed", "runtime not up") };
+    let rt = &s.rt;
+    unsafe {
+        let Some(st) = ridden_steed(rt) else { return fail("failed", "no ridden steed") };
+        let mut j = look_json(rt, st);
+        if let Some(go) = get_obj(rt, st, "get_gameObject") {
+            j = j.with("object", obj_name(rt, go));
+            if let Some(r) = renderer_of(rt, go) {
+                if let Some(sp) = get_obj(rt, r, "get_sprite") {
+                    j = j.with("sprite", obj_name(rt, sp));
+                    j = j.with("texels", sprite_colors(rt, sp).unwrap_or_else(|e| Json::obj().with("error", e)));
+                }
+                if let Some(m) = get_obj(rt, r, "get_sharedMaterial") {
+                    j = j.with("renderer_material", material_json(rt, m));
+                }
+            }
+        }
+        j
+    }
+}
+
+/// `{channel: a|b|c, color: "#rrggbb"}`: `SpriteRendererFX.set_recolorX` on the ridden steed.
+fn cmd_recolor_test(req: &Json) -> Json {
+    let Some(s) = crate::shared() else { return fail("failed", "runtime not up") };
+    let rt = &s.rt;
+    unsafe {
+        let setter = match req.str("channel") {
+            Some("a") => "set_recolorA",
+            Some("b") => "set_recolorB",
+            Some("c") => "set_recolorC",
+            _ => return fail("bad_args", "channel must be a, b or c"),
+        };
+        let Some(mut c) = req.str("color").and_then(parse_hex) else { return fail("bad_args", "color must be #rrggbb") };
+        let Some(st) = ridden_steed(rt) else { return fail("failed", "no ridden steed") };
+        let Some(fx) = field_ptr(rt, st, "_spriteFX") else { return fail("failed", "steed has no SpriteRendererFX") };
+        let before = fx_json(rt, fx);
+        if let Err(e) = invoke_inst(rt, fx, setter, &mut [c.as_mut_ptr() as *mut c_void]) {
+            return fail("failed", format!("{setter}: {e}"));
+        }
+        Json::obj().with("before", before).with("after", fx_json(rt, fx))
+    }
+}
+
+pub fn register_commands() {
+    for c in [
+        Command { name: "probe_steeds", main_thread: true, handler: cmd_probe_steeds, help: "{type?}: read-only: every steed prefab (Resources, SteedX.GetPrefabPath) with its abilities (GetComponentsInChildren), look fields and material; plus the current biome's steed list" },
+        Command { name: "probe_recolor", main_thread: true, handler: cmd_probe_recolor, help: "read-only: the ridden steed's recolour state (look fields, SpriteRendererFX colours, materials) and the raw colours of its current sprite" },
+        Command { name: "packs", main_thread: true, handler: cmd_packs, help: "content packs: folders searched, packs, steed entries with their SteedType, net id, colours, stats, template and skip reason; the ridden-steed sidecar" },
+        Command { name: "recolor_test", main_thread: true, handler: cmd_recolor_test, help: "{channel: a|b|c, color: #rrggbb}: set one recolour channel on the ridden steed's renderer (key-rule probe)" },
+    ] {
+        ctl::register(c);
+    }
+}
+
+// ------------------------------------------------------------------ packs (pure)
+
+/// First mod `SteedType` value (above `SteedType.Total` = 46; a steed type travels as one byte in
+/// some messages, so the range stays below 256).
+pub const MOD_TYPE_BASE: i32 = 100;
+pub const MOD_TYPE_MAX: i32 = 255;
+/// Fixed net ids for mod steeds: one per player slot per steed, from the 100-699 block
+/// (ECOSYSTEM 2.5.3; 700-899 belong to N-player).
+pub const NET_ID_BASE: i32 = 100;
+pub const NET_ID_END: i32 = 700;
+pub const SLOTS: i32 = 12;
+
+/// Pack stat keys (multipliers of the base steed's value) and the `Steed` field each scales.
+pub const STAT_MULS: [(&str, &str); 14] = [
+    ("walk_speed", "walkSpeed"),
+    ("run_speed", "runSpeed"),
+    ("forest_speed_multiplier", "forestSpeedMultiplier"),
+    ("walk_stamina_rate", "walkStaminaRate"),
+    ("run_stamina_rate", "runStaminaRate"),
+    ("glide_stamina_rate", "glideStaminaRate"),
+    ("stand_stamina_rate", "standStaminaRate"),
+    ("reserve_stamina", "reserveStamina"),
+    ("rearing_duration", "rearingDuration"),
+    ("rearing_cooldown", "rearingCooldown"),
+    ("eat_duration", "eatDuration"),
+    ("well_fed_duration", "wellFedDuration"),
+    ("tired_duration", "tiredDuration"),
+    ("wander_range", "wanderRange"),
+];
+pub const STAT_BOOLS: [(&str, &str); 3] = [("can_eat", "canEat"), ("only_eats_at_night", "onlyEatsAtNight"), ("attracts_deer", "attractsDeer")];
+/// Pack colour keys, the `Steed` field and the renderer channel `Awake` hands it to (live key
+/// rule, research/STEED-PREFABS.md section 9).
+pub const COLOURS: [(&str, &str, &str); 3] = [("mane_color", "maneColor", "set_recolorA"), ("coat_color", "coatColor", "set_recolorB"), ("coat_color2", "coatColor2", "set_recolorC")];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SteedDef {
+    pub pack: String,
+    pub key: String,
+    pub name: String,
+    pub base: String,
+    pub body: String,
+    /// (Steed field, renderer setter, colour)
+    pub colours: Vec<(&'static str, &'static str, [f32; 4])>,
+    pub coat_of_arms: Option<bool>,
+    /// (Steed field, multiplier)
+    pub muls: Vec<(&'static str, f64)>,
+    pub bools: Vec<(&'static str, bool)>,
+    /// Why the entry is not offered (an unbuilt feature), or None.
+    pub skipped: Option<String>,
+    pub mod_type: i32,
+    pub index: usize,
+    /// Base `SteedType` value, resolved by name at load (-1 until then).
+    pub base_type: i32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PackInfo {
+    pub id: String,
+    pub version: String,
+    pub dir: String,
+    pub error: Option<String>,
+}
+
+fn s_of(m: &std::collections::BTreeMap<String, crate::config::Value>, k: &str) -> Option<String> {
+    match m.get(k) {
+        Some(crate::config::Value::Str(s)) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// One content entry file. `Ok(None)` for entries that are not steeds (projectiles: mod 4).
+pub fn parse_steed(pack: &str, file_key: &str, text: &str) -> Result<Option<SteedDef>, String> {
+    use crate::config::Value;
+    let (m, errs) = crate::config::parse(text);
+    if let Some(e) = errs.first() {
+        return Err(e.clone());
+    }
+    let key = s_of(&m, "entry.key").ok_or("[entry] key missing")?;
+    if key != file_key {
+        return Err(format!("[entry] key '{key}' differs from the file name '{file_key}'"));
+    }
+    if s_of(&m, "entry.type").as_deref() != Some("steed") {
+        return Ok(None);
+    }
+    let base = s_of(&m, "base.prefab").ok_or("[base] prefab missing")?;
+    let body = s_of(&m, "look.body").ok_or("[look] body missing")?;
+    let mut d = SteedDef { pack: pack.into(), key: key.clone(), name: s_of(&m, "entry.name").unwrap_or(key), base: base.clone(), body: body.clone(), colours: vec![], coat_of_arms: None, muls: vec![], bools: vec![], skipped: None, mod_type: -1, index: 0, base_type: -1 };
+    for (k, field, setter) in COLOURS {
+        if let Some(v) = s_of(&m, &format!("look.{k}")) {
+            let c = parse_hex(&v).ok_or_else(|| format!("[look] {k} = \"{v}\" is not #rrggbb"))?;
+            d.colours.push((field, setter, c));
+        }
+    }
+    if let Some(Value::Bool(b)) = m.get("look.recolor_to_coat_of_arms") {
+        d.coat_of_arms = Some(*b);
+    }
+    for (k, field) in STAT_MULS {
+        match m.get(&format!("stats.{k}")) {
+            Some(Value::Float(f)) if *f > 0.0 && *f <= 10.0 => d.muls.push((field, *f)),
+            Some(Value::Int(i)) if *i > 0 && *i <= 10 => d.muls.push((field, *i as f64)),
+            Some(_) => return Err(format!("[stats] {k} must be a multiplier in (0, 10]")),
+            None => {}
+        }
+    }
+    for (k, field) in STAT_BOOLS {
+        if let Some(Value::Bool(b)) = m.get(&format!("stats.{k}")) {
+            d.bools.push((field, *b));
+        }
+    }
+    if base.starts_with("probe:") {
+        d.skipped = Some(format!("[base] prefab {base} is unresolved"));
+    } else if body != base {
+        d.skipped = Some(format!("[look] body {body} differs from [base] prefab {base}: the runtime frame remap is not built"));
+    } else if m.contains_key("ability.kind") || m.contains_key("look.weapon_layer") {
+        d.skipped = Some("its ability / weapon layer belongs to mod 4, which is not built".into());
+    }
+    Ok(Some(d))
+}
+
+/// Gives every loadable steed its `SteedType` and index: sorted by (pack, key), so every game
+/// derives the same ids from the same pack set (ECOSYSTEM 2.5.3).
+pub fn assign_ids(defs: &mut [SteedDef]) {
+    defs.sort_by(|a, b| (a.pack.as_str(), a.key.as_str()).cmp(&(b.pack.as_str(), b.key.as_str())));
+    let mut i = 0usize;
+    for d in defs.iter_mut() {
+        if d.skipped.is_some() {
+            continue;
+        }
+        let ty = MOD_TYPE_BASE + i as i32;
+        if ty > MOD_TYPE_MAX || NET_ID_BASE + (i as i32 + 1) * SLOTS > NET_ID_END {
+            d.skipped = Some("too many mod steeds".into());
+            continue;
+        }
+        d.mod_type = ty;
+        d.index = i;
+        i += 1;
+    }
+}
+
+pub fn net_id(d: &SteedDef, slot: i32) -> i32 {
+    NET_ID_BASE + d.index as i32 * SLOTS + slot
+}
+
+pub fn marker(d: &SteedDef) -> String {
+    format!("[kmp:{}/{}]", d.pack, d.key)
+}
+
+/// `pack/key` from a name carrying `[kmp:pack/key]`.
+pub fn parse_marker(name: &str) -> Option<&str> {
+    let i = name.find("[kmp:")?;
+    let rest = &name[i + 5..];
+    let j = rest.find(']')?;
+    let id = &rest[..j];
+    let (p, k) = id.split_once('/')?;
+    (!p.is_empty() && !k.is_empty()).then_some(id)
+}
+
+/// Pack folders, in search order.
+pub fn pack_dirs() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Some(p) = std::env::var_os("KMP_PACKS") {
+        v.push(PathBuf::from(p));
+    }
+    v.push(crate::log::home_dir().join("packs"));
+    if let Some(me) = crate::SELF_PATH.get() {
+        if let Some(dir) = Path::new(me).parent() {
+            v.push(dir.join("kmp-packs"));
+        }
+    }
+    v
+}
+
+/// Every pack under the given folders (the first folder wins for a pack id).
+pub fn load_packs(dirs: &[PathBuf]) -> (Vec<PackInfo>, Vec<SteedDef>) {
+    let mut packs: Vec<PackInfo> = Vec::new();
+    let mut defs = Vec::new();
+    for root in dirs {
+        let Ok(rd) = std::fs::read_dir(root) else { continue };
+        let mut subs: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.join("mod.toml").is_file()).collect();
+        subs.sort();
+        for dir in subs {
+            let folder = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            if packs.iter().any(|p| p.id == folder) {
+                continue;
+            }
+            let mut info = PackInfo { id: folder.clone(), version: String::new(), dir: dir.display().to_string(), error: None };
+            match read_pack(&dir, &folder) {
+                Ok((ver, mut d)) => {
+                    info.version = ver;
+                    defs.append(&mut d);
+                }
+                Err(e) => info.error = Some(e),
+            }
+            packs.push(info);
+        }
+    }
+    assign_ids(&mut defs);
+    (packs, defs)
+}
+
+fn read_pack(dir: &Path, folder: &str) -> Result<(String, Vec<SteedDef>), String> {
+    let text = std::fs::read_to_string(dir.join("mod.toml")).map_err(|e| format!("mod.toml: {e}"))?;
+    let (m, errs) = crate::config::parse(&text);
+    if let Some(e) = errs.first() {
+        return Err(format!("mod.toml: {e}"));
+    }
+    let id = s_of(&m, "id").ok_or("mod.toml: id missing")?;
+    if id != folder {
+        return Err(format!("mod.toml id '{id}' differs from its folder '{folder}'"));
+    }
+    if s_of(&m, "kind").as_deref() != Some("data") {
+        return Err("mod.toml kind must be \"data\"".into());
+    }
+    let version = s_of(&m, "version").unwrap_or_default();
+    let mut out = Vec::new();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir.join("content")).map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "toml")).collect()).unwrap_or_default();
+    files.sort();
+    for f in files {
+        let key = f.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let t = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+        match parse_steed(&id, &key, &t) {
+            Ok(Some(d)) => out.push(d),
+            Ok(None) => {}
+            Err(e) => return Err(format!("content/{key}.toml: {e}")),
+        }
+    }
+    Ok((version, out))
+}
+
+// ------------------------------------------------------------------ sidecar (pure)
+
+/// `c<campaign>.p<player> = "pack/key"` lines: which player rode which mod steed when the game
+/// last saved that campaign.
+pub fn sidecar_parse(text: &str) -> Vec<(i32, i32, String)> {
+    let (m, _) = crate::config::parse(text);
+    m.into_iter()
+        .filter_map(|(k, v)| {
+            let crate::config::Value::Str(id) = v else { return None };
+            let (c, p) = k.strip_prefix('c')?.split_once(".p")?;
+            Some((c.parse().ok()?, p.parse().ok()?, id))
+        })
+        .collect()
+}
+
+pub fn sidecar_text(entries: &[(i32, i32, String)]) -> String {
+    let mut v: Vec<&(i32, i32, String)> = entries.iter().collect();
+    v.sort();
+    let mut s = String::from("# kingdom-multiplayer content mod: mod steeds ridden when the game last saved (campaign, player)\n");
+    for (c, p, id) in v {
+        s.push_str(&format!("c{c}.p{p} = \"{id}\"\n"));
+    }
+    s
+}
+
+/// The sidecar entries after setting (campaign, player) to `id` (None removes it).
+pub fn sidecar_set(entries: &[(i32, i32, String)], campaign: i32, player: i32, id: Option<&str>) -> Vec<(i32, i32, String)> {
+    let mut v: Vec<(i32, i32, String)> = entries.iter().filter(|e| !(e.0 == campaign && e.1 == player)).cloned().collect();
+    if let Some(id) = id {
+        v.push((campaign, player, id.to_string()));
+    }
+    v.sort();
+    v
+}
+
+// ------------------------------------------------------------------ registry
+
+type Pending = Option<(i32, i32, Option<String>, std::time::SystemTime)>;
+
+struct Reg {
+    dirs: Vec<String>,
+    packs: Vec<PackInfo>,
+    defs: Vec<SteedDef>,
+    /// GC handle of the inactive holder object.
+    holder: usize,
+    /// (def index, base prefab it was cloned from, GC handle of the template Steed)
+    templates: Vec<(usize, usize, usize)>,
+    /// (campaign, player, id) the game's last save holds, as read from / written to disk.
+    side_saved: Vec<(i32, i32, String)>,
+    side_loaded: bool,
+    /// What the local monarch rides now, not yet covered by a game save, and since when.
+    side_pending: Pending,
+    next_poll: u64,
+    converted: u64,
+    redirected: u64,
+    mapped: u64,
+    net_logged: bool,
+}
+
+static REG: Mutex<Reg> = Mutex::new(Reg {
+    dirs: Vec::new(),
+    packs: Vec::new(),
+    defs: Vec::new(),
+    holder: 0,
+    templates: Vec::new(),
+    side_saved: Vec::new(),
+    side_loaded: false,
+    side_pending: None,
+    next_poll: 0,
+    converted: 0,
+    redirected: 0,
+    mapped: 0,
+    net_logged: false,
+});
+
+/// The loaded def for a mod `SteedType`.
+fn def_of_type(ty: i32) -> Option<SteedDef> {
+    if ty < MOD_TYPE_BASE {
+        return None;
+    }
+    lock(&REG).defs.iter().find(|d| d.skipped.is_none() && d.mod_type == ty).cloned()
+}
+
+fn def_of_id(id: &str) -> Option<SteedDef> {
+    lock(&REG).defs.iter().find(|d| d.skipped.is_none() && format!("{}/{}", d.pack, d.key) == id).cloned()
+}
+
+/// Base type of a mod type (unchanged for any other value).
+fn to_base(ty: i32) -> i32 {
+    if ty < MOD_TYPE_BASE {
+        return ty;
+    }
+    match lock(&REG).defs.iter().find(|d| d.skipped.is_none() && d.mod_type == ty) {
+        Some(d) => d.base_type,
+        None => ty,
+    }
+}
+
+/// A loaded mod steed type by `pack/key`, `key` (if only one pack has it) or number, for
+/// `debug.grant_steed`.
+pub fn mod_type_by_name(name: &str) -> Option<i32> {
+    let r = lock(&REG);
+    let live: Vec<&SteedDef> = r.defs.iter().filter(|d| d.skipped.is_none()).collect();
+    if let Some(d) = live.iter().find(|d| format!("{}/{}", d.pack, d.key) == name) {
+        return Some(d.mod_type);
+    }
+    let by_key: Vec<&&SteedDef> = live.iter().filter(|d| d.key == name).collect();
+    if by_key.len() == 1 {
+        return Some(by_key[0].mod_type);
+    }
+    name.parse::<i32>().ok().filter(|n| live.iter().any(|d| d.mod_type == *n))
+}
+
+/// Content may be created only in single player: no session, not a client.
+unsafe fn solo(rt: &Runtime) -> bool {
+    !crate::coop::session_active() && !crate::coop::is_client(rt)
+}
+
+/// Whether `debug.grant_steed` may place a mod steed now.
+pub unsafe fn may_create(rt: &Runtime) -> bool {
+    solo(rt)
+}
+
+unsafe fn steed_type_by_name(rt: &Runtime, name: &str) -> Option<i32> {
+    let k = rt.class(ACS, "", "SteedType")?;
+    let f = rt.field(k, name)?;
+    if !crate::debug::is_static_literal((rt.api.il2cpp_field_get_flags)(f)) {
+        return None;
+    }
+    rt.get_static_field::<i32>(k, name)
+}
+
+// ------------------------------------------------------------------ templates
+
+unsafe fn handle_target(rt: &Runtime, h: usize) -> Ptr {
+    if h == 0 {
+        return std::ptr::null_mut();
+    }
+    let o = (rt.api.il2cpp_gchandle_get_target)(h);
+    if crate::overlay::alive(rt, o) {
+        o
+    } else {
+        std::ptr::null_mut()
+    }
+}
+
+unsafe fn new_holder(rt: &Runtime) -> Result<Ptr, String> {
+    let k = crate::nplayer::unity_class(rt, "GameObject").ok_or("GameObject class")?;
+    let ctor = rt.methods_named(k, ".ctor", 1).into_iter().find(|m| rt.param_type_name(*m, 0) == "System.String").ok_or("GameObject(string)")?;
+    let go = (rt.api.il2cpp_object_new)(k);
+    if go.is_null() {
+        return Err("object_new GameObject".into());
+    }
+    rt.invoke(ctor, go, &mut [rt.new_string("kmp content templates")])?;
+    let mut off: u8 = 0;
+    invoke_inst(rt, go, "SetActive", &mut [&mut off as *mut u8 as *mut c_void])?;
+    let ok = crate::nplayer::unity_class(rt, "Object").ok_or("Object class")?;
+    let dd = rt.method(ok, "DontDestroyOnLoad", 1).ok_or("Object.DontDestroyOnLoad")?;
+    rt.invoke(dd, std::ptr::null_mut(), &mut [go])?;
+    Ok(go)
+}
+
+/// `Object.Instantiate(Object original, Transform parent, bool instantiateInWorldSpace)`.
+unsafe fn instantiate_under(rt: &Runtime, obj: Ptr, parent: Ptr) -> Result<Ptr, String> {
+    let k = crate::nplayer::unity_class(rt, "Object").ok_or("UnityEngine.Object not found")?;
+    let m = rt
+        .methods_named(k, "Instantiate", 3)
+        .into_iter()
+        .find(|m| !(rt.api.il2cpp_method_is_generic)(*m) && rt.param_type_name(*m, 1) == "UnityEngine.Transform")
+        .ok_or("Object.Instantiate(Object, Transform, bool) not found")?;
+    let mut world: u8 = 0;
+    let r = rt.invoke(m, std::ptr::null_mut(), &mut [obj, parent, &mut world as *mut u8 as *mut c_void])?;
+    if r.is_null() {
+        return Err("Instantiate returned null".into());
+    }
+    Ok(r)
+}
+
+/// The base prefab for a def in the current biome (`GetSteedByType`, through to the original).
+unsafe fn base_prefab(rt: &Runtime, d: &SteedDef) -> Result<Ptr, String> {
+    let assets = cur_biome_assets(rt).ok_or("no biome assets")?;
+    let mut t = d.base_type;
+    let p = if T_GETSTEED.load(Ordering::Acquire) != 0 {
+        let mi = rt.class(ACS, "", "BiomeSpecificAssets").and_then(|k| rt.method(k, "GetSteedByType", 1)).unwrap_or(std::ptr::null_mut());
+        tramp!(T_GETSTEED, GetSteedFn)(assets, t, mi as *const c_void)
+    } else {
+        invoke_inst(rt, assets, "GetSteedByType", &mut [&mut t as *mut i32 as *mut c_void])?
+    };
+    if !p.is_null() && field_i32(rt, p, "steedType") == Some(d.base_type) {
+        return Ok(p);
+    }
+    // The biome swaps the base type for another steed: take the base prefab itself
+    // (`Resources.Load(SteedX.GetPrefabPath(base))`), so the body stays the vanilla one.
+    let path = prefab_path(rt, d.base_type).ok_or_else(|| format!("no prefab path for {}", d.base))?;
+    let go = resources_load(rt, &path)?;
+    let st = (!go.is_null()).then(|| steed_of(rt, go)).flatten().ok_or_else(|| format!("{path}: no Steed prefab"))?;
+    if field_i32(rt, st, "steedType") != Some(d.base_type) {
+        return Err(format!("{path}: the prefab is not a {}", d.base));
+    }
+    Ok(st)
+}
+
+/// Writes the pack's look and stats into a Steed. `base` is the vanilla prefab's Steed (stat
+/// multipliers apply to its values, so writing twice gives the same result). `live`: the steed
+/// already ran `Awake`, so the colours also go to its renderer.
+unsafe fn apply_def(rt: &Runtime, steed: Ptr, base: Ptr, d: &SteedDef, live: bool) {
+    if let Some(a) = field_addr(rt, steed, "steedType") {
+        *(a as *mut i32) = d.mod_type;
+    }
+    if let Some(b) = d.coat_of_arms {
+        if let Some(a) = field_addr(rt, steed, "recolorToCoatOfArms") {
+            *(a as *mut u8) = b as u8;
+        }
+    }
+    for (field, setter, c) in &d.colours {
+        if let Some(a) = field_addr(rt, steed, field) {
+            *(a as *mut [f32; 4]) = *c;
+        }
+        if live {
+            if let Some(fx) = field_ptr(rt, steed, "_spriteFX") {
+                let mut v = *c;
+                let _ = invoke_inst(rt, fx, setter, &mut [v.as_mut_ptr() as *mut c_void]);
+            }
+        }
+    }
+    for (field, mul) in &d.muls {
+        if let (Some(src), Some(dst)) = (field_addr(rt, base, field), field_addr(rt, steed, field)) {
+            *(dst as *mut f32) = *(src as *const f32) * *mul as f32;
+        }
+    }
+    for (field, b) in &d.bools {
+        if let Some(a) = field_addr(rt, steed, field) {
+            *(a as *mut u8) = *b as u8;
+        }
+    }
+}
+
+/// The hidden template Steed for a def, built (or rebuilt after a biome change) on demand.
+unsafe fn template(rt: &Runtime, d: &SteedDef) -> Result<Ptr, String> {
+    let prefab = base_prefab(rt, d)?;
+    let known = lock(&REG).templates.iter().find(|t| t.0 == d.index).map(|t| (t.1, t.2));
+    if let Some((p, h)) = known {
+        let t = handle_target(rt, h);
+        if p == prefab as usize && !t.is_null() {
+            return Ok(t);
+        }
+    }
+    let mut holder = handle_target(rt, lock(&REG).holder);
+    if holder.is_null() {
+        holder = new_holder(rt)?;
+        lock(&REG).holder = (rt.api.il2cpp_gchandle_new)(holder, false);
+    }
+    let htr = get_obj(rt, holder, "get_transform").ok_or("holder transform")?;
+    let t = instantiate_under(rt, prefab, htr)?;
+    apply_def(rt, t, prefab, d, false);
+    if let Some(go) = get_obj(rt, t, "get_gameObject") {
+        let base_name = get_obj(rt, prefab, "get_gameObject").and_then(|g| obj_name(rt, g)).unwrap_or_else(|| d.base.clone());
+        let _ = invoke_inst(rt, go, "set_name", &mut [rt.new_string(&format!("{base_name} {}", marker(d)))]);
+    }
+    let h = (rt.api.il2cpp_gchandle_new)(t, false);
+    let mut r = lock(&REG);
+    if let Some(old) = r.templates.iter().position(|x| x.0 == d.index) {
+        let (_, _, oh) = r.templates.remove(old);
+        (rt.api.il2cpp_gchandle_free)(oh);
+    }
+    r.templates.push((d.index, prefab as usize, h));
+    drop(r);
+    info!("content: template {}/{} built from {} (SteedType {})", d.pack, d.key, d.base, d.mod_type);
+    Ok(t)
+}
+
+/// Turns a live base steed (just created by the game's loader) into the def's steed.
+unsafe fn convert_live(rt: &Runtime, steed: Ptr, d: &SteedDef) -> Result<(), String> {
+    let prefab = base_prefab(rt, d)?;
+    apply_def(rt, steed, prefab, d, true);
+    lock(&REG).converted += 1;
+    Ok(())
+}
+
+// ------------------------------------------------------------------ hooks
+
+thread_local! {
+    /// Inside `CampaignSaveData.ApplyAppearance`.
+    static IN_APPLY: Cell<bool> = const { Cell::new(false) };
+    /// Def index + 1 to hand out for the next `GetSteedByType(base)` inside ApplyAppearance (0: none).
+    static PENDING: Cell<usize> = const { Cell::new(0) };
+}
+
+/// `CampaignSaveData.SteedStatus` (position, player, land, hasBeenRidden): 16 bytes, returned
+/// through a hidden pointer like any 16-byte struct on x64.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SteedStatus {
+    position: i32,
+    player: i32,
+    land: i32,
+    ridden: u8,
+    _pad: [u8; 3],
+}
+
+type GetSteedFn = unsafe extern "C-unwind" fn(Ptr, i32, *const c_void) -> Ptr;
+type PlayerSteedFn = unsafe extern "C-unwind" fn(Ptr, i32, *const c_void) -> i32;
+type StatusFn = unsafe extern "C-unwind" fn(Ptr, i32, *const c_void) -> SteedStatus;
+type SetStatusFn = unsafe extern "C-unwind" fn(Ptr, i32, i32, i32, i32, *const c_void);
+type UnlockedFn = unsafe extern "C-unwind" fn(Ptr, i32, *const c_void) -> u8;
+type SetUsedFn = unsafe extern "C-unwind" fn(Ptr, i32, u8, *const c_void);
+type CodeFn = unsafe extern "C-unwind" fn(i32, *const c_void) -> i16;
+type PathFn = unsafe extern "C-unwind" fn(i32, *const c_void) -> Ptr;
+type RetrieveFn = unsafe extern "C-unwind" fn(Ptr, *const c_void) -> Ptr;
+type ApplyDataFn = unsafe extern "C-unwind" fn(Ptr, Ptr, *const c_void);
+type CreateFn = unsafe extern "C-unwind" fn(Ptr, *const c_void) -> Ptr;
+type ApplyAppFn = unsafe extern "C-unwind" fn(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, *const c_void);
+
+static T_GETSTEED: AtomicUsize = AtomicUsize::new(0);
+static T_PLAYERSTEED: AtomicUsize = AtomicUsize::new(0);
+static T_STATUS: AtomicUsize = AtomicUsize::new(0);
+static T_SETSTATUS: AtomicUsize = AtomicUsize::new(0);
+static T_UNLOCKED: AtomicUsize = AtomicUsize::new(0);
+static T_SETUSED: AtomicUsize = AtomicUsize::new(0);
+static T_CODE: AtomicUsize = AtomicUsize::new(0);
+static T_PATH: AtomicUsize = AtomicUsize::new(0);
+static T_RETRIEVE: AtomicUsize = AtomicUsize::new(0);
+static T_APPLYDATA: AtomicUsize = AtomicUsize::new(0);
+static T_CREATE: AtomicUsize = AtomicUsize::new(0);
+static T_APPLYAPP: AtomicUsize = AtomicUsize::new(0);
+
+/// Base type for a campaign-array index, counted when it changed.
+fn mapped(ty: i32) -> i32 {
+    let b = to_base(ty);
+    if b != ty {
+        lock(&REG).mapped += 1;
+    }
+    b
+}
+
+/// `BiomeSpecificAssets.GetSteedByType(type)`: a mod type gives its template (single player) or
+/// the base steed; inside ApplyAppearance an armed sidecar redirect gives the template for the
+/// base type.
+unsafe extern "C-unwind" fn h_getsteed(this: Ptr, ty: i32, mi: *const c_void) -> Ptr {
+    let pick = catch_unwind(AssertUnwindSafe(|| {
+        let pending = PENDING.with(|p| p.replace(0));
+        let d = match def_of_type(ty) {
+            Some(d) => d,
+            None if pending > 0 && IN_APPLY.with(|c| c.get()) => lock(&REG).defs.iter().find(|d| d.skipped.is_none() && d.index == pending - 1 && d.base_type == ty).cloned()?,
+            None => return None,
+        };
+        let sh = crate::shared()?;
+        let rt = &sh.rt;
+        if !solo(rt) {
+            return Some(Err(d.base_type));
+        }
+        match template(rt, &d) {
+            Ok(t) => {
+                if pending > 0 {
+                    lock(&REG).redirected += 1;
+                    info!("content: the campaign's steed is {}/{}: template handed to ApplyAppearance", d.pack, d.key);
+                }
+                Some(Ok(t))
+            }
+            Err(e) => {
+                warn!("content: template {}/{}: {e}; the base steed is used", d.pack, d.key);
+                Some(Err(d.base_type))
+            }
+        }
+    }))
+    .ok()
+    .flatten();
+    match pick {
+        Some(Ok(t)) => t,
+        Some(Err(base)) => tramp!(T_GETSTEED, GetSteedFn)(this, base, mi),
+        None => tramp!(T_GETSTEED, GetSteedFn)(this, ty, mi),
+    }
+}
+
+/// `CampaignSaveData.GetPlayerSteedType(player)`: result unchanged; inside ApplyAppearance a
+/// sidecar entry for this campaign and player whose base matches arms the template redirect.
+unsafe extern "C-unwind" fn h_playersteed(this: Ptr, player: i32, mi: *const c_void) -> i32 {
+    let r = tramp!(T_PLAYERSTEED, PlayerSteedFn)(this, player, mi);
+    if IN_APPLY.with(|c| c.get()) {
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let Some(sh) = crate::shared() else { return };
+            let rt = &sh.rt;
+            if !solo(rt) {
+                return;
+            }
+            let Some(c) = campaign_index(rt) else { return };
+            ensure_sidecar(rt);
+            let id = lock(&REG).side_saved.iter().find(|e| e.0 == c && e.1 == player).map(|e| e.2.clone());
+            let Some(id) = id else { return };
+            match def_of_id(&id) {
+                Some(d) if d.base_type == r => PENDING.with(|p| p.set(d.index + 1)),
+                Some(d) => info!("content: sidecar says campaign {c} player {player} rode {id}, but the campaign holds steed type {r}, not its base {}; left vanilla", d.base_type),
+                None => info!("content: sidecar says campaign {c} player {player} rode {id}, which is not loaded; the base steed stays"),
+            }
+        }));
+    }
+    r
+}
+
+unsafe extern "C-unwind" fn h_applyapp(this: Ptr, p1: Ptr, p2: Ptr, a: Ptr, b: Ptr, c: Ptr, d: Ptr, e: Ptr, f: Ptr, g: Ptr, h: Ptr, mi: *const c_void) {
+    struct Scope(bool);
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            IN_APPLY.with(|c| c.set(self.0));
+            PENDING.with(|p| p.set(0));
+        }
+    }
+    let _s = Scope(IN_APPLY.with(|c| c.replace(true)));
+    tramp!(T_APPLYAPP, ApplyAppFn)(this, p1, p2, a, b, c, d, e, f, g, h, mi);
+}
+
+// Campaign arrays are indexed by SteedType, and the getters have no bound check: a mod type
+// reads and writes its base's record (ECOSYSTEM 2.6: saves only hold vanilla values).
+unsafe extern "C-unwind" fn h_status(this: Ptr, ty: i32, mi: *const c_void) -> SteedStatus {
+    tramp!(T_STATUS, StatusFn)(this, mapped(ty), mi)
+}
+
+unsafe extern "C-unwind" fn h_setstatus(this: Ptr, ty: i32, pos: i32, player: i32, land: i32, mi: *const c_void) {
+    tramp!(T_SETSTATUS, SetStatusFn)(this, mapped(ty), pos, player, land, mi)
+}
+
+unsafe extern "C-unwind" fn h_unlocked(this: Ptr, ty: i32, mi: *const c_void) -> u8 {
+    tramp!(T_UNLOCKED, UnlockedFn)(this, mapped(ty), mi)
+}
+
+unsafe extern "C-unwind" fn h_setused(this: Ptr, ty: i32, used: u8, mi: *const c_void) {
+    tramp!(T_SETUSED, SetUsedFn)(this, mapped(ty), used, mi)
+}
+
+/// `NetworkPostbox.SteedTypeToCode(type)`: a mod steed's fixed net id. Single player: its own id
+/// from the 100-699 block. In a session: the base type's id, the one the joined games know.
+unsafe extern "C-unwind" fn h_code(ty: i32, mi: *const c_void) -> i16 {
+    if let Some(d) = def_of_type(ty) {
+        let own = catch_unwind(AssertUnwindSafe(|| crate::shared().map(|sh| solo(&sh.rt)).unwrap_or(false))).unwrap_or(false);
+        if !own {
+            return tramp!(T_CODE, CodeFn)(d.base_type, mi);
+        }
+        let id = net_id(&d, 0);
+        let first = !std::mem::replace(&mut lock(&REG).net_logged, true);
+        if first {
+            let taken = catch_unwind(AssertUnwindSafe(|| id_taken(id as i16))).unwrap_or(None);
+            info!("content: {}/{} uses net id {id} (registered to another object before: {taken:?})", d.pack, d.key);
+        }
+        return id as i16;
+    }
+    tramp!(T_CODE, CodeFn)(ty, mi)
+}
+
+/// Whether a net id is registered (`NetworkPostbox.GetObjectFromID(id, Dynamic)`, the table the
+/// fixed steed ids live in, as N-player's 700-899 block).
+fn id_taken(id: i16) -> Option<bool> {
+    unsafe {
+        let sh = crate::shared()?;
+        let rt = &sh.rt;
+        let pb = rt.call_static(ACS, "", "NetworkPostbox", "get_Instance", &mut []).ok().filter(|p| !p.is_null())?;
+        let mut sid = id;
+        let mut ty: i32 = 1;
+        let r = invoke_inst(rt, pb, "GetObjectFromID", &mut [&mut sid as *mut i16 as *mut c_void, &mut ty as *mut i32 as *mut c_void]).ok()?;
+        Some(!r.is_null())
+    }
+}
+
+/// `SteedX.GetPrefabPath(type)`: a mod type gives its base's path.
+unsafe extern "C-unwind" fn h_path(ty: i32, mi: *const c_void) -> Ptr {
+    tramp!(T_PATH, PathFn)(to_base(ty), mi)
+}
+
+/// `Steed.RetrieveData()`: the saved `SteedData` holds the base type (the GameObject name keeps
+/// the marker).
+unsafe extern "C-unwind" fn h_retrieve(this: Ptr, mi: *const c_void) -> Ptr {
+    let r = tramp!(T_RETRIEVE, RetrieveFn)(this, mi);
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let Some(sh) = crate::shared() else { return };
+        let Some(a) = field_addr(&sh.rt, r, "steedType") else { return };
+        let ty = *(a as *const i32);
+        *(a as *mut i32) = mapped(ty);
+    }));
+    r
+}
+
+/// `Steed.ApplyData(data)`: a steed carrying a mod marker gets its mod type back.
+unsafe extern "C-unwind" fn h_applydata(this: Ptr, data: Ptr, mi: *const c_void) {
+    tramp!(T_APPLYDATA, ApplyDataFn)(this, data, mi);
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let Some(sh) = crate::shared() else { return };
+        let rt = &sh.rt;
+        if !solo(rt) {
+            return;
+        }
+        let Some(name) = get_obj(rt, this, "get_gameObject").and_then(|g| obj_name(rt, g)) else { return };
+        let Some(d) = parse_marker(&name).and_then(def_of_id) else { return };
+        if let Some(a) = field_addr(rt, this, "steedType") {
+            *(a as *mut i32) = d.mod_type;
+        }
+    }));
+}
+
+/// `IslandSaveData.TryCreateOrFind(objectData)`: an object saved with a mod marker in its name is
+/// created as its base (the game's own path), then turned into the mod steed.
+unsafe extern "C-unwind" fn h_create(od: Ptr, mi: *const c_void) -> Ptr {
+    let r = tramp!(T_CREATE, CreateFn)(od, mi);
+    if r.is_null() || od.is_null() {
+        return r;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let Some(sh) = crate::shared() else { return };
+        let rt = &sh.rt;
+        let Some(name) = field_ptr(rt, od, "name").and_then(|s| rt.read_string(s)) else { return };
+        let Some(id) = parse_marker(&name) else { return };
+        if !solo(rt) {
+            info!("content: '{name}' loads as its base steed (content is single player only)");
+            return;
+        }
+        let Some(d) = def_of_id(id) else {
+            info!("content: '{name}' loads as its base steed ({id} is not loaded)");
+            return;
+        };
+        let Some(steed) = get_obj(rt, r, "get_gameObject").and_then(|go| steed_of(rt, go)) else { return };
+        match convert_live(rt, steed, &d) {
+            Ok(()) => info!("content: '{name}' loaded as {}/{} (SteedType {})", d.pack, d.key, d.mod_type),
+            Err(e) => warn!("content: '{name}': {e}; it stays the base steed"),
+        }
+    }));
+    r
+}
+
+unsafe fn install_hooks(rt: &Runtime) -> usize {
+    let mut n = 0;
+    let mut hook = |class: &str, method: &str, argc: i32, h: usize, slot: &'static AtomicUsize| {
+        let ptr = rt.class(ACS, "", class).and_then(|k| rt.method(k, method, argc)).and_then(|m| rt.method_pointer(m)).filter(|p| rt.in_module(*p));
+        match ptr {
+            Some(p) => match crate::detour::hook(p, ID, h, slot) {
+                Ok(_) => {
+                    info!("content: hooked {class}.{method} at GameAssembly+0x{:X}", p - rt.base);
+                    n += 1;
+                }
+                Err(e) => error!("content: cannot hook {class}.{method}: {e}"),
+            },
+            None => error!("content: {class}.{method}/{argc} not found"),
+        }
+    };
+    hook("BiomeSpecificAssets", "GetSteedByType", 1, h_getsteed as *const () as usize, &T_GETSTEED);
+    hook("CampaignSaveData", "GetPlayerSteedType", 1, h_playersteed as *const () as usize, &T_PLAYERSTEED);
+    hook("CampaignSaveData", "ApplyAppearance", 10, h_applyapp as *const () as usize, &T_APPLYAPP);
+    hook("CampaignSaveData", "GetSteedStatus", 1, h_status as *const () as usize, &T_STATUS);
+    hook("CampaignSaveData", "SetSteedStatus", 4, h_setstatus as *const () as usize, &T_SETSTATUS);
+    hook("CampaignSaveData", "GetSteedUnlocked", 1, h_unlocked as *const () as usize, &T_UNLOCKED);
+    hook("CampaignSaveData", "SetSteedUsed", 2, h_setused as *const () as usize, &T_SETUSED);
+    hook("NetworkPostbox", "SteedTypeToCode", 1, h_code as *const () as usize, &T_CODE);
+    hook("SteedX", "GetPrefabPath", 1, h_path as *const () as usize, &T_PATH);
+    hook("Steed", "RetrieveData", 0, h_retrieve as *const () as usize, &T_RETRIEVE);
+    hook("Steed", "ApplyData", 1, h_applydata as *const () as usize, &T_APPLYDATA);
+    hook("IslandSaveData", "TryCreateOrFind", 1, h_create as *const () as usize, &T_CREATE);
+    n
+}
+
+// ------------------------------------------------------------------ sidecar (game side)
+
+unsafe fn campaign_index(rt: &Runtime) -> Option<i32> {
+    let g = rt.call_static(ACS, "", "GlobalSaveData", "get_loaded", &mut []).ok().filter(|p| !p.is_null())?;
+    rt.unbox::<i32>(invoke_inst(rt, g, "get_currentCampaign", &mut []).ok()?)
+}
+
+unsafe fn save_folder(rt: &Runtime) -> Option<PathBuf> {
+    let s = rt.call_static(CORE, "UnityEngine", "Application", "get_persistentDataPath", &mut []).ok()?;
+    rt.read_string(s).map(PathBuf::from)
+}
+
+unsafe fn sidecar_path(rt: &Runtime) -> Option<PathBuf> {
+    Some(save_folder(rt)?.join("kmp").join("content").join("ridden.toml"))
+}
+
+unsafe fn ensure_sidecar(rt: &Runtime) {
+    if lock(&REG).side_loaded {
+        return;
+    }
+    let entries = sidecar_path(rt).and_then(|p| std::fs::read_to_string(p).ok()).map(|t| sidecar_parse(&t)).unwrap_or_default();
+    let mut r = lock(&REG);
+    r.side_saved = entries;
+    r.side_loaded = true;
+}
+
+/// Newest modification time of the game's own save files (`Release/`).
+unsafe fn last_game_save(rt: &Runtime) -> Option<std::time::SystemTime> {
+    let dir = save_folder(rt)?.join("Release");
+    std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()?.metadata().ok()?.modified().ok()).max()
+}
+
+/// Once a second, single player: what the local monarch rides. A change becomes pending and is
+/// written to the sidecar once the game's own save files are newer than the change, so the
+/// sidecar always describes the game's last save.
+unsafe fn tick_sidecar(rt: &Runtime) {
+    let now = crate::win::tick_ms();
+    {
+        let mut r = lock(&REG);
+        if now < r.next_poll || !r.defs.iter().any(|d| d.skipped.is_none()) {
+            return;
+        }
+        r.next_poll = now + 1000;
+    }
+    if !solo(rt) {
+        return;
+    }
+    let Some(p) = crate::coop::player(rt, false) else { return };
+    let Some(c) = campaign_index(rt) else { return };
+    let Some(ty) = field_ptr(rt, p, "_steed").and_then(|s| field_i32(rt, s, "steedType")) else { return };
+    ensure_sidecar(rt);
+    let want = def_of_type(ty).map(|d| format!("{}/{}", d.pack, d.key));
+    let pending = {
+        let mut r = lock(&REG);
+        let saved = r.side_saved.iter().find(|e| e.0 == c && e.1 == 0).map(|e| e.2.clone());
+        let same = matches!(&r.side_pending, Some((pc, _, pw, _)) if *pc == c && *pw == want);
+        if !same {
+            r.side_pending = if saved == want { None } else { Some((c, 0, want, std::time::SystemTime::now())) };
+        }
+        r.side_pending.clone()
+    };
+    let Some((pc, pp, pw, since)) = pending else { return };
+    if !last_game_save(rt).is_some_and(|t| t > since) {
+        return;
+    }
+    let entries = sidecar_set(&lock(&REG).side_saved, pc, pp, pw.as_deref());
+    let Some(path) = sidecar_path(rt) else { return };
+    match write_atomic(&path, &sidecar_text(&entries)) {
+        Ok(()) => {
+            info!("content: sidecar {}: campaign {pc} player {pp} = {pw:?} (after the game's save)", path.display());
+            let mut r = lock(&REG);
+            r.side_saved = entries;
+            r.side_pending = None;
+        }
+        Err(e) => warn!("content: sidecar {}: {e}", path.display()),
+    }
+}
+
+fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+    let dir = path.parent().ok_or("no parent folder")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+// ------------------------------------------------------------------ packs command
+
+fn cmd_packs(_: &Json) -> Json {
+    let Some(s) = crate::shared() else { return fail("failed", "runtime not up") };
+    let rt = &s.rt;
+    unsafe {
+        let solo_now = solo(rt);
+        let side = sidecar_path(rt).map(|p| p.display().to_string());
+        let r = lock(&REG);
+        let packs: Vec<Json> = r.packs.iter().map(|p| Json::obj().with("id", p.id.as_str()).with("version", p.version.as_str()).with("dir", p.dir.as_str()).with("error", p.error.clone())).collect();
+        let steeds: Vec<Json> = r
+            .defs
+            .iter()
+            .map(|d| {
+                let live = d.skipped.is_none();
+                Json::obj()
+                    .with("id", format!("{}/{}", d.pack, d.key))
+                    .with("name", d.name.as_str())
+                    .with("base", d.base.as_str())
+                    .with("base_type", d.base_type)
+                    .with("steed_type", live.then_some(d.mod_type))
+                    .with("net_id_slot0", live.then(|| net_id(d, 0)))
+                    .with("colours", d.colours.iter().map(|(f, _, c)| Json::obj().with("field", *f).with("value", hex(*c))).collect::<Vec<_>>())
+                    .with("coat_of_arms", d.coat_of_arms)
+                    .with("stats", d.muls.iter().map(|(f, m)| Json::obj().with("field", *f).with("mul", *m)).collect::<Vec<_>>())
+                    .with("skipped", d.skipped.clone())
+                    .with("template_built", live && r.templates.iter().any(|t| t.0 == d.index))
+            })
+            .collect();
+        let pending = r.side_pending.as_ref().map(|(c, p, w, _)| Json::obj().with("campaign", *c).with("player", *p).with("id", w.clone()));
+        Json::obj()
+            .with("dirs", r.dirs.iter().map(|d| Json::from(d.as_str())).collect::<Vec<_>>())
+            .with("packs", packs)
+            .with("steeds", steeds)
+            .with("single_player", solo_now)
+            .with("sidecar", side)
+            .with("sidecar_saved", r.side_saved.iter().map(|(c, p, id)| Json::obj().with("campaign", *c).with("player", *p).with("id", id.as_str())).collect::<Vec<_>>())
+            .with("sidecar_pending", pending)
+            .with("converted", r.converted)
+            .with("redirected", r.redirected)
+            .with("mapped", r.mapped)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GREY: &str = "[entry]\nkey = \"grey_warhorse\"\ntype = \"steed\"\nname = \"Grey warhorse\"\n[base]\nprefab = \"P1Warhorse\"\n[look]\nbody = \"P1Warhorse\"\ncoat_color = \"#979cab\"\nmane_color = \"#a11717\"\nrecolor_to_coat_of_arms = false\n[stats]\nrun_speed = 1.1\nwalk_speed = 1\n[power]\npower_weight = 3\n";
+
+    #[test]
+    fn parses_a_recoloured_steed() {
+        let d = parse_steed("steeds-extra", "grey_warhorse", GREY).unwrap().unwrap();
+        assert_eq!(d.base, "P1Warhorse");
+        assert_eq!(d.skipped, None);
+        assert_eq!(d.colours.len(), 2);
+        assert_eq!((d.colours[0].0, d.colours[0].1), ("maneColor", "set_recolorA"));
+        assert_eq!(hex(d.colours[1].2), "#979cab");
+        assert_eq!(d.coat_of_arms, Some(false));
+        assert_eq!(d.muls, vec![("walkSpeed", 1.0), ("runSpeed", 1.1)]);
+    }
+
+    #[test]
+    fn unbuilt_features_are_skipped_not_failed() {
+        let gun = GREY.replace("[power]", "[ability]\nkind = \"mounted_gun\"\n[power]");
+        assert!(parse_steed("p", "grey_warhorse", &gun).unwrap().unwrap().skipped.unwrap().contains("mod 4"));
+        let remap = GREY.replacen("prefab = \"P1Warhorse\"", "prefab = \"Lizard\"", 1);
+        assert!(parse_steed("p", "grey_warhorse", &remap).unwrap().unwrap().skipped.unwrap().contains("frame remap"));
+        let probe = GREY.replacen("prefab = \"P1Warhorse\"", "prefab = \"probe:spit_ability\"", 1);
+        assert!(parse_steed("p", "grey_warhorse", &probe).unwrap().unwrap().skipped.is_some());
+    }
+
+    #[test]
+    fn bad_entries_fail() {
+        assert!(parse_steed("p", "other", GREY).is_err());
+        assert!(parse_steed("p", "grey_warhorse", &GREY.replace("#979cab", "grey")).is_err());
+        assert!(parse_steed("p", "grey_warhorse", &GREY.replace("run_speed = 1.1", "run_speed = 0.0")).is_err());
+        assert_eq!(parse_steed("p", "b", "[entry]\nkey = \"b\"\ntype = \"projectile\"\n").unwrap(), None);
+    }
+
+    #[test]
+    fn ids_follow_the_sorted_pack_key_list() {
+        let mk = |pack: &str, key: &str| {
+            let mut d = parse_steed(pack, "grey_warhorse", GREY).unwrap().unwrap();
+            d.key = key.into();
+            d
+        };
+        let mut skipped = mk("a", "skip");
+        skipped.skipped = Some("x".into());
+        let mut v = vec![mk("b", "z"), skipped, mk("a", "y"), mk("a", "x")];
+        assign_ids(&mut v);
+        let got: Vec<(String, i32, i32)> = v.iter().map(|d| (format!("{}/{}", d.pack, d.key), d.mod_type, if d.skipped.is_none() { net_id(d, 2) } else { -1 })).collect();
+        let want: Vec<(String, i32, i32)> = vec![("a/skip".into(), -1, -1), ("a/x".into(), 100, 102), ("a/y".into(), 101, 114), ("b/z".into(), 102, 126)];
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn markers_round_trip() {
+        let d = parse_steed("steeds-extra", "grey_warhorse", GREY).unwrap().unwrap();
+        let name = format!("Warhorse P1 {}(Clone)", marker(&d));
+        assert_eq!(parse_marker(&name), Some("steeds-extra/grey_warhorse"));
+        assert_eq!(parse_marker("Warhorse P1(Clone)"), None);
+        assert_eq!(parse_marker("x [kmp:] y"), None);
+        assert_eq!(parse_marker("x [kmp:a/] y"), None);
+    }
+
+    #[test]
+    fn sidecar_round_trip_and_updates() {
+        let e = sidecar_set(&[], 2, 0, Some("steeds-extra/grey_warhorse"));
+        let e = sidecar_set(&e, 0, 1, Some("p/k"));
+        let text = sidecar_text(&e);
+        assert_eq!(sidecar_parse(&text), vec![(0, 1, "p/k".to_string()), (2, 0, "steeds-extra/grey_warhorse".to_string())]);
+        assert_eq!(sidecar_set(&e, 2, 0, None), vec![(0, 1, "p/k".to_string())]);
+    }
+
+    #[test]
+    fn hex_colours() {
+        assert_eq!(parse_hex("#a11717").map(hex).as_deref(), Some("#a11717"));
+        assert_eq!(parse_hex("a11717z"), None);
+        assert_eq!(hex([0.0, 0.0, 0.0, 0.0]), "#00000000");
+    }
+
+    #[test]
+    fn steed_status_is_the_games_16_bytes() {
+        assert_eq!(std::mem::size_of::<SteedStatus>(), 16);
+    }
+
+    #[test]
+    fn the_example_pack_loads() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs");
+        let (packs, defs) = load_packs(&[root]);
+        assert!(packs.iter().any(|p| p.id == "steeds-extra" && p.error.is_none()), "{packs:?}");
+        let grey = defs.iter().find(|d| d.key == "grey_warhorse").expect("grey_warhorse");
+        assert_eq!((grey.mod_type, grey.skipped.clone()), (MOD_TYPE_BASE, None));
+        let gun = defs.iter().find(|d| d.key == "chaingun").expect("chaingun");
+        assert!(gun.skipped.is_some());
+    }
+}

@@ -41,3 +41,20 @@ The rules are in `CLAUDE.md`. This file records what was measured in the game.
 - Checked 1:1 and at 8-10x nearest-neighbour against the game's own sprites in rig shots
   (run-1797059507 solo, run-1797060349 host): no smoothing, every icon and digit edge on the
   1-px grid.
+
+## Steed recolour (content mod 3c; 2026-12-12, build 27314101)
+- The warhorse body (`player_warhorse_idle_0`, 47x36 rect at 32 ppu) is drawn at **1 screen
+  pixel per game pixel** in a 960x540 rig window, like the rest of the world. A content steed is
+  a clone of the vanilla prefab, so it keeps the same sprite, material (`Pow-Recolor`, shader
+  `Custom/PowerSprite2`, `PIXELSNAP_ON`) and point filtering. No texture of ours is drawn.
+- The recolour is the game's own: `Steed.maneColor` -> channel A (caparison), `coatColor` ->
+  channel B (coat, legs, tail, mane), `coatColor2` -> channel C (nothing visible on the
+  warhorse). The shader multiplies a grey key texel by the channel colour and the biome light
+  (white key x pure green gave (5, 198, 11) on screen, #aaaaaa key (5, 135, 11)). Details and
+  the measured run in research/STEED-PREFABS.md section 9.
+- Palette rule for packs: take `[look]` colours from the game's own steed colours (the list in
+  STEED-PREFABS §9). The example grey warhorse uses the regular horse's coat #979cab and the
+  Norselands reindeer's mane #a11717, with the coat-of-arms override off.
+- Checked 1:1 and at 3-4x nearest-neighbour in rig shots (run-1797068962): the recoloured
+  warhorse keeps hard pixel edges and the game's shading steps; the armour and head keep the
+  vanilla colours.

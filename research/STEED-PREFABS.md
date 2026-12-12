@@ -8,7 +8,7 @@ Labels:
 
 Each claim names its source file. Short names: **D** = `dump/cpp2il-diffable-cs/DiffableCs/Assembly-CSharp/`, **I** = `dump/cpp2il-isil-annotated/Assembly-CSharp/`, **S** = `dump/ilspy-cs/Assembly-CSharp/` (used only for its `[Calls]` lists, never for bodies).
 
-**What the dump cannot say.** Prefab contents (which children, renderers, sprites, clips and component values a given steed prefab carries) are asset data, not code. The dump only shows which components the code *requires* and which children it *looks up by name*. Sprite, clip and canvas numbers below come from the asset research (`research/SPRITES.md`, `research/SPRITES-ASSETS.md`), not from the dump, and are marked as such. Which prefab carries `SpitSteedAbility` stays a live probe (3c / mod 4).
+**What the dump cannot say.** Prefab contents (which children, renderers, sprites, clips and component values a given steed prefab carries) are asset data, not code. The dump only shows which components the code *requires* and which children it *looks up by name*. Sprite, clip and canvas numbers below come from the asset research (`research/SPRITES.md`, `research/SPRITES-ASSETS.md`), not from the dump, and are marked as such. Which prefab carries `SpitSteedAbility` was a live probe; section 9 has the answer (3c).
 
 Corrections to earlier docs, found here:
 - `Steed.Awake` collects its abilities with `GetComponents<SteedAbility>`, the non-children lookup (CONFIRMED, I `Steed.txt`); that it runs on the steed's own GameObject is INFERRED (the receiver was not traced). ECO-CONTENT §1.1 had "collected from children, INFERRED".
@@ -215,8 +215,37 @@ CONFIRMED, D `Critter.cs`, `CritterSeasonTypes.cs`, `BiomeSpecificAssets.cs`, `P
 
 ## 8. Open after 3a (live probes)
 
-- Which steed prefabs carry `SpitSteedAbility` (and with which `_spitOffset`, `_ignoreAnimation`), so mod 4 can pick a base whose component set it keeps. Decision 19 keeps the warhorse look; whether that means a warhorse clone (no spit ability, per the asset research it has `BuffUnitsSteedAbility`) or a spit steed clone showing warhorse frames is open (PACKS.md keeps `base.prefab` and `look.body` as separate fields).
-- The recolour key rule for `_RecolorA/B/C` (needs a live read; not decodable from code). Until then the weapon-layer recolour stays off (decision 24).
+- ~~Which steed prefabs carry `SpitSteedAbility`~~: answered live, section 9. No warhorse carries it; the chain gun clones the warhorse (`[base] prefab = "P1Warhorse"`) and fires from mod 4's own code.
+- ~~The recolour key rule~~: answered live at the level packs need (which `Steed` colour field paints which part), section 9. Which texel value selects a channel inside the shader is still not decoded; the weapon-layer recolour stays off (decision 24) until mod 4 needs it.
 - Whether an `ArrowAttack` clone with a zero origin offset fired from a placed `source` lands bullets on the emit point.
-- Whether mod 100+ steed ids survive `Kingdom.RecvFreeSteed`'s one-byte type on a client.
+- Whether mod 100+ steed ids survive `Kingdom.RecvFreeSteed`'s one-byte type on a client (content stays single player, so not reached yet).
 - How the game registers a P2 kelpie or P2 Norselands reindeer, given `SteedTypeToCode` returns -1 for both (section 3), and whether nplayer's steed remap has to cover them.
+
+## 9. Live probe results (3c, content mod `probe_steeds` / `probe_recolor` / `recolor_test`)
+
+Run run-1797067818 (one solo instance, loader from the 3c worktree; Player.log exception lines 0). Read with the test-only commands in `crates/kmp-loader/src/content.rs`. Prefabs are read through `Resources.Load(SteedX.GetPrefabPath(type))`, so no `Awake` ran on them; abilities through `GetComponentsInChildren(SteedAbility)`.
+
+**Which prefabs carry which ability** (CONFIRMED live; every ability sits on the prefab's root GameObject):
+
+| Ability | Steeds (SteedType names) | `_spitPrefab`, `_spitOffset`, other |
+|---|---|---|
+| `SpitSteedAbility` | Lizard | "Spit Pool", (2, -0.12, 0) |
+| | Trap (beetle) | "Grubs", (-1.8, 0, 0) |
+| | Barrier (golem) | "Barrier", (1.5, 0, -0.9) |
+| | Sleipnir | "Sleipnir_Sparks", (1.5, 0, 0); together with `ChargeFireSteedAbility` |
+| | Kelpie, P2Kelpie | "Kelpie_Wave", (0, 0, -0.9); together with `KelpieSteedAbility` |
+| | Spider | "SpiderWeb", (-1.8, 0, 0) |
+| | Donkey | "Merchandise", (-0.21875, 1, -1.5), `_ignoreAnimation` true, `_useForce` true; together with `DropCoinsSteedAbility` |
+| `BuffUnitsSteedAbility` | P1Warhorse, P2Warhorse, MolossianHound | (no spit) |
+
+So a "warhorse that spits" needs either a spit steed clone showing warhorse frames (the runtime frame remap, not built) or a warhorse clone with its own firing code. Mod 3c ships the second shape for the recolour proof, and `packs/steeds-extra/content/chaingun.toml` now names `P1Warhorse` as its base.
+
+**The warhorse prefab** (CONFIRMED live): prefab "Warhorse P1", path `Prefabs/Steeds/Warhorse P1`; `coatColor` #37271d, `maneColor` #16120f, `coatColor2` #00000000, `recolorToCoatOfArms` true; material "Pow-Recolor", shader `Custom/PowerSprite2`, keywords BLOCKSEMISSIVE_ON RECOLOR_ON ETC1_EXTERNAL_ALPHA PIXELSNAP_ON _SHINY_OFF; idle sprite `player_warhorse_idle_0` (47x36 rect). The shared material's own defaults are `_RecolorA` #ff0000, `_RecolorB` #ecbdbc, `_RecolorC` #0000ff (read in run-1797068962). Other materials seen: Sleipnir uses Pow-Diffuse (no recolour), Kelpie Pow-Emissive-Recolor, Stag and Unicorn Pow-Recolor-TransparentGlow.
+
+Game colours read from other steed prefabs (a palette for packs; CONFIRMED live): P1Default coat #979cab, mane #3b3b52; Reindeer_Norselands coat #dbcab1, mane #a11717, coat2 #8e734c; HorseStamina coat #968b5f; RainbowPony coat #4fa4b8, mane #92e8c0, coat2 #cc2f7b.
+
+**Colour fields to channels to parts** (the rule packs use):
+- CONFIRMED (code, `Steed.Awake`): `maneColor` goes to the renderer's `recolorA`, `coatColor` to `recolorB`, `coatColor2` to `recolorC` (`SpriteRendererFX` setters). With `recolorToCoatOfArms`, `Steed.Start` / `SetMode` and `OnCoatOfArmsChanged` overwrite channel A with the coat-of-arms colour.
+- CONFIRMED live (ridden warhorse, one channel set to a pure colour at a time with `recolor_test`, screenshots diffed): channel A paints the caparison cloth (196 changed screen pixels), channel B the horse's coat: legs, tail and mane (364 pixels). Channel C changed nothing visible on the warhorse. The armour plates and head keep their own colours.
+- INFERRED: the output is multiplicative, key grey times channel colour times biome light. With B pure green, white-key texels gave (5, 198, 11) on screen and #aaaaaa-key texels (5, 135, 11), a ratio of about 0.68 = 0xaa/0xff. The raw texels of the 47x36 rect are greys (#aaaaaa 133, #ffffff 61, #d5d5d5, #eaeaea, ...) and blue-grey armour colours, with 582 part-transparent texels. Which texel property selects channel A versus B inside the shader (alpha, or the ETC1 external alpha texture) is not decoded.
+- CONFIRMED live (run-1797068962): a clone whose `Steed` fields were set before `Awake` gets the colours through the game's own path: the renderer's instanced material read `_RecolorA` #a11717, `_RecolorB` #979cab after `Awake`, with `recolorToCoatOfArms` false.

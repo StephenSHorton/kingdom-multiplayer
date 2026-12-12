@@ -510,17 +510,23 @@ pub fn opaque_box(w: i32, h: i32, alpha: impl Fn(i32, i32) -> f32) -> Option<[i3
 /// Alpha of every texel of `rect` (x, y, w, h in texture texels) of `tex`. The game's atlases
 /// are not CPU-readable: the rect is copied on the GPU into a render texture and read back once.
 unsafe fn read_alpha(rt: &Runtime, tex: Ptr, rect: [i32; 4]) -> Result<Vec<f32>, String> {
+    Ok(read_rgba(rt, tex, rect)?.into_iter().map(|c| c[3]).collect())
+}
+
+/// RGBA of every texel of `rect` (x, y, w, h in texture texels; rows bottom-up) of `tex`, read
+/// back from the GPU the same way as [`read_alpha`].
+pub(crate) unsafe fn read_rgba(rt: &Runtime, tex: Ptr, rect: [i32; 4]) -> Result<Vec<[f32; 4]>, String> {
     let [sx, sy, w, h] = rect;
     let t2k = rt.class(CORE, "UnityEngine", "Texture2D").ok_or("Texture2D class")?;
     let bil = rt.methods_named(t2k, "GetPixelBilinear", 2).into_iter().next().ok_or("GetPixelBilinear")?;
-    let sample = |src: Ptr, sw: i32, sh: i32, ox: i32, oy: i32| -> Result<Vec<f32>, String> {
+    let sample = |src: Ptr, sw: i32, sh: i32, ox: i32, oy: i32| -> Result<Vec<[f32; 4]>, String> {
         let mut out = Vec::with_capacity((w * h) as usize);
         for y in 0..h {
             for x in 0..w {
                 let mut u = (ox + x) as f32 / sw as f32 + 0.5 / sw as f32;
                 let mut v = (oy + y) as f32 / sh as f32 + 0.5 / sh as f32;
                 let c = rt.invoke(bil, src, &mut [&mut u as *mut f32 as *mut c_void, &mut v as *mut f32 as *mut c_void])?;
-                out.push(rt.unbox::<[f32; 4]>(c).map(|c| c[3]).unwrap_or(0.0));
+                out.push(rt.unbox::<[f32; 4]>(c).unwrap_or([0.0; 4]));
             }
         }
         Ok(out)
@@ -538,7 +544,7 @@ unsafe fn read_alpha(rt: &Runtime, tex: Ptr, rect: [i32; 4]) -> Result<Vec<f32>,
     let copy = rt.methods_named(gk, "CopyTexture", 12).into_iter().find(|m| rt.method_name(*m) == "CopyTexture").ok_or("Graphics.CopyTexture/12")?;
     let mut z = [0i32; 8];
     let (mut csx, mut csy, mut cw, mut ch) = (sx, sy, w, h);
-    let r = (|| -> Result<Vec<f32>, String> {
+    let r = (|| -> Result<Vec<[f32; 4]>, String> {
         rt.invoke(copy, std::ptr::null_mut(), &mut [tex, &mut z[0] as *mut i32 as *mut c_void, &mut z[1] as *mut i32 as *mut c_void, &mut csx as *mut i32 as *mut c_void, &mut csy as *mut i32 as *mut c_void, &mut cw as *mut i32 as *mut c_void, &mut ch as *mut i32 as *mut c_void, rtex, &mut z[2] as *mut i32 as *mut c_void, &mut z[3] as *mut i32 as *mut c_void, &mut z[4] as *mut i32 as *mut c_void, &mut z[5] as *mut i32 as *mut c_void])?;
         let prev = rt.call_static(CORE, "UnityEngine", "RenderTexture", "get_active", &mut []).unwrap_or(std::ptr::null_mut());
         let set_active = rt.method(rtk, "set_active", 1).ok_or("RenderTexture.set_active")?;
@@ -546,7 +552,7 @@ unsafe fn read_alpha(rt: &Runtime, tex: Ptr, rect: [i32; 4]) -> Result<Vec<f32>,
         let ctor = rt.methods_named(t2k, ".ctor", 4).into_iter().find(|m| rt.param_type_name(*m, 2) == "UnityEngine.TextureFormat").ok_or("Texture2D ctor")?;
         let rd = (rt.api.il2cpp_object_new)(t2k);
         let (mut a, mut b, mut f, mut mip) = (w, h, 4i32, 0u8);
-        let read = (|| -> Result<Vec<f32>, String> {
+        let read = (|| -> Result<Vec<[f32; 4]>, String> {
             rt.invoke(ctor, rd, &mut [&mut a as *mut i32 as *mut c_void, &mut b as *mut i32 as *mut c_void, &mut f as *mut i32 as *mut c_void, &mut mip as *mut u8 as *mut c_void])?;
             let rp = rt.methods_named(t2k, "ReadPixels", 3).into_iter().next().ok_or("ReadPixels/3")?;
             let mut rect = [0.0f32, 0.0, w as f32, h as f32];

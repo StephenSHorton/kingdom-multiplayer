@@ -174,7 +174,7 @@ pub fn skip_reason(spec: &Spec, enabled: bool, loaded: impl Fn(&str) -> Option<S
 
 /// The static mod list. Order here is only the tie-break; dependencies decide.
 pub fn list() -> &'static [&'static dyn Mod] {
-    static LIST: [&dyn Mod; 5] = [&crate::coop::MultiplayerMod, &crate::rules::CoopRulesMod, &crate::riders::RidersMod, &crate::counter::CounterMod, &crate::debug::DebugMod];
+    static LIST: [&dyn Mod; 6] = [&crate::coop::MultiplayerMod, &crate::rules::CoopRulesMod, &crate::riders::RidersMod, &crate::counter::CounterMod, &crate::debug::DebugMod, &crate::content::ContentMod];
 
     &LIST
 }
@@ -340,7 +340,9 @@ mod tests {
     fn the_static_list_resolves_with_multiplayer_first() {
         let specs = specs_of(list());
         let order = resolve(&specs).expect("static mod list");
-        assert_eq!(ids(&specs, &order), [MULTIPLAYER, COOP_RULES, RIDERS, COUNTER, crate::debug::ID]);
+        assert_eq!(ids(&specs, &order), [MULTIPLAYER, COOP_RULES, RIDERS, COUNTER, crate::debug::ID, crate::content::ID]);
+        // Content packs are single player: no dependency on multiplayer.
+        assert!(specs[5].deps.is_empty());
         // The debug mod runs solo and with the seam off: no dependency on multiplayer.
         assert!(specs[4].deps.is_empty());
         for s in &specs[1..3] {
@@ -493,7 +495,7 @@ mod tests {
         let c = Config::from_text("[mods]\nriders = false\n");
         let specs = specs_of(list());
         let enabled: Vec<bool> = specs.iter().map(|s| c.mod_enabled(s.id)).collect();
-        assert_eq!(enabled, [true, true, false, true, true]);
+        assert_eq!(enabled, [true, true, false, true, true, true]);
         let c = Config::from_text("[mods]\nmultiplayer = false\n");
         let mp_disabled = |id: &str| (id == MULTIPLAYER && !c.mod_enabled(id)).then(|| "disabled".to_string());
         assert_eq!(skip_reason(&specs[1], c.mod_enabled(COOP_RULES), mp_disabled).as_deref(), Some("needs multiplayer (disabled)"));
