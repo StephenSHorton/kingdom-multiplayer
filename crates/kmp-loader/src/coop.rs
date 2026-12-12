@@ -151,9 +151,11 @@ pub(crate) fn push_event(n: &mut Net, s: String) {
 pub(crate) fn identity() -> Option<Identity> {
     let sha = crate::build_sha()?;
     let h = sha_bytes(&sha)?;
+    // Exact build: the full version (crate version + this dll's build id); None until hashed.
+    let version = crate::full_version()?;
     let name = crate::testmode::resolved().map(|p| p.name.clone()).unwrap_or_else(|| "kmp".into());
     // R7: the mods this game runs go in HELLO / WELCOME (kept for the logs and `mods`).
-    Some(Identity::new(h, crate::VERSION, &name).with_mods(crate::modnet::set_mine()))
+    Some(Identity::new(h, &version, &name).with_mods(crate::modnet::set_mine()))
 }
 
 fn sha_bytes(sha: &str) -> Option<[u8; 32]> {
@@ -1555,11 +1557,11 @@ unsafe fn tick_autojoin(rt: &Runtime) {
         AutoStep::Wait => {}
         AutoStep::DropFailed => {
             let rejection = take_refused_session();
-            if let Some(r) = rejection.filter(|r| r.reason == kmp_net::RejectReason::ModsMismatch) {
-                // Mods are fixed for the life of the process: retrying cannot help.
+            if let Some(r) = rejection.filter(|r| matches!(r.reason, kmp_net::RejectReason::ModsMismatch | kmp_net::RejectReason::ModVersion)) {
+                // Mods and the loader build are fixed for the life of the process: retrying cannot help.
                 AUTO_NEXT.store(u64::MAX, Ordering::Release);
                 let m = kmp_net::steam_lobby::rejection_message(&r, None);
-                info!("second copy: the first copy refused this copy's mods; not retrying: {m}");
+                info!("second copy: the first copy refused this copy ({:?}); not retrying: {m}", r.reason);
                 crate::steam_session::tell_player(rt, &m);
                 return;
             }

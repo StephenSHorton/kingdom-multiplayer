@@ -669,6 +669,13 @@ impl crate::mods::Mod for CounterMod {
     fn id(&self) -> &'static str {
         ID
     }
+    /// Presentation only. Whether such mods count toward the join check (a player who turned it
+    /// off cannot join a host who has it on) is Stephen's call, asked 2026-12-12; until he answers
+    /// it counts. To exclude it, return false here: one line. A peer without it is safe either way
+    /// (modnet drops and counts MOD_STATE / MOD_RELIABLE for a mod that is not on).
+    fn in_handshake(&self) -> bool {
+        true
+    }
     unsafe fn on_load(&self, cx: &crate::mods::LoadCx) -> Result<crate::mods::Loaded, String> {
         *lock(&CFG) = Some(cx.cfg.counter);
         if !cx.cfg.counter.enabled {

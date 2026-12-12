@@ -436,6 +436,42 @@ impl ModsDiff {
     }
 }
 
+/// The `ModVersion` reject detail: the host's and the joiner's full loader versions (the
+/// handshake's `mod_version`, e.g. `0.2.0-3da26f97`: crate version + the dll's own build id).
+/// Peers must run the exact same build, so any difference is refused.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VersionDiff {
+    pub host: String,
+    pub joiner: String,
+}
+
+impl VersionDiff {
+    /// `h:<host>|c:<joiner>`, each side cut to 120 bytes (on a char boundary) and with `|`
+    /// replaced by `_`, so the detail stays within one 255-byte string.
+    pub fn encode(&self) -> String {
+        fn clean(s: &str) -> String {
+            let mut out = String::new();
+            for ch in s.chars().map(|ch| if ch == '|' || ch.is_control() { '_' } else { ch }) {
+                if out.len() + ch.len_utf8() > 120 {
+                    break;
+                }
+                out.push(ch);
+            }
+            out
+        }
+        format!("h:{}|c:{}", clean(&self.host), clean(&self.joiner))
+    }
+
+    /// Reads [`encode`](Self::encode)'s format; `None` for anything else (an older host's
+    /// free-text detail).
+    pub fn decode(s: &str) -> Option<Self> {
+        let (h, c) = s.split_once('|')?;
+        let host = h.strip_prefix("h:")?.to_string();
+        let joiner = c.strip_prefix("c:")?.to_string();
+        (!host.is_empty() && !joiner.is_empty()).then_some(VersionDiff { host, joiner })
+    }
+}
+
 /// PEER_JOINED payload: `peer u16 | name str`. PEER_LEFT payload: `peer u16`.
 pub fn encode_peer_joined(p: &PeerEntry) -> Vec<u8> {
     let mut v = p.peer.to_le_bytes().to_vec();
@@ -482,6 +518,21 @@ pub fn decode_u64(b: &[u8]) -> Result<u64, DecodeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_diff_round_trips_and_bounds() {
+        let d = VersionDiff { host: "0.2.0-3da26f97".into(), joiner: "0.2.0-f00e4ded".into() };
+        assert_eq!(d.encode(), "h:0.2.0-3da26f97|c:0.2.0-f00e4ded");
+        assert_eq!(VersionDiff::decode(&d.encode()), Some(d));
+        let long = VersionDiff { host: "é|".repeat(200), joiner: "x".repeat(300) };
+        let e = long.encode();
+        assert!(e.len() <= 255, "{}", e.len());
+        let back = VersionDiff::decode(&e).unwrap();
+        assert!(back.host.starts_with("é_é_") && back.joiner.len() == 120);
+        // An older host's free-text detail is no VersionDiff.
+        assert_eq!(VersionDiff::decode("mod 0.2.0 != 0.1.3"), None);
+        assert_eq!(VersionDiff::decode(""), None);
+    }
 
     #[test]
     fn envelope_roundtrip() {

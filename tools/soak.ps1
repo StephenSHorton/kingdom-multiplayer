@@ -172,7 +172,9 @@ try {
   $fakeLog = Join-Path $soak 'fakes.log'
   $fakeJson = Join-Path $soak 'fakes.json'
   $fa = @('run', '--host', "127.0.0.1:$Port", '--count', "$Fakes", '--duration', "$Duration", '--move-pattern', $Pattern, '--report', $fakeJson, '--sample-s', "$SampleSec")
-  if ($build.loader_version) { $fa += @('--mod-version', $build.loader_version) }
+  # The host refuses any other loader build: speak its full version (crate version + dll build id).
+  if ($build.loader_full) { $fa += @('--mod-version', $build.loader_full) }
+  elseif ($build.loader_version) { $fa += @('--mod-version', $build.loader_version) }
   # The host refuses a joiner whose mods list differs: send the host's own list.
   $mods = Ctl @{ cmd = 'mods' } 5000
   if ($mods -and $mods.net -and $mods.net.mine) {

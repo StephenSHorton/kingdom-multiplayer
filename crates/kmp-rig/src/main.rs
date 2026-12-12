@@ -1,6 +1,6 @@
 //! kmp-rig: runs several Kingdom Two Crowns instances on one PC to test clients.
 //!
-//!   kmp-rig launch --count N [--base-port 47100] [--ttl 900] [--fps N] [--min-free-gb 12] [--dll <version.dll>] [--max-players N] [--extra-toml <file>]
+//!   kmp-rig launch --count N [--base-port 47100] [--ttl 900] [--fps N] [--min-free-gb 12] [--dll <version.dll>] [--max-players N] [--extra-toml <file>] [--mods-off i:id,..] [--stamp i:stamp,..]
 //!   kmp-rig status
 //!   kmp-rig cmd <i> '<json>'          e.g. kmp-rig cmd 0 '{"cmd":"status"}'
 //!   kmp-rig logs <i> [--player] [--tail N]
@@ -71,7 +71,7 @@ fn main() {
         Some("shot") => cmd_shot(&args[1..]),
         Some("mcp") => mcp::run(&args[1..]),
         _ => {
-            eprintln!("usage: kmp-rig launch --count N [--base-port P] [--ttl S] [--fps N] [--min-free-gb G] [--dll PATH] [--max-players N] [--extra-toml FILE] [--foreground]\n       kmp-rig status | cmd <i> <json> | logs <i> [--player] [--tail N] | shot <i> | kill | mcp [--allow-raw]");
+            eprintln!("usage: kmp-rig launch --count N [--base-port P] [--ttl S] [--fps N] [--min-free-gb G] [--dll PATH] [--max-players N] [--extra-toml FILE] [--mods-off i:id,..] [--stamp i:stamp,..] [--foreground]\n       kmp-rig status | cmd <i> <json> | logs <i> [--player] [--tail N] | shot <i> | kill | mcp [--allow-raw]");
             2
         }
     };
@@ -117,6 +117,27 @@ struct LaunchOpts {
     /// `[mods] <id> = false` per instance (`--mods-off 1:riders,2:counter`): peers with different
     /// mod lists, for the handshake's mods log (R7).
     mods_off: Vec<(usize, String)>,
+    /// Env `KMP_TEST_BUILD_STAMP` per instance (`--stamp 1:other`): that instance reports another
+    /// loader build (`<version>-other`) in its handshake and lobby tags, so the exact-version
+    /// refusal can be seen with the one mirror dll. The loader honours it only with a test profile.
+    stamps: Vec<(usize, String)>,
+}
+
+fn parse_stamps(v: Option<&str>) -> Result<Vec<(usize, String)>, String> {
+    let mut out: Vec<(usize, String)> = Vec::new();
+    for e in v.unwrap_or("").split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let (i, st) = e.split_once(':').ok_or_else(|| format!("bad --stamp entry '{e}' (want <instance>:<stamp>)"))?;
+        let i = i.trim().parse::<usize>().map_err(|_| format!("bad --stamp instance in '{e}'"))?;
+        let st = st.trim();
+        if st.is_empty() || st.len() > 32 || !st.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') {
+            return Err(format!("bad --stamp value in '{e}' (1..32 of [A-Za-z0-9._])"));
+        }
+        if out.iter().any(|(j, _)| *j == i) {
+            return Err(format!("--stamp {i}: given twice"));
+        }
+        out.push((i, st.to_string()));
+    }
+    Ok(out)
 }
 
 fn parse_mods_off(v: Option<&str>) -> Result<Vec<(usize, String)>, String> {
@@ -155,6 +176,7 @@ fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
         second_copy: parse_list(opt(args, "--second-copy"), "--second-copy")?,
         local_ports: parse_list(opt(args, "--local-ports"), "--local-ports")?,
         mods_off: parse_mods_off(opt(args, "--mods-off"))?,
+        stamps: parse_stamps(opt(args, "--stamp"))?,
         extra_toml: match opt(args, "--extra-toml") {
             Some(p) => {
                 let p = std::fs::canonicalize(p).map_err(|e| format!("--extra-toml {p}: {e}"))?;
@@ -195,6 +217,9 @@ fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
     if let Some((i, _)) = o.mods_off.iter().find(|(i, _)| *i >= o.count) {
         return Err(format!("--mods-off {i}: no such instance (count {})", o.count));
     }
+    if let Some((i, _)) = o.stamps.iter().find(|(i, _)| *i >= o.count) {
+        return Err(format!("--stamp {i}: no such instance (count {})", o.count));
+    }
     Ok(o)
 }
 
@@ -233,6 +258,10 @@ fn launch_args(o: &LaunchOpts, run: &Path) -> Vec<String> {
     if !o.mods_off.is_empty() {
         v.push("--mods-off".into());
         v.push(o.mods_off.iter().map(|(i, id)| format!("{i}:{id}")).collect::<Vec<_>>().join(","));
+    }
+    if !o.stamps.is_empty() {
+        v.push("--stamp".into());
+        v.push(o.stamps.iter().map(|(i, st)| format!("{i}:{st}")).collect::<Vec<_>>().join(","));
     }
     if let Some(t) = &o.extra_toml {
         v.push("--extra-toml".into());
@@ -647,6 +676,15 @@ fn supervise(o: &LaunchOpts, run: &Path) -> i32 {
         } else {
             cmd.env_remove("KMP_SECOND_COPY");
         }
+        match o.stamps.iter().find(|(i, _)| *i == k) {
+            Some((_, st)) => {
+                cmd.env("KMP_TEST_BUILD_STAMP", st);
+                log.say(&format!("instance {k}: test build stamp '{st}' (KMP_TEST_BUILD_STAMP): reports another loader build"));
+            }
+            None => {
+                cmd.env_remove("KMP_TEST_BUILD_STAMP");
+            }
+        }
         if o.fps > 0 {
             cmd.env("KMP_FPS", o.fps.to_string());
         } else {
@@ -1055,6 +1093,19 @@ mod tests {
         assert!(parse_launch(&args("--count 2 --second-copy 2")).is_err());
         assert!(parse_launch(&args("--count 2 --local-ports 1,2,3")).is_err());
         assert!(parse_launch(&args("--count 2 --local-ports 1,x")).is_err());
+    }
+
+    #[test]
+    fn stamp_parses_and_round_trips_to_the_supervisor() {
+        let o = parse_launch(&args("--count 2 --stamp 1:stampb")).unwrap();
+        assert_eq!(o.stamps, vec![(1, "stampb".to_string())]);
+        let back = parse_launch(&launch_args(&o, Path::new("x"))[1..]).unwrap();
+        assert_eq!(back.stamps, o.stamps);
+        assert!(parse_launch(&args("--count 2")).unwrap().stamps.is_empty());
+        assert!(parse_launch(&args("--count 2 --stamp 2:x")).is_err());
+        assert!(parse_launch(&args("--count 2 --stamp 1:a-b")).is_err());
+        assert!(parse_launch(&args("--count 2 --stamp 1:a,1:b")).is_err());
+        assert!(parse_launch(&args("--count 2 --stamp x")).is_err());
     }
 
     #[test]

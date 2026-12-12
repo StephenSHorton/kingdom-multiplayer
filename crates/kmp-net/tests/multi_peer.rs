@@ -230,6 +230,12 @@ fn handshake_rejections() {
     assert_eq!(reason(&net, a), Some(RejectReason::Protocol));
     assert_eq!(reason(&net, b), Some(RejectReason::GameBuild));
     assert_eq!(reason(&net, c), Some(RejectReason::ModVersion));
+    // The detail names both full versions, so the joiner's line can say "host runs X, you run Y".
+    let detail = net.client_events[c].iter().find_map(|e| match e {
+        ClientEvent::Rejected(r) => Some(r.detail.clone()),
+        _ => None,
+    });
+    assert_eq!(detail.and_then(|d| kmp_net::wire::VersionDiff::decode(&d)), Some(kmp_net::wire::VersionDiff { host: "0.1.0".into(), joiner: "9.9.9".into() }));
     assert!(net.host.peers().is_empty());
 
     net.host.set_accepting(false);

@@ -106,6 +106,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         join_timeout_s: num("--join-timeout", 60.0 + 30.0 * count as f64)? as u64,
         stagger_ms: num("--stagger-ms", 500.0)? as u64,
         report: opt("--report"),
+        // The host refuses any other loader build: pass its `status.build.loader_full` (soak.ps1 does).
         mod_version: opt("--mod-version").unwrap_or_else(loader_version),
         mods: parse_mods(&opt("--mods").unwrap_or_default())?,
         build_sha: opt("--build-sha").unwrap_or_else(target_sha).to_ascii_lowercase(),

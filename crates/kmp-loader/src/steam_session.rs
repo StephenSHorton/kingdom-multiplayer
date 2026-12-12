@@ -167,11 +167,14 @@ pub fn joined_through_steam() -> bool {
     lock(&ST).as_ref().map(|s| s.joined != 0).unwrap_or(false)
 }
 
-/// Our lobby tags (None until the build hash exists).
+/// Our lobby tags (None until the game build and this dll are hashed). `kmp_ver` is the full
+/// version (exact build), so a joiner on another build is refused from the tags with the same
+/// line the handshake would give.
 fn our_tags(cap: u16, udp: Option<u16>) -> Option<LobbyTags> {
     let sha = crate::build_sha()?;
+    let version = crate::full_version()?;
     let mods_hash = crate::modnet::mine().hash.iter().map(|b| format!("{b:02x}")).collect();
-    Some(LobbyTags { proto: kmp_net::wire::PROTO, build: sha, mod_version: crate::VERSION.into(), game_proto: GAME_PROTO.load(Ordering::Relaxed), cap, udp_port: udp, mods_hash })
+    Some(LobbyTags { proto: kmp_net::wire::PROTO, build: sha, mod_version: version, game_proto: GAME_PROTO.load(Ordering::Relaxed), cap, udp_port: udp, mods_hash })
 }
 
 fn say(msg: String) {
@@ -1014,7 +1017,7 @@ fn tick_host_members(now: u64) {
             }
         });
         for id in refused {
-            info!("steam: lobby member {id:x} never completed the kmp handshake: refused (not running kingdom-multiplayer?). Steam lobbies have no kick; its game gives up on its own.");
+            info!("steam: lobby member {id:x} never completed the kmp handshake: refused (not running Crownkit?). Steam lobbies have no kick; its game gives up on its own.");
         }
     }
 }
