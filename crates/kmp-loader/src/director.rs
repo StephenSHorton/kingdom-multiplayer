@@ -1893,8 +1893,9 @@ unsafe fn poll(rt: &Runtime) {
             st.plan = None;
             st.camp = match &loaded {
                 Ok(Some(j)) if stale_sidecar(j.num("reign").map(|x| x as i32).unwrap_or(0), j.num("last_n").map(|x| x.max(0.0) as u32).unwrap_or(0), reign_no, reign) => {
-                    // Counters ahead of the game: most likely another campaign started on the same
-                    // day of the year in this biome (the key cannot tell them apart). Keep the old
+                    // Counters ahead of the game: the id belongs to an older campaign (one replaced
+                    // in its slot while the mod was off, on the same day and biome, or a legacy
+                    // `c<day>-b<biome>` file adopted by the wrong campaign; see STALE_SLACK). Keep the old
                     // file as `<key>-prev` (one generation) rather than destroy its tier lock, and
                     // start over here, not opted in unless opt_in_new applies.
                     let opt = s.opt_in_new && reign <= 1;
