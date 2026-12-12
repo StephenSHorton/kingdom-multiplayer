@@ -28,6 +28,20 @@
 //! - Every send passes [`crate::limits::check`] before any FFI call.
 
 use crate::limits::{self, Reliability, SendError, CHANNEL_COUNT};
+
+/// False once the game shut the Steam API down: the cached interface and function pointers
+/// are dead from then on, so every [`SteamApi`] call returns its failure value instead.
+static STEAM_ALIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Marks the Steam API as shut down (call before `SteamAPI_Shutdown` runs).
+pub fn mark_steam_dead() {
+    STEAM_ALIVE.store(false, std::sync::atomic::Ordering::Release);
+}
+
+/// False once [`mark_steam_dead`] ran.
+pub fn steam_alive() -> bool {
+    STEAM_ALIVE.load(std::sync::atomic::Ordering::Acquire)
+}
 use crate::transport::{ConnId, DisconnectReason, Transport, TransportEvent};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
@@ -352,12 +366,18 @@ impl SteamApi {
 
 impl SteamMessagesApi for SteamApi {
     fn send(&mut self, to: u64, data: &[u8], flags: i32, channel: i32) -> i32 {
+        if !steam_alive() {
+            return 0;
+        }
         let id = self.identity(to);
         // SAFETY: valid interface, identity and buffer (length checked by the caller).
         unsafe { (self.send)(self.iface, &id, data.as_ptr() as *const c_void, data.len() as u32, flags, channel) }
     }
 
     fn receive(&mut self, channel: i32, out: &mut Vec<Received>) {
+        if !steam_alive() {
+            return;
+        }
         const BATCH: usize = 32;
         let mut msgs: [*mut c_void; BATCH] = [std::ptr::null_mut(); BATCH];
         loop {
@@ -386,18 +406,27 @@ impl SteamMessagesApi for SteamApi {
     }
 
     fn accept(&mut self, from: u64) -> bool {
+        if !steam_alive() {
+            return false;
+        }
         let id = self.identity(from);
         // SAFETY: valid interface and identity.
         unsafe { (self.accept)(self.iface, &id) }
     }
 
     fn close(&mut self, peer: u64) -> bool {
+        if !steam_alive() {
+            return false;
+        }
         let id = self.identity(peer);
         // SAFETY: valid interface and identity.
         unsafe { (self.close_session)(self.iface, &id) }
     }
 
     fn state(&mut self, peer: u64) -> i32 {
+        if !steam_alive() {
+            return STATE_DEAD;
+        }
         let id = self.identity(peer);
         // SAFETY: valid interface and identity; null out-params are allowed.
         unsafe { (self.session_info)(self.iface, &id, std::ptr::null_mut(), std::ptr::null_mut()) }
