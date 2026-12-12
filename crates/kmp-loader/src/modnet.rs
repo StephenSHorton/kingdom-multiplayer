@@ -4,7 +4,7 @@
 //!   their sha256 in HELLO (client) or WELCOME (host). The host logs each peer's list against its
 //!   own, and `mods` / `status` show them. A joiner whose list differs (ids or versions; a mod that
 //!   is installed but off is not in the list, so it counts as missing; the debug mod is never in
-//!   it) is **refused** at the kmp handshake (`ModsMismatch`, Stephen 2026-12-12) with the
+//!   it, nor is `content` without a loaded pack) is **refused** at the kmp handshake (`ModsMismatch`, Stephen 2026-12-12) with the
 //!   differences by name; the refused player sees them in the game's dialog. The last refusals
 //!   stay in `mods.net.refused` after the session is gone.
 //! - **Mod messages.** Two kmp-net kinds carry `mod id str | body`: `MOD_STATE` (latest value,
@@ -431,7 +431,7 @@ pub fn status_json() -> Json {
         .with("states", states)
         .with("counters", counters)
         .with("refused", refusals_json())
-        .with("policy", "refuse: a joiner whose mods list (ids and versions; a mod turned off counts as missing; debug excluded) differs from the host's is refused at the kmp handshake")
+        .with("policy", "refuse: a joiner whose mods list (ids and versions; a mod turned off counts as missing; debug and a pack-less content excluded) differs from the host's is refused at the kmp handshake")
 }
 
 #[cfg(test)]

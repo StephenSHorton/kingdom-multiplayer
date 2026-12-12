@@ -290,6 +290,8 @@ impl<T: Transport> HostSession<T> {
             _ => {}
         }
         let Ok(h) = Hello::decode(env.payload) else { return self.reject(c, RejectReason::Malformed, "bad hello") };
+        // Named from here on, so every refusal below reports who it was (HandshakeRejected.name).
+        self.peers.get_mut(&c).unwrap().name = h.name.clone();
         let me = &self.cfg.identity;
         if h.game_build_hash != me.game_build_hash {
             return self.reject(c, RejectReason::GameBuild, "game build differs");
@@ -302,7 +304,6 @@ impl<T: Transport> HostSession<T> {
         if self.cfg.refuse_mods_mismatch {
             let d = ModsDiff::between(&me.mods, &h.mods);
             if !d.is_empty() {
-                self.peers.get_mut(&c).unwrap().name = h.name.clone();
                 return self.reject(c, RejectReason::ModsMismatch, &d.encode());
             }
         }

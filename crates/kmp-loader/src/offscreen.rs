@@ -181,11 +181,14 @@ pub struct Group {
 /// A marker shows once a monarch's whole drawing is this far past the screen edge (world units)
 /// and goes as soon as the drawing comes within [`EDGE_KEEP`] of the edge: the hysteresis band
 /// lies wholly outside the screen, so a marker and any pixel of its monarch are never on screen
-/// together (no flicker either).
-pub const EDGE_IN: f32 = 0.25;
-/// A shown marker goes once the drawing is less than this far outside (2 game pixels: a frame's
-/// movement of a galloping monarch, so the hide is never a frame late).
-pub const EDGE_KEEP: f32 = 2.0 / 32.0;
+/// together (no flicker either). A gap with neither on screen is fine.
+pub const EDGE_IN: f32 = 0.75;
+/// A shown marker goes once the drawing is less than this far outside. The decision reads
+/// positions in the pumped Update, before that frame's moves and camera follow, so it can be a
+/// frame late: this margin covers a frame of closing speed (both monarchs galloping toward each
+/// other, about 22 units/s, is 0.37 units at 60 fps and 0.73 at 30 fps; one galloping at 30 fps
+/// is 0.37). Argued from the speeds, not seen frame by frame.
+pub const EDGE_KEEP: f32 = 0.5;
 /// Added to the measured reach: the reach comes from one animation frame (the one in the portrait
 /// snapshot), and other walk or gallop frames may reach a little farther.
 pub const REACH_PAD: f32 = 2.0 / 32.0;
@@ -1067,9 +1070,10 @@ mod tests {
         // View x 0, half width 15, a point-sized monarch.
         assert_eq!(off_screen(0.0, 15.0, 10.0, 0.0, false), None);
         assert_eq!(off_screen(0.0, 15.0, 15.1, 0.0, false), None, "just past the edge: not yet");
-        assert_eq!(off_screen(0.0, 15.0, 15.3, 0.0, false), Some(Side::Right));
-        assert_eq!(off_screen(0.0, 15.0, 15.1, 0.0, true), Some(Side::Right), "stays while still outside");
-        assert_eq!(off_screen(0.0, 15.0, 15.05, 0.0, true), None, "goes before any pixel is back");
+        assert_eq!(off_screen(0.0, 15.0, 15.5, 0.0, false), None, "inside the hysteresis band: not yet");
+        assert_eq!(off_screen(0.0, 15.0, 15.8, 0.0, false), Some(Side::Right));
+        assert_eq!(off_screen(0.0, 15.0, 15.6, 0.0, true), Some(Side::Right), "stays while still well outside");
+        assert_eq!(off_screen(0.0, 15.0, 15.45, 0.0, true), None, "goes a frame's movement before any pixel is back");
         assert_eq!(off_screen(0.0, 15.0, 14.9, 0.0, true), None, "never shown while on screen");
         assert_eq!(off_screen(0.0, 15.0, -40.0, 0.0, false), Some(Side::Left));
     }
@@ -1081,7 +1085,8 @@ mod tests {
             for i in -400..=400 {
                 let x = 15.0 + reach + i as f32 / 64.0;
                 for was in [false, true] {
-                    let visible = x - reach < 15.0;
+                    // Visible, or so near the edge that one late frame could bring a pixel in.
+                    let visible = x - reach < 15.0 + 0.37;
                     if visible {
                         assert_eq!(off_screen(0.0, 15.0, x, reach, was), None, "x {x} reach {reach} was {was}");
                         assert_eq!(off_screen(0.0, 15.0, -x, reach, was), None, "x {} reach {reach} was {was}", -x);
@@ -1096,12 +1101,13 @@ mod tests {
         // Centre 1 unit past the edge, but the horse reaches 1 unit back: its tail is on screen.
         assert_eq!(off_screen(0.0, 15.0, 16.0, 1.0, false), None);
         assert_eq!(off_screen(0.0, 15.0, -16.0, 1.0, false), None);
-        assert_eq!(off_screen(0.0, 15.0, 16.3, 1.0, false), Some(Side::Right));
-        assert_eq!(off_screen(0.0, 15.0, 16.1, 1.0, true), Some(Side::Right), "hysteresis stays outside the screen");
+        assert_eq!(off_screen(0.0, 15.0, 16.8, 1.0, false), Some(Side::Right));
+        assert_eq!(off_screen(0.0, 15.0, 16.6, 1.0, true), Some(Side::Right), "hysteresis stays outside the screen");
+        assert_eq!(off_screen(0.0, 15.0, 16.4, 1.0, true), None, "within a frame's movement of the edge: gone");
         assert_eq!(off_screen(0.0, 15.0, 15.9, 1.0, true), None, "the tail is on screen: no marker");
         let o = |slot, x| Other { slot, x, reach: 1.0 };
         assert!(plan(0.0, 15.0, 0.0, &[o(1, 16.0)], &[]).is_empty());
-        assert_eq!(plan(0.0, 15.0, 0.0, &[o(1, 16.5)], &[]).len(), 1);
+        assert_eq!(plan(0.0, 15.0, 0.0, &[o(1, 16.8)], &[]).len(), 1);
     }
 
     #[test]

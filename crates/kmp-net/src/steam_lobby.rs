@@ -196,7 +196,12 @@ pub fn mods_message(d: &crate::wire::ModsDiff) -> String {
         }
         s
     };
-    (1..=3).rev().map(build).find(|m| m.len() <= MODS_MESSAGE_MAX).unwrap_or_else(|| build(0))
+    let total = d.only_host.len() + d.only_client.len() + d.versions.len() + d.more;
+    (0..=3)
+        .rev()
+        .map(build)
+        .find(|m| m.len() <= MODS_MESSAGE_MAX)
+        .unwrap_or_else(|| format!("Can't join: mods differ from the host's ({total} differ)."))
 }
 
 /// [`reject_message`] with the host's detail (a mods refusal names the mods).
@@ -668,6 +673,11 @@ mod tests {
         let m = mods_message(&big);
         assert!(m.len() <= MODS_MESSAGE_MAX, "{m}");
         assert_eq!(m, "Can't join: mods differ. Host has: 4 mods. You have: 4 mods. Other version: 4 mods.");
+        // Counts on every side plus left-out entries would pass the limit: one total instead.
+        let over = crate::wire::ModsDiff { more: 12, ..big.clone() };
+        let m = mods_message(&over);
+        assert!(m.len() <= MODS_MESSAGE_MAX, "{m}");
+        assert_eq!(m, "Can't join: mods differ from the host's (24 differ).");
         let two = crate::wire::ModsDiff { only_host: vec!["counter".into(), "riders".into()], only_client: vec!["content".into()], ..Default::default() };
         assert_eq!(mods_message(&two), "Can't join: mods differ. Host has: counter, riders. You have: content.");
         let bare = crate::wire::Reject { reason: crate::RejectReason::ModsMismatch, detail: String::new() };

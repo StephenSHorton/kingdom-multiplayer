@@ -32,7 +32,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 macro_rules! tramp {
@@ -46,9 +46,18 @@ const CORE: &str = "UnityEngine.CoreModule.dll";
 
 pub struct ContentMod;
 
+/// Set once at least one pack entry loaded and the hooks went in. Only then is `content` in the
+/// handshake mods list: with no pack it is on for its probes alone (whenever the debug mod is on:
+/// a ctl port, the rig, a second copy), and that must not make a player with a ctl port refuse,
+/// or be refused by, everyone without one (Stephen 2026-12-12: debug stays out of the mods check).
+static PACKS_LIVE: AtomicBool = AtomicBool::new(false);
+
 impl crate::mods::Mod for ContentMod {
     fn id(&self) -> &'static str {
         ID
+    }
+    fn in_handshake(&self) -> bool {
+        PACKS_LIVE.load(Ordering::Acquire)
     }
     unsafe fn on_load(&self, cx: &crate::mods::LoadCx) -> Result<crate::mods::Loaded, String> {
         use crate::mods::Loaded;
@@ -98,6 +107,7 @@ impl crate::mods::Mod for ContentMod {
             return Ok(if debug_on { Loaded::On } else { Loaded::Off("no content pack with a loadable entry".into()) });
         }
         let n = install_hooks(cx.rt);
+        PACKS_LIVE.store(true, Ordering::Release);
         info!("content: {live} steed(s) loaded, {n} hooks");
         Ok(Loaded::On)
     }
