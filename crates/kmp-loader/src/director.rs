@@ -2065,7 +2065,11 @@ fn cmd_director(req: &Json) -> Json {
                         let c = st.camp.as_mut().ok_or("no campaign seen yet (wait a second after the campaign starts)")?;
                         if want && !c.opted_in {
                             let key = c.key.clone();
+                            let (reign, fp) = (c.reign, c.fp);
                             *c = new_campaign(&key, &s, tier);
+                            // Keep what the poll already read, so the opt-in write has them.
+                            c.reign = reign;
+                            c.fp = fp;
                             flush_now(c, "opt-in (ctl)");
                             info!("director: campaign {key} opted in at {} (ctl)", tier.name());
                         } else if !want && c.opted_in {
