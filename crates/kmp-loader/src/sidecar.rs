@@ -15,6 +15,12 @@
 //!   while cloud callbacks are on and never fired in rig profiles. A mod may also write at once
 //!   (an explicit opt-in that must not wait for the next save).
 //! - Host-owned in co-op: only the instance with world authority writes (callers check).
+//!
+//! The campaign identity part (ids `k<id>`, slot records, delete with the campaign) is an
+//! always-on core service: `install` runs from `post_init` whenever the MethodInfo layout checked
+//! out, whichever mods are on, and `tick` (on the main-thread pump) adopts the campaign in play at
+//! first sight. Every hook is pass-through (the game's call runs unchanged, our work runs after it
+//! inside `catch_unwind`), and nothing is written into the game's save.
 
 use crate::coop::lock;
 use crate::il2cpp::{Ptr, Runtime};
@@ -301,6 +307,32 @@ pub fn adopt_legacy_in(root: &Path, legacy: &str, key: &str) -> Vec<PathBuf> {
     out
 }
 
+/// "Delete everything" (`GlobalSaveData._TryDelete`) for the save folder with registry tag `tag`:
+/// removes every slot and challenge record `p<tag>-*.json` found on disk and every mod's files of
+/// the campaigns they name. Records of other save folders stay. Returns (record name, its key,
+/// files removed) per record.
+pub fn wipe_tag_in(root: &Path, tag: &str) -> Vec<(String, Option<String>, Vec<PathBuf>)> {
+    let mut out = Vec::new();
+    let prefix = format!("p{tag}-");
+    if !valid_name(&format!("{prefix}s0")) {
+        return out;
+    }
+    let Ok(rd) = std::fs::read_dir(root.join("sidecar").join(REGISTRY)) else { return out };
+    let mut names: Vec<String> = rd
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".json")).map(str::to_string))
+        .filter(|n| n.starts_with(&prefix) && valid_name(n))
+        .collect();
+    names.sort();
+    for name in names {
+        let rec = load_in(root, REGISTRY, &name).ok().flatten().and_then(|j| SlotRec::from_json(&j));
+        let files = rec.as_ref().map(|r| delete_campaign_files_in(root, &r.key())).unwrap_or_default();
+        let _ = delete_in(root, REGISTRY, &name);
+        out.push((name, rec.map(|r| r.key()), files));
+    }
+    out
+}
+
 // ------------------------------------------------------------------ the service (mod home)
 
 fn root() -> PathBuf {
@@ -386,6 +418,10 @@ pub struct CampaignNow {
     /// Registry name of the slot (`p<tag>-s<n>` / `p<tag>-x<challenge>`).
     pub slot: String,
     pub id: String,
+    /// Campaign slot index (`GlobalSaveData.currentCampaign`); for a challenge the normal slot.
+    pub index: i32,
+    /// The challenge id when the game is in a challenge.
+    pub challenge: Option<i32>,
 }
 
 struct PendingDelete {
@@ -547,7 +583,7 @@ pub unsafe fn campaign_now(rt: &Runtime, cs: Ptr) -> Option<CampaignNow> {
             id.event("switch", Json::obj().with("from", from).with("slot", name.clone()).with("key", key.clone()));
             id.current = Some((name.clone(), key.clone()));
         }
-        CampaignNow { key, slot: name.clone(), id: rec.id }
+        CampaignNow { key, slot: name.clone(), id: rec.id, index: slot, challenge: chal }
     }))
 }
 
@@ -597,6 +633,47 @@ fn finalize_delete(id: &mut Ident, root: &Path, name: &str, why: &str) {
     );
     if id.current.as_ref().map(|c| c.0 == name).unwrap_or(false) {
         id.current = None;
+    }
+}
+
+/// Delete everything for one save folder: every record of the tag and every file they name.
+fn wipe_tag(id: &mut Ident, root: &Path, tag: &str, why: &str) {
+    let prefix = format!("p{tag}-");
+    let done = wipe_tag_in(root, tag);
+    for (_, key, _) in &done {
+        if let Some(k) = key {
+            id.gone.push(k.clone());
+        }
+    }
+    id.recs.retain(|x| !x.0.starts_with(&prefix));
+    id.pending.clear();
+    if id.current.as_ref().map(|c| c.0.starts_with(&prefix)).unwrap_or(false) {
+        id.current = None;
+    }
+    id.deleted += done.len() as u64;
+    id.generation += 1;
+    id.event(
+        "deleted everything",
+        Json::obj().with("tag", tag.to_string()).with("why", why).with(
+            "records",
+            done.iter()
+                .map(|(n, k, f)| Json::obj().with("slot", n.clone()).with("key", k.clone()).with("files", f.iter().map(|p| Json::from(p.display().to_string())).collect::<Vec<_>>()))
+                .collect::<Vec<_>>(),
+        ),
+    );
+}
+
+/// Static save calls (no `this`): the same ignore rules against the loaded save.
+unsafe fn ignore_static_call(rt: &Runtime) -> Option<&'static str> {
+    match loaded_save(rt) {
+        Some(g) => ignore_save_call(rt, g),
+        None => {
+            if crate::coop::is_client(rt) {
+                Some("co-op client")
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -671,19 +748,19 @@ unsafe fn on_created(this: Ptr, idx: i32, chal: i32, made: Ptr, before: Vec<usiz
     });
 }
 
-unsafe fn on_delete_called(idx: i32, before: Vec<usize>) {
+unsafe fn on_delete_called(idx: i32, before: Vec<usize>, via: &'static str) {
     let Some(sh) = crate::shared() else { return };
     let rt = &sh.rt;
     let Some(gsd) = loaded_save(rt) else { return };
     if let Some(why) = ignore_save_call(rt, gsd) {
-        info!("sidecar: TryDeleteCampaignAsync({idx}) ignored: {why}");
+        info!("sidecar: {via}({idx}) ignored: {why}");
         return;
     }
     let tag = save_tag(rt);
     let after = slot_ptrs(rt);
     let root = root();
     with_ident(|id| {
-        if !apply_delete(id, &root, &tag, idx, &before, &after, "TryDeleteCampaignAsync") {
+        if !apply_delete(id, &root, &tag, idx, &before, &after, via) {
             let name = slot_name(&tag, None, idx);
             id.event("delete requested", Json::obj().with("slot", name).with("idx", idx).with("note", "campaign still in the list; checked again after the next save"));
             id.pending.retain(|p| p.idx != idx);
@@ -762,17 +839,89 @@ unsafe extern "C-unwind" fn h_create(this: Ptr, idx: i32, chal: i32, mi: *const 
 unsafe extern "C-unwind" fn h_delete(idx: i32, cb: Ptr, mi: *const c_void) {
     let before = catch_unwind(|| crate::shared().map(|sh| slot_ptrs(&sh.rt)).unwrap_or_default()).unwrap_or_default();
     std::mem::transmute::<usize, DeleteFn>(T_DELETE.load(Ordering::Acquire))(idx, cb, mi);
-    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| on_delete_called(idx, before)));
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| on_delete_called(idx, before, "TryDeleteCampaignAsync")));
+}
+
+static T_DEL_CAMPAIGN_CO: AtomicUsize = AtomicUsize::new(0);
+static T_DEL_CHALLENGE_CO: AtomicUsize = AtomicUsize::new(0);
+type CoIntFn = unsafe extern "C-unwind" fn(i32, usize, *const c_void) -> Ptr;
+static T_DEL_ALL_CO: AtomicUsize = AtomicUsize::new(0);
+type CoFn = unsafe extern "C-unwind" fn(usize, *const c_void) -> Ptr;
+static T_DEL_CHALLENGE: AtomicUsize = AtomicUsize::new(0);
+type DelChallengeFn = unsafe extern "C-unwind" fn(i32, *const c_void);
+
+/// `GlobalSaveData._TryDeleteCampaign(campaignIndex, return)` (static coroutine factory, used
+/// through the `TryDeleteCampaign` callable by `ProgramDirector._Run`, e.g. a never-played new
+/// campaign at boot): the delete happens later inside the coroutine, which saves afterwards, so
+/// it is checked by object after the next game save (the pending path).
+unsafe extern "C-unwind" fn h_del_campaign_co(idx: i32, ret: usize, mi: *const c_void) -> Ptr {
+    let before = catch_unwind(|| crate::shared().map(|sh| slot_ptrs(&sh.rt)).unwrap_or_default()).unwrap_or_default();
+    let r = std::mem::transmute::<usize, CoIntFn>(T_DEL_CAMPAIGN_CO.load(Ordering::Acquire))(idx, ret, mi);
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| on_delete_called(idx, before, "_TryDeleteCampaign")));
+    r
+}
+
+/// A challenge campaign is deleted (`_TryDeleteChallenge` coroutine factory: the challenge menu's
+/// abandon and `ProgramDirector._Run`; `DeleteChallenge`): its record `p<tag>-x<id>` and files go.
+unsafe fn on_challenge_deleted(chal: i32, via: &'static str) {
+    let Some(sh) = crate::shared() else { return };
+    let rt = &sh.rt;
+    if let Some(why) = ignore_static_call(rt) {
+        info!("sidecar: {via}({chal}) ignored: {why}");
+        return;
+    }
+    let name = slot_name(&save_tag(rt), Some(chal), 0);
+    let root = root();
+    with_ident(|id| {
+        if id.rec(&root, &name).is_some() {
+            finalize_delete(id, &root, &name, via);
+        } else {
+            info!("sidecar: {via}({chal}): no record {name}");
+        }
+    });
+}
+
+unsafe extern "C-unwind" fn h_del_challenge_co(chal: i32, ret: usize, mi: *const c_void) -> Ptr {
+    let r = std::mem::transmute::<usize, CoIntFn>(T_DEL_CHALLENGE_CO.load(Ordering::Acquire))(chal, ret, mi);
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| on_challenge_deleted(chal, "_TryDeleteChallenge")));
+    r
+}
+
+unsafe extern "C-unwind" fn h_del_challenge(chal: i32, mi: *const c_void) {
+    std::mem::transmute::<usize, DelChallengeFn>(T_DEL_CHALLENGE.load(Ordering::Acquire))(chal, mi);
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| on_challenge_deleted(chal, "DeleteChallenge")));
+}
+
+/// `GlobalSaveData._TryDelete(return)` (static coroutine factory behind the `TryDelete` callable):
+/// "delete everything", reached from `ProgramDirector._Run` when the global save is corrupted or
+/// the player answers the invalid-version prompt with delete. The coroutine makes a fresh global
+/// save with one new campaign (`CreateNewCampaign` mints its id afterwards); every record and file
+/// of this save folder goes now.
+unsafe extern "C-unwind" fn h_del_all_co(ret: usize, mi: *const c_void) -> Ptr {
+    let r = std::mem::transmute::<usize, CoFn>(T_DEL_ALL_CO.load(Ordering::Acquire))(ret, mi);
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(sh) = crate::shared() else { return };
+        let rt = &sh.rt;
+        if crate::coop::is_client(rt) {
+            info!("sidecar: _TryDelete ignored: co-op client");
+            return;
+        }
+        let tag = save_tag(rt);
+        let root = root();
+        with_ident(|id| wipe_tag(id, &root, &tag, "_TryDelete (delete everything)"));
+    }));
+    r
 }
 
 /// Owner id of the core's own hook links.
 pub const OWNER: &str = "sidecar";
 
-/// Hooks the game's save entry and the campaign create/delete calls once (the first mod that
-/// needs sidecars calls it). Returns the number of hooks placed.
+/// Hooks the game's save entry and the campaign create/delete calls once (`post_init` calls it
+/// for every launch whose layout checked out; mods may call it again, a no-op). Returns the
+/// number of hooks placed.
 pub unsafe fn install(rt: &Runtime) -> usize {
     if INSTALLED.swap(true, Ordering::AcqRel) {
-        return 1;
+        return HOOKS.load(Ordering::Relaxed);
     }
     let mut n = 0;
     let p = rt.class(crate::coop::ACS, "", "GlobalSaveData").and_then(|k| rt.method(k, "SaveAsync", 1)).and_then(|mi| rt.method_pointer(mi)).filter(|p| rt.in_module(*p));
@@ -786,7 +935,14 @@ pub unsafe fn install(rt: &Runtime) -> usize {
         },
         None => warn!("sidecar: GlobalSaveData.SaveAsync/1 not found"),
     }
-    for (m, argc, h, slot) in [("CreateNewCampaign", 2, h_create as *const () as usize, &T_CREATE), ("TryDeleteCampaignAsync", 2, h_delete as *const () as usize, &T_DELETE)] {
+    for (m, argc, h, slot) in [
+        ("CreateNewCampaign", 2, h_create as *const () as usize, &T_CREATE),
+        ("TryDeleteCampaignAsync", 2, h_delete as *const () as usize, &T_DELETE),
+        ("_TryDeleteCampaign", 2, h_del_campaign_co as *const () as usize, &T_DEL_CAMPAIGN_CO),
+        ("_TryDeleteChallenge", 2, h_del_challenge_co as *const () as usize, &T_DEL_CHALLENGE_CO),
+        ("DeleteChallenge", 1, h_del_challenge as *const () as usize, &T_DEL_CHALLENGE),
+        ("_TryDelete", 1, h_del_all_co as *const () as usize, &T_DEL_ALL_CO),
+    ] {
         let p = rt.class(crate::coop::ACS, "", "GlobalSaveData").and_then(|k| rt.method(k, m, argc)).and_then(|mi| rt.method_pointer(mi)).filter(|p| rt.in_module(*p));
         match p {
             Some(p) => match crate::detour::hook(p, OWNER, h, slot) {
@@ -799,7 +955,50 @@ pub unsafe fn install(rt: &Runtime) -> usize {
             None => warn!("sidecar: GlobalSaveData.{m}/{argc} not found (campaign ids then come from first sight only)"),
         }
     }
+    HOOKS.store(n, Ordering::Relaxed);
+    info!("sidecar: campaign identity service on ({n} hooks)");
     n
+}
+
+static HOOKS: AtomicUsize = AtomicUsize::new(0);
+static NEXT_TICK: AtomicU64 = AtomicU64::new(0);
+
+/// Core tick (main-thread pump, once a second): the campaign in play on solo or host gets its id
+/// at first sight, whether or not any mod asks, so a later delete or shift finds its record.
+/// Read-only for the game.
+pub unsafe fn tick(rt: &Runtime) {
+    if !INSTALLED.load(Ordering::Relaxed) {
+        return;
+    }
+    let now = crate::win::tick_ms();
+    if now < NEXT_TICK.load(Ordering::Relaxed) {
+        return;
+    }
+    NEXT_TICK.store(now + 1000, Ordering::Relaxed);
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if crate::coop::kingdom(rt).is_none() || crate::coop::is_client(rt) {
+            return;
+        }
+        let auth = rt.call_static(crate::coop::ACS, "", "NetworkBigBoss", "get_HasWorldAuth", &mut []).ok().and_then(|b| rt.unbox::<u8>(b));
+        if auth == Some(0) {
+            return;
+        }
+        let state = rt.call_static(crate::coop::ACS, "", "ProgramDirector", "get_state", &mut []).ok().and_then(|b| rt.unbox::<i32>(b)).unwrap_or(0);
+        if matches!(state, 0x200 | 0x400 | 0x8000 | 0x10000) {
+            return;
+        }
+        let Some(cs) = rt.call_static(crate::coop::ACS, "", "CampaignSaveData", "get_current", &mut []).ok().filter(|p| !p.is_null()) else { return };
+        let _ = campaign_now(rt, cs);
+    }));
+}
+
+/// ctl `campaigns` (core): the registry state, hooks and save counters.
+fn cmd_campaigns(_: &Json) -> Json {
+    identity_json().with("installed", INSTALLED.load(Ordering::Relaxed)).with("hooks", HOOKS.load(Ordering::Relaxed)).with("saves_seen", saves_seen()).with("last_save_file", last_save_file())
+}
+
+pub fn register_commands() {
+    crate::ctl::register(crate::ctl::Command { name: "campaigns", main_thread: true, handler: cmd_campaigns, help: "core campaign identity (R4b): registry tag, current slot and key, slot records, created/deleted/adopted counts, recent events, hooks placed, game saves seen" });
 }
 
 #[cfg(test)]
@@ -948,6 +1147,136 @@ mod tests {
         assert_eq!(moves_after_delete(&[10], &[10], 5), None, "out of range");
         assert_eq!(moves_after_delete(&[10, 11, 12], &[20, 21], 1), None, "every object new (a reload): not this delete");
         assert_eq!(moves_after_delete(&[10, 11, 12], &[10, 12, 13, 14], 1), None, "the list grew");
+    }
+
+    fn rec(id: &str) -> SlotRec {
+        SlotRec { id: id.into(), real_start: 346, biome: 0, how: "created".into(), ms: 0 }
+    }
+
+    /// Records s0..s4 of tag `t` on disk with a director and a content file each.
+    fn five_slots(root: &Path, t: &str) -> Vec<SlotRec> {
+        let recs: Vec<SlotRec> = (0..5).map(|i| rec(&format!("00000000000000a{i}"))).collect();
+        for (i, r) in recs.iter().enumerate() {
+            save_in(root, REGISTRY, &slot_name(t, None, i as i32), &r.json()).unwrap();
+            save_in(root, "director", &r.key(), &Json::obj().with("slot", i)).unwrap();
+            save_in(root, "content", &r.key(), &Json::obj().with("v", 1)).unwrap();
+        }
+        recs
+    }
+
+    fn rec_on_disk(root: &Path, name: &str) -> Option<SlotRec> {
+        load_in(root, REGISTRY, name).unwrap().and_then(|j| SlotRec::from_json(&j))
+    }
+
+    #[test]
+    fn a_middle_delete_moves_the_later_records_and_their_files_stay() {
+        let root = tmp_root("mid");
+        let t = "0badf00d";
+        let recs = five_slots(&root, t);
+        let mut id = Ident::default();
+        // The game is in slot 4's campaign when slot 2 is deleted.
+        id.current = Some((slot_name(t, None, 4), recs[4].key()));
+        let before = [10, 11, 12, 13, 14];
+        assert!(!apply_delete(&mut id, &root, t, 2, &before, &before, "test"), "object still there: not yet");
+        assert!(apply_delete(&mut id, &root, t, 2, &before, &[10, 11, 13, 14], "test"));
+        assert_eq!(rec_on_disk(&root, &slot_name(t, None, 0)), Some(recs[0].clone()));
+        assert_eq!(rec_on_disk(&root, &slot_name(t, None, 1)), Some(recs[1].clone()));
+        assert_eq!(rec_on_disk(&root, &slot_name(t, None, 2)), Some(recs[3].clone()), "s3 moved down to s2");
+        assert_eq!(rec_on_disk(&root, &slot_name(t, None, 3)), Some(recs[4].clone()), "s4 moved down to s3");
+        assert_eq!(rec_on_disk(&root, &slot_name(t, None, 4)), None, "the last slot is free");
+        assert_eq!(load_in(&root, "director", &recs[2].key()).unwrap(), None, "the deleted campaign's files go");
+        assert_eq!(load_in(&root, "content", &recs[2].key()).unwrap(), None);
+        for k in [0, 1, 3, 4] {
+            assert!(load_in(&root, "director", &recs[k].key()).unwrap().is_some(), "campaign {k} keeps its file");
+            assert!(load_in(&root, "content", &recs[k].key()).unwrap().is_some());
+        }
+        assert_eq!(id.current, Some((slot_name(t, None, 3), recs[4].key())), "the current campaign follows its slot, same key");
+        assert!(id.gone.contains(&recs[2].key()) && !id.gone.contains(&recs[4].key()));
+        // The moved campaign resolves to the same id in its new slot (no new id after the shift).
+        assert_eq!(resolve(id.rec(&root, &slot_name(t, None, 3)).as_ref(), 346, 0), Resolve::Keep);
+        // A second delete (now of slot 0) shifts everything again.
+        assert!(apply_delete(&mut id, &root, t, 0, &[10, 11, 13, 14], &[11, 13, 14], "test"));
+        assert_eq!(rec_on_disk(&root, &slot_name(t, None, 0)), Some(recs[1].clone()));
+        assert_eq!(rec_on_disk(&root, &slot_name(t, None, 2)), Some(recs[4].clone()));
+        assert_eq!(rec_on_disk(&root, &slot_name(t, None, 3)), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_shift_with_unrecorded_campaigns_moves_only_the_recorded_ones() {
+        let root = tmp_root("gap");
+        let t = "0badf00d";
+        let r3 = rec("00000000000000b3");
+        save_in(&root, REGISTRY, &slot_name(t, None, 3), &r3.json()).unwrap();
+        let mut id = Ident::default();
+        // Slot 1 (no record) deleted: slot 2 (no record) and slot 3 move down.
+        assert!(apply_delete(&mut id, &root, t, 1, &[10, 11, 12, 13], &[10, 12, 13], "test"));
+        assert_eq!(rec_on_disk(&root, &slot_name(t, None, 2)), Some(r3.clone()));
+        assert_eq!(rec_on_disk(&root, &slot_name(t, None, 3)), None);
+        assert_eq!(rec_on_disk(&root, &slot_name(t, None, 1)), None, "slot 2's campaign had no record: none is invented");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn delete_everything_drops_every_record_and_file_of_that_save_folder_only() {
+        let root = tmp_root("wipe");
+        let t = "0badf00d";
+        let other = "1234abcd";
+        let recs = five_slots(&root, t);
+        let chal = rec("00000000000000c7");
+        save_in(&root, REGISTRY, &slot_name(t, Some(7), 0), &chal.json()).unwrap();
+        save_in(&root, "director", &chal.key(), &Json::obj()).unwrap();
+        let keep = rec("00000000000000d0");
+        save_in(&root, REGISTRY, &slot_name(other, None, 0), &keep.json()).unwrap();
+        save_in(&root, "director", &keep.key(), &Json::obj()).unwrap();
+        save_in(&root, "director", "profile", &Json::obj().with("unlocked", 2)).unwrap();
+        let mut id = Ident::default();
+        id.current = Some((slot_name(t, None, 1), recs[1].key()));
+        let _ = id.rec(&root, &slot_name(t, None, 1)); // cached before the wipe
+        id.pending.push(PendingDelete { idx: 3, before: vec![1, 2, 3, 4], ms: 0 });
+        wipe_tag(&mut id, &root, t, "test");
+        for i in 0..5 {
+            assert_eq!(rec_on_disk(&root, &slot_name(t, None, i)), None, "s{i}");
+            assert_eq!(load_in(&root, "director", &recs[i as usize].key()).unwrap(), None);
+            assert_eq!(load_in(&root, "content", &recs[i as usize].key()).unwrap(), None);
+            assert!(id.gone.contains(&recs[i as usize].key()));
+        }
+        assert_eq!(rec_on_disk(&root, &slot_name(t, Some(7), 0)), None, "challenge records go too");
+        assert_eq!(load_in(&root, "director", &chal.key()).unwrap(), None);
+        assert_eq!(rec_on_disk(&root, &slot_name(other, None, 0)), Some(keep.clone()), "another save folder's record stays");
+        assert!(load_in(&root, "director", &keep.key()).unwrap().is_some());
+        assert!(load_in(&root, "director", "profile").unwrap().is_some(), "the director's unlock profile is per home: kept");
+        assert_eq!(id.current, None);
+        assert!(id.pending.is_empty());
+        assert_eq!(id.deleted, 6);
+        // The cache was cleared too: a new game later in slot 1 on the same day and biome gets a
+        // new id, not the deleted campaign's (the old defect).
+        assert_eq!(resolve(id.rec(&root, &slot_name(t, None, 1)).as_ref(), 346, 0), Resolve::Mint { orphan: None });
+        assert!(wipe_tag_in(&root, t).is_empty(), "nothing left to wipe");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_challenge_delete_drops_only_that_challenge() {
+        let root = tmp_root("chal");
+        let t = "0badf00d";
+        let recs = five_slots(&root, t);
+        let c7 = rec("00000000000000c7");
+        let c8 = rec("00000000000000c8");
+        save_in(&root, REGISTRY, &slot_name(t, Some(7), 0), &c7.json()).unwrap();
+        save_in(&root, REGISTRY, &slot_name(t, Some(8), 0), &c8.json()).unwrap();
+        save_in(&root, "director", &c7.key(), &Json::obj()).unwrap();
+        save_in(&root, "director", &c8.key(), &Json::obj()).unwrap();
+        let mut id = Ident::default();
+        finalize_delete(&mut id, &root, &slot_name(t, Some(7), 0), "test");
+        assert_eq!(rec_on_disk(&root, &slot_name(t, Some(7), 0)), None);
+        assert_eq!(load_in(&root, "director", &c7.key()).unwrap(), None);
+        assert_eq!(rec_on_disk(&root, &slot_name(t, Some(8), 0)), Some(c8.clone()));
+        assert!(load_in(&root, "director", &c8.key()).unwrap().is_some());
+        for (i, r) in recs.iter().enumerate() {
+            assert_eq!(rec_on_disk(&root, &slot_name(t, None, i as i32)), Some(r.clone()), "campaign slots untouched");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

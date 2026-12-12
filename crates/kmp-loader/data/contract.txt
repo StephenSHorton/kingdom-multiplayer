@@ -487,6 +487,10 @@ field  opt Assembly-CSharp.dll - CampaignSaveData reign
 # --- core R4b campaign identity (sidecar.rs registry) + debug menu
 method opt Assembly-CSharp.dll - GlobalSaveData CreateNewCampaign 2
 method opt Assembly-CSharp.dll - GlobalSaveData TryDeleteCampaignAsync 2
+method opt Assembly-CSharp.dll - GlobalSaveData _TryDelete 1
+method opt Assembly-CSharp.dll - GlobalSaveData _TryDeleteCampaign 2
+method opt Assembly-CSharp.dll - GlobalSaveData _TryDeleteChallenge 2
+method opt Assembly-CSharp.dll - GlobalSaveData DeleteChallenge 1
 method opt Assembly-CSharp.dll - GlobalSaveData get_isClientDummy 0
 method opt Assembly-CSharp.dll - GlobalSaveData get_InChallenge 0
 method opt Assembly-CSharp.dll - GlobalSaveData get_currentChallenge 0

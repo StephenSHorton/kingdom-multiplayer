@@ -1,6 +1,6 @@
 //! kmp-rig: runs several Kingdom Two Crowns instances on one PC to test clients.
 //!
-//!   kmp-rig launch --count N [--base-port 47100] [--ttl 900] [--fps N] [--min-free-gb 12] [--dll <version.dll>] [--max-players N] [--extra-toml <file>]
+//!   kmp-rig launch --count N [--base-port 47100] [--ttl 900] [--fps N] [--min-free-gb 12] [--dll <version.dll>] [--max-players N] [--extra-toml <file>] [--seed-home <dir>]
 //!   kmp-rig status
 //!   kmp-rig cmd <i> '<json>'          e.g. kmp-rig cmd 0 '{"cmd":"status"}'
 //!   kmp-rig logs <i> [--player] [--tail N]
@@ -71,7 +71,7 @@ fn main() {
         Some("shot") => cmd_shot(&args[1..]),
         Some("mcp") => mcp::run(&args[1..]),
         _ => {
-            eprintln!("usage: kmp-rig launch --count N [--base-port P] [--ttl S] [--fps N] [--min-free-gb G] [--dll PATH] [--max-players N] [--extra-toml FILE] [--foreground]\n       kmp-rig status | cmd <i> <json> | logs <i> [--player] [--tail N] | shot <i> | kill | mcp [--allow-raw]");
+            eprintln!("usage: kmp-rig launch --count N [--base-port P] [--ttl S] [--fps N] [--min-free-gb G] [--dll PATH] [--max-players N] [--extra-toml FILE] [--seed-home DIR] [--foreground]\n       kmp-rig status | cmd <i> <json> | logs <i> [--player] [--tail N] | shot <i> | kill | mcp [--allow-raw]");
             2
         }
     };
@@ -114,6 +114,10 @@ struct LaunchOpts {
     /// A TOML file appended to every instance's kmp.toml (e.g. `[mods] director = true`), so a
     /// rig run can turn on an off-by-default mod without touching the player's own config.
     extra_toml: Option<PathBuf>,
+    /// A folder copied into every instance's mod home before the game starts (`<dir>/i<k>` when
+    /// it exists, else the whole folder), e.g. a previous run's `home/sidecar/` tree, so a relaunch
+    /// sees the sidecars before the first campaign loads.
+    seed_home: Option<PathBuf>,
     /// `[mods] <id> = false` per instance (`--mods-off 1:riders,2:counter`): peers with different
     /// mod lists, for the handshake's mods log (R7).
     mods_off: Vec<(usize, String)>,
@@ -131,6 +135,24 @@ fn parse_mods_off(v: Option<&str>) -> Result<Vec<(usize, String)>, String> {
         out.push((i, id.to_string()));
     }
     Ok(out)
+}
+
+/// Copies every file under `from` into `to` (folders made as needed). Returns the files copied.
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<usize> {
+    let mut n = 0;
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let ft = e.file_type()?;
+        let dst = to.join(e.file_name());
+        if ft.is_dir() {
+            n += copy_tree(&e.path(), &dst)?;
+        } else if ft.is_file() {
+            std::fs::copy(e.path(), &dst)?;
+            n += 1;
+        }
+    }
+    Ok(n)
 }
 
 fn parse_list<T: std::str::FromStr>(v: Option<&str>, name: &str) -> Result<Vec<T>, String> {
@@ -160,6 +182,16 @@ fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
                 let p = std::fs::canonicalize(p).map_err(|e| format!("--extra-toml {p}: {e}"))?;
                 if !p.is_file() {
                     return Err(format!("--extra-toml {}: not a file", p.display()));
+                }
+                Some(p)
+            }
+            None => None,
+        },
+        seed_home: match opt(args, "--seed-home") {
+            Some(p) => {
+                let p = std::fs::canonicalize(p).map_err(|e| format!("--seed-home {p}: {e}"))?;
+                if !p.is_dir() {
+                    return Err(format!("--seed-home {}: not a folder", p.display()));
                 }
                 Some(p)
             }
@@ -236,6 +268,10 @@ fn launch_args(o: &LaunchOpts, run: &Path) -> Vec<String> {
     }
     if let Some(t) = &o.extra_toml {
         v.push("--extra-toml".into());
+        v.push(t.to_string_lossy().into_owned());
+    }
+    if let Some(t) = &o.seed_home {
+        v.push("--seed-home".into());
         v.push(t.to_string_lossy().into_owned());
     }
     if let Some(d) = &o.dll {
@@ -619,6 +655,14 @@ fn supervise(o: &LaunchOpts, run: &Path) -> i32 {
                     }
                 }
                 Err(e) => log.say(&format!("kmp.toml: cannot read --extra-toml {}: {e}", t.display())),
+            }
+        }
+        if let Some(seed) = &o.seed_home {
+            let per = seed.join(format!("i{k}"));
+            let from = if per.is_dir() { per } else { seed.clone() };
+            match copy_tree(&from, &home) {
+                Ok(n) => log.say(&format!("seed-home: copied {n} file(s) from {} into i{k}/home", from.display())),
+                Err(e) => log.say(&format!("seed-home: {}: {e}", from.display())),
             }
         }
         let second = o.second_copy.contains(&k);
