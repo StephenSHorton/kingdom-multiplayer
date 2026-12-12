@@ -126,6 +126,7 @@ field  opt Assembly-CSharp.dll - UNetRouter _boss
 field  opt Assembly-CSharp.dll - UNetRouter host_hasClientConnected
 field  opt Assembly-CSharp.dll - UNetRouter host_hasClientCaughtUp
 field  opt Assembly-CSharp.dll - UNetRouter client_hasCaughtUp
+field  opt Assembly-CSharp.dll - NetworkBigBoss allowClientApperanceReroll
 method opt Assembly-CSharp.dll - ProgramDirector get_IsClient 0
 # --- M3 test drivers (newgame / move / latehook)
 class  opt Assembly-CSharp.dll - Loader

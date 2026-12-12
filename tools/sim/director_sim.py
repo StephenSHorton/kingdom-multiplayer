@@ -110,6 +110,39 @@ def cal_cfg(e_ref_table, e_N_table):
     return c
 
 
+# E_ref while no card power is measured (Coinfall absent or off): the table fitted before the
+# long-reign refit (a 7-writ hand, commit ee72f46's parent), nights 0..80. The loader plans on
+# it, flat after night 80, until Coinfall's P_card is read (kmp-director config::E_REF_NO_CARD).
+E_REF_NO_CARD_NIGHTS = [
+    0.0, 5.0, 10.064888874500978, 13.8319742142955, 17.17528018572873,
+    22.63962425799813, 28.263895841388653, 34.570817871881644, 41.312245521996175, 48.3480790446874,
+    56.26490889736283, 64.6850979155734, 74.10460446222064, 83.50368959330413, 92.32634741578067,
+    98.67459587593547, 103.97185181621552, 108.71575976803108, 113.17199592815626, 116.81758101284635,
+    120.06319734714351, 122.37532412560758, 124.64902496556344, 127.32527989881106, 132.44551357617974,
+    138.4377517266743, 144.9501698127098, 151.72751189057533, 159.36344833809744, 167.4470113439434,
+    176.5517569468585, 185.80419043026666, 194.77399211384912, 200.22156771039715, 203.77626512291442,
+    206.37572856268807, 208.57246429457913, 209.9254377268464, 210.91725570897754, 210.9648638630281,
+    210.9648638630281, 211.3832292918074, 215.49497412898748, 221.60753086682118, 228.79829236813288,
+    236.4837875436993, 244.87051350357135, 253.5817575564504, 263.09283590560585, 272.6662124973487,
+    281.8552591256805, 286.233769573754, 288.27816691309897, 289.1645009433245, 289.604924124643,
+    289.604924124643, 289.604924124643, 289.604924124643, 289.604924124643, 289.604924124643,
+    290.3317904911239, 296.8360150179556, 304.59516930509886, 312.8830130531434, 321.8038788558115,
+    330.9680562874098, 340.9134431901411, 351.0891967533464, 361.0191446633136, 364.8849296228329,
+    365.650586486547, 365.650586486547, 365.650586486547, 365.650586486547, 365.650586486547,
+    365.650586486547, 365.650586486547, 365.650586486547, 365.650586486547, 365.650586486547,
+    365.650586486547,
+]
+
+
+def no_card_cfg():
+    """A live crew without Coinfall: the CAL config on the no-card E_ref (flat after night 80;
+    the padding makes `e_ref`'s tail slope 0) and a crew that never gets a writ (P_card 0)."""
+    flat = E_REF_NO_CARD_NIGHTS + [E_REF_NO_CARD_NIGHTS[-1]] * (LONG_NIGHTS - NIGHTS)
+    c = cal_cfg(flat, None)
+    c.update(name="NO_CARD", cards=False)
+    return c
+
+
 # ---------------------------------------------------------------- crew model
 CREW = {
     #         income skill, banner focus, gem shift, skip rate, portals per island (draft days)
@@ -376,7 +409,7 @@ def run(cfg, tier, crew, N, k0=None, growth=None, nights=NIGHTS):
         army += 0.55 * inc / 3.0 + max(0.0, to_def - room) * 2.0 / 3.0
         army = min(army, ARMY_CAP * coin_factor(N))
         # draft by day (enters P at the next dawn)
-        if drafts[n] and n > 0:
+        if drafts[n] and n > 0 and cfg.get("cards", True):
             # gates (Banner 3+, statues) met from island 2 in the model; closed once the 7 Crowns
             # are expected to be held
             crowns_open = i >= 1 and crowns_taken < CROWNS

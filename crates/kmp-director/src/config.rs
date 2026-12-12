@@ -345,6 +345,84 @@ pub const E_REF_DEFAULT: [f64; 541] = [
     2959.6526589188597,
 ];
 
+/// `E_ref(n)` for a crew whose card power is not measured (Coinfall absent or off): the table
+/// from before the long-reign refit (commit ee72f46's parent), index = run night, 1..=80. It is
+/// the fit for a 7-writ hand, so it levels off at night 80 instead of following writs kept all
+/// reign. Bit-exact copy of that table. Use [`E_REF_NO_CARD`] (flat after night 80) for lookups.
+pub const E_REF_NO_CARD_NIGHTS: [f64; 81] = [
+    0.0, 5.0, 10.064888874500978, 13.8319742142955,
+    17.17528018572873, 22.63962425799813, 28.263895841388653, 34.570817871881644,
+    41.312245521996175, 48.3480790446874, 56.26490889736283, 64.6850979155734,
+    74.10460446222064, 83.50368959330413, 92.32634741578067, 98.67459587593547,
+    103.97185181621552, 108.71575976803108, 113.17199592815626, 116.81758101284635,
+    120.06319734714351, 122.37532412560758, 124.64902496556344, 127.32527989881106,
+    132.44551357617974, 138.4377517266743, 144.9501698127098, 151.72751189057533,
+    159.36344833809744, 167.4470113439434, 176.5517569468585, 185.80419043026666,
+    194.77399211384912, 200.22156771039715, 203.77626512291442, 206.37572856268807,
+    208.57246429457913, 209.9254377268464, 210.91725570897754, 210.9648638630281,
+    210.9648638630281, 211.3832292918074, 215.49497412898748, 221.60753086682118,
+    228.79829236813288, 236.4837875436993, 244.87051350357135, 253.5817575564504,
+    263.09283590560585, 272.6662124973487, 281.8552591256805, 286.233769573754,
+    288.27816691309897, 289.1645009433245, 289.604924124643, 289.604924124643,
+    289.604924124643, 289.604924124643, 289.604924124643, 289.604924124643,
+    290.3317904911239, 296.8360150179556, 304.59516930509886, 312.8830130531434,
+    321.8038788558115, 330.9680562874098, 340.9134431901411, 351.0891967533464,
+    361.0191446633136, 364.8849296228329, 365.650586486547, 365.650586486547,
+    365.650586486547, 365.650586486547, 365.650586486547, 365.650586486547,
+    365.650586486547, 365.650586486547, 365.650586486547, 365.650586486547,
+    365.650586486547,
+];
+
+/// [`E_REF_NO_CARD_NIGHTS`] padded flat to the long table's length: nights 81..=540 repeat
+/// night 80, so [`e_ref_lookup`]'s tail slope is 0 and E_ref stays flat past night 80 for good
+/// (the lookup before the refit). With `n_cap` 80 the slope `g^(n-1)` stops there too, so a
+/// director whose crew has no measured card power plans past night 80 as it did on night 80.
+pub const E_REF_NO_CARD: [f64; 541] = {
+    let mut t = [E_REF_NO_CARD_NIGHTS[80]; 541];
+    let mut i = 0;
+    while i < E_REF_NO_CARD_NIGHTS.len() {
+        t[i] = E_REF_NO_CARD_NIGHTS[i];
+        i += 1;
+    }
+    t
+};
+
+/// Which `E_ref` curve the live director plans against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ERefCurve {
+    /// No card power measured (Coinfall absent or off): [`E_REF_NO_CARD`], flat after night 80.
+    NoCard,
+    /// Card power measured: [`E_REF_DEFAULT`], the long-reign fit that keeps growing.
+    Long,
+}
+
+impl ERefCurve {
+    /// The curve for a crew: the long table only once card power is actually measured. A crew
+    /// whose `P_card` reads 0 because nothing measures it would otherwise sit on the follow
+    /// floor while `E_ref` keeps climbing, and its threat would grow without bound.
+    pub fn for_card(card_measured: bool) -> ERefCurve {
+        if card_measured {
+            ERefCurve::Long
+        } else {
+            ERefCurve::NoCard
+        }
+    }
+
+    pub fn table(self) -> &'static [f64] {
+        match self {
+            ERefCurve::NoCard => &E_REF_NO_CARD,
+            ERefCurve::Long => &E_REF_DEFAULT,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ERefCurve::NoCard => "no_card",
+            ERefCurve::Long => "long",
+        }
+    }
+}
+
 /// Nights in the last stretch of the E_ref table whose slope continues past its end: one island.
 pub const E_REF_TAIL_SPAN: usize = 18;
 

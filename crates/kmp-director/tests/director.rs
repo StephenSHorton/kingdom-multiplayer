@@ -1,7 +1,7 @@
 //! D2: unit and property tests for the planning code (DIFFICULTY.md §9.3 step 1 and the rules
 //! it lists). Property tests are hand-rolled over seeded grids (no external crates).
 
-use kmp_director::config::{self, e_n_default, tier, DirectorConfig, TierId, E_REF_DEFAULT, LADDER};
+use kmp_director::config::{self, e_n_default, tier, DirectorConfig, ERefCurve, TierId, E_REF_DEFAULT, E_REF_NO_CARD, E_REF_NO_CARD_NIGHTS, LADDER};
 use kmp_director::night::{NightOutcome, NightType, Rhythm, Side};
 use kmp_director::pips::{forecast_pips, tithe_pips, PIP_SIZE};
 use kmp_director::power::{self, Army, Defence, Ema, Rarity};
@@ -297,7 +297,7 @@ fn same_seed_same_plan() {
             let mut ema = Ema::default();
             (1..=60)
                 .map(|n| {
-                    let p = plan_dawn(&cfg, &mut rh, &mut ema, DawnIn { n, players: 3, rampup: 1.0, p_dawn: 10.0 + 3.0 * n as f64, blood: n % 9 == 0, w_v: 2.0 * n as f64 });
+                    let p = plan_dawn(&cfg, &mut rh, &mut ema, DawnIn { n, players: 3, rampup: 1.0, p_dawn: 10.0 + 3.0 * n as f64, blood: n % 9 == 0, w_v: 2.0 * n as f64, card_measured: true });
                     (p.night.night, p.night.side, p.pips, p.night.d.to_bits())
                 })
                 .collect::<Vec<_>>()
@@ -810,12 +810,70 @@ fn e_ref_lookup_keeps_growing_past_the_table() {
     assert!(e(540) > 4.0 * e(90), "{} vs {}", e(540), e(90));
 }
 
+/// While no card power is measured (Coinfall absent or off), the director plans against the
+/// table from before the long-reign refit, flat after night 80; the long table only with
+/// measured card power.
+#[test]
+fn no_card_curve_is_the_old_table_flat_after_night_80() {
+    // bit-exact old values at the nights the old table's report shows
+    assert_eq!(E_REF_NO_CARD_NIGHTS.len(), 81);
+    assert_eq!(E_REF_NO_CARD_NIGHTS[1], 5.0);
+    assert_eq!(E_REF_NO_CARD_NIGHTS[21], 122.37532412560758);
+    assert_eq!(E_REF_NO_CARD_NIGHTS[80], 365.650586486547);
+    assert_eq!(&E_REF_NO_CARD[..81], &E_REF_NO_CARD_NIGHTS[..]);
+    assert!(E_REF_NO_CARD.windows(2).skip(1).all(|w| w[1] >= w[0]), "monotone");
+    let e = |n: u32| config::e_ref_lookup(&E_REF_NO_CARD, n);
+    assert_eq!(e(0), 5.0);
+    for n in [81, 150, 300, 540, 541, 900, 10_000] {
+        assert_eq!(e(n), E_REF_NO_CARD_NIGHTS[80], "flat at night {n}");
+    }
+    // the curve choice
+    assert_eq!(ERefCurve::for_card(false), ERefCurve::NoCard);
+    assert_eq!(ERefCurve::for_card(true), ERefCurve::Long);
+    assert_eq!(ERefCurve::NoCard.table(), &E_REF_NO_CARD[..]);
+    assert_eq!(ERefCurve::Long.table(), &E_REF_DEFAULT[..]);
+}
+
+/// The regression: a crew on the follow floor (P_card 0, nothing measures it) must not see its
+/// threat climb past night 80 on the no-card curve; on the long curve it does (x1.5 at 80,
+/// several times that by night 540).
+#[test]
+fn no_card_threat_stays_flat_past_night_80_on_the_floor() {
+    for t in TierId::ALL {
+        let cfg = DirectorConfig { tier: t, surge_jitter: false, ..DirectorConfig::default() };
+        let s0 = |n: u32, x: &[f64]| threat::target(&cfg, tier(t), x, TargetIn { n, e_n: 1.0, rd: 1.0, p_lag: 50.0 }).t0;
+        let at80 = s0(80, &E_REF_NO_CARD);
+        for n in [81, 120, 300, 540, 900] {
+            assert_eq!(s0(n, &E_REF_NO_CARD), at80, "{t:?} night {n}: flat on the no-card curve");
+        }
+        // the same crew on the long table climbs (the bug this curve fixes)
+        assert!(s0(540, &E_REF_DEFAULT) > 4.0 * at80, "{t:?}: long table at 540 vs no-card at 80");
+        // nights before 80 follow the old table (what master planned before the refit)
+        assert!(s0(40, &E_REF_NO_CARD) < at80);
+    }
+}
+
+/// plan_dawn picks the curve from `card_measured`.
+#[test]
+fn plan_dawn_uses_the_no_card_curve_without_measured_card_power() {
+    let cfg = DirectorConfig::default();
+    let plan = |n: u32, card_measured: bool| {
+        let mut rh = Rhythm::new(&cfg, tier(cfg.tier));
+        let mut ema = Ema::default();
+        plan_dawn(&cfg, &mut rh, &mut ema, DawnIn { n, players: 2, rampup: 1.0, p_dawn: 60.0, blood: false, w_v: 20.0, card_measured })
+    };
+    assert_eq!(plan(300, false).target.e, E_REF_NO_CARD_NIGHTS[80]);
+    assert_eq!(plan(300, true).target.e, config::e_ref_lookup(&E_REF_DEFAULT, 300));
+    assert_eq!(plan(80, false).target.t0, plan(540, false).target.t0);
+    assert!(plan(540, true).target.t0 > plan(80, false).target.t0);
+}
+
 #[test]
 fn plan_dawn_forecast() {
     let cfg = DirectorConfig::default();
     let mut rh = Rhythm::new(&cfg, tier(cfg.tier));
     let mut ema = Ema::default();
-    let p = plan_dawn(&cfg, &mut rh, &mut ema, DawnIn { n: 10, players: 2, rampup: 1.0, p_dawn: 60.0, blood: false, w_v: 20.0 });
+    let p = plan_dawn(&cfg, &mut rh, &mut ema, DawnIn { n: 10, players: 2, rampup: 1.0, p_dawn: 60.0, blood: false, w_v: 20.0, card_measured: true });
     let want = forecast_pips(p.night.t / (60.0 * cfg.par));
     assert_eq!(p.pips, want);
     assert_eq!(p.target.e, E_REF_DEFAULT[10]);
@@ -825,7 +883,7 @@ fn plan_dawn_forecast() {
     let cfg = DirectorConfig { surge_jitter: false, ..DirectorConfig::default() };
     let mut rh = Rhythm::new(&cfg, tier(cfg.tier));
     let mut ema = Ema::default();
-    let x = DawnIn { n: 10, players: 2, rampup: 1.0, p_dawn: 60.0, blood: false, w_v: 20.0 };
+    let x = DawnIn { n: 10, players: 2, rampup: 1.0, p_dawn: 60.0, blood: false, w_v: 20.0, card_measured: true };
     let t0 = plan_dawn(&cfg, &mut rh.clone(), &mut ema.clone(), x).target.t0;
     rh.bank = cfg.bank_surge_at * t0; // bank-triggered Surge tonight
     let p = plan_dawn(&cfg, &mut rh, &mut ema, x);

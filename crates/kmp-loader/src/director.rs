@@ -39,7 +39,7 @@ use crate::ctl::{self, Command};
 use crate::il2cpp::{Ptr, Runtime};
 use crate::json::Json;
 use crate::win::tick_ms;
-use kmp_director::config::{DirectorConfig, TierId};
+use kmp_director::config::{DirectorConfig, ERefCurve, TierId};
 use kmp_director::night::{NightOutcome, NightType, Rhythm};
 use kmp_director::power::{Army, Defence, Ema, Power};
 use kmp_director::purchase::{Action, Axis, AxisShares, Kind, PurchaseIn, PurchasePlan};
@@ -328,6 +328,9 @@ pub struct NightIn {
     pub players: u32,
     pub rampup: f64,
     pub power: Power,
+    /// Whether `power.card` was measured (Coinfall on and read). Without it the director plans
+    /// against the no-card `E_ref` curve (flat after night 80), never the long-reign table.
+    pub card_measured: bool,
     pub blood: bool,
     /// The vanilla wave (all sides), by kind.
     pub vanilla: Vec<(Kind, u32)>,
@@ -348,7 +351,7 @@ pub fn plan_night(cfg: &DirectorConfig, rhythm: &mut Rhythm, ema: &mut Ema, x: &
         cfg,
         rhythm,
         ema,
-        kmp_director::DawnIn { n: x.n, players: x.players, rampup: x.rampup, p_dawn: x.power.total(), blood: x.blood, w_v: w_v(&x.vanilla) },
+        kmp_director::DawnIn { n: x.n, players: x.players, rampup: x.rampup, p_dawn: x.power.total(), blood: x.blood, w_v: w_v(&x.vanilla), card_measured: x.card_measured },
     );
     let t = kmp_director::config::tier(cfg.tier);
     let p = kmp_director::purchase::plan_purchases(&PurchaseIn {
@@ -749,6 +752,8 @@ unsafe fn has_authority(rt: &Runtime) -> bool {
 
 struct Measured {
     power: Power,
+    /// Whether `power.card` is a reading of Coinfall's writs ([`card_power`]) and not just 0.
+    card_measured: bool,
     army: Army,
     def: Defence,
     archers_pts: f64,
@@ -769,6 +774,14 @@ unsafe fn levels_of_set(rt: &Runtime, k: Ptr, field: &str) -> Option<Vec<u8>> {
 
 unsafe fn live_count(rt: &Runtime, class: &str) -> u32 {
     crate::rules::find_objects(rt, class).len() as u32
+}
+
+/// Coinfall's `P_card` read now: the writs held, weighed (AUGMENTS §2.7). `None` = not measured,
+/// which is every campaign today: Coinfall has no runtime in the loader yet (its hooks are C4),
+/// so there is nothing to read. Return `Some` only for a real reading with Coinfall on (0 writs
+/// held is `Some(0.0)`): it moves the campaign from the no-card `E_ref` table to the long one.
+unsafe fn card_power(_rt: &Runtime) -> Option<f64> {
+    None
 }
 
 /// DIFFICULTY §3.3 `P_army + P_def` read now (host or solo), plus the D4 completeness probes:
@@ -793,7 +806,8 @@ unsafe fn measure(rt: &Runtime) -> Measured {
     let def = Defence { wall_levels: walls.clone(), ballistas: live_count(rt, "Ballista"), catapults: live_count(rt, "Catapult"), tower_levels: towers.clone() };
     let walls_pts: f64 = walls.iter().map(|l| kmp_director::power::wall_points(*l)).sum();
     let towers_pts: f64 = towers.iter().map(|l| 2.0 * *l as f64).sum();
-    let power = Power { card: 0.0, army: kmp_director::power::p_army(&army), def: kmp_director::power::p_def(&def), steed: 0.0 };
+    let card = card_power(rt);
+    let power = Power { card: card.unwrap_or(0.0), army: kmp_director::power::p_army(&army), def: kmp_director::power::p_def(&def), steed: 0.0 };
     let snap = Snap {
         units: vec![
             ("archers", army.archers),
@@ -813,7 +827,7 @@ unsafe fn measure(rt: &Runtime) -> Measured {
         .with("workers_set", army.builders)
         .with("workers_live", live_count(rt, "Worker"))
         .with("tower_hp", "none in this build: the tower term is levels only (DIRECTOR-D1 2.2)");
-    Measured { power, army, def, archers_pts: army.archers as f64, towers_pts, walls_pts, snap, probes }
+    Measured { power, card_measured: card.is_some(), army, def, archers_pts: army.archers as f64, towers_pts, walls_pts, snap, probes }
 }
 
 fn army_json(a: &Army) -> Json {
@@ -1648,7 +1662,7 @@ fn freeze(st: &mut State, s: &Settings, n: u32, how: &'static str, w: (&str, usi
     let vanilla_bodies: u32 = vanilla.iter().map(|v| v.1).sum();
     let room = cfg.entity_cap.saturating_sub(inp.live + vanilla_bodies);
     let shares = axis_shares(inp.m.archers_pts, inp.m.towers_pts, inp.m.walls_pts, inp.m.power.army - inp.m.archers_pts, inp.p_used.total());
-    let x = NightIn { n, players: inp.players, rampup: inp.rampup, power: inp.p_used, blood, vanilla: vanilla.clone(), seen: c.seen.clone(), entity_room: room, shares, weight_override: inp.weight_override.clone() };
+    let x = NightIn { n, players: inp.players, rampup: inp.rampup, power: inp.p_used, card_measured: inp.m.card_measured, blood, vanilla: vanilla.clone(), seen: c.seen.clone(), entity_room: room, shares, weight_override: inp.weight_override.clone() };
     c.pre = Some((c.rhythm.clone(), c.ema));
     let (dawn, purch) = plan_night(&cfg, &mut c.rhythm, &mut c.ema, &x);
     let applied = apply_routes(&purch, |k| route_ok(k, &inp.weight_override));
@@ -1679,6 +1693,8 @@ fn freeze(st: &mut State, s: &Settings, n: u32, how: &'static str, w: (&str, usi
         .with("measured", power_json(&inp.m.power))
         .with("forced_P", st.force_power.map(fin))
         .with("P_card", fin(inp.p_used.card))
+        .with("card_measured", inp.m.card_measured)
+        .with("E_ref_curve", ERefCurve::for_card(inp.m.card_measured).as_str())
         .with("P_army", fin(inp.p_used.army))
         .with("P_def", fin(inp.p_used.def))
         .with("P_steed", fin(inp.p_used.steed))
@@ -2339,7 +2355,7 @@ pub fn wavecalc(args: &Json) -> Json {
         let vanilla_bodies: u32 = vk.iter().map(|v| v.1).sum();
         let room = cfg.entity_cap.saturating_sub(inp.live + vanilla_bodies);
         let shares = axis_shares(inp.m.archers_pts, inp.m.towers_pts, inp.m.walls_pts, inp.m.power.army - inp.m.archers_pts, inp.p_used.total());
-        let x = NightIn { n, players: inp.players, rampup: inp.rampup, power: inp.p_used, blood: w.wtype == 2, vanilla: vk.clone(), seen: c.seen.clone(), entity_room: room, shares, weight_override: inp.weight_override.clone() };
+        let x = NightIn { n, players: inp.players, rampup: inp.rampup, power: inp.p_used, card_measured: inp.m.card_measured, blood: w.wtype == 2, vanilla: vk.clone(), seen: c.seen.clone(), entity_room: room, shares, weight_override: inp.weight_override.clone() };
         let (dawn, purch) = plan_night(&cfg, &mut rhythm, &mut ema, &x);
         let applied = apply_routes(&purch, |k| route_ok(k, &inp.weight_override));
         Json::obj()
@@ -2354,7 +2370,10 @@ pub fn wavecalc(args: &Json) -> Json {
             .with("W_v", fin(dawn.night.w_v))
             .with("P", fin(inp.p_used.total()))
             .with("E", fin(dawn.target.e))
+            .with("E_ref_curve", ERefCurve::for_card(inp.m.card_measured).as_str())
+            .with("S_tier", fin(dawn.target.s_tier))
             .with("follow", fin(dawn.target.follow))
+            .with("T0", fin(dawn.night.t0))
             .with("T", fin(dawn.night.t))
             .with("night_type", dawn.night.night.as_str())
             .with("D", fin(dawn.night.d))
@@ -2599,6 +2618,7 @@ mod tests {
             players: 1,
             rampup: 1.0,
             power: Power { card: 0.0, army: 6.0, def: 4.0, steed: 0.0 },
+            card_measured: false,
             blood: false,
             vanilla: vec![(Kind::TrollWeak, 8)],
             seen: vec![],
@@ -2617,5 +2637,37 @@ mod tests {
         assert!(d1.night.t > w_v(&x.vanilla), "night 12 asks for more than 8 greedlings");
         assert!(p1.purchases.iter().any(|p| p.action == Action::Append), "the top-up buys bodies");
         assert!(p1.purchases.iter().all(|p| !matches!(p.kind, Kind::Crusher | Kind::Knight | Kind::Archer | Kind::Lurker) || p.action != Action::Append), "zero-weight kinds are never appended");
+    }
+
+    /// Coinfall absent (no measured card power): the live plan reads the no-card `E_ref` curve,
+    /// so a late night plans as night 80 did; with measured card power it reads the long table.
+    #[test]
+    fn plan_night_without_card_power_stays_on_the_flat_curve() {
+        let s = Settings::default();
+        let cfg = cfg_for(&s, TierId::Dusk, 0x1234);
+        let t = kmp_director::config::tier(TierId::Dusk);
+        let plan = |n: u32, card_measured: bool| {
+            let x = NightIn {
+                n,
+                players: 1,
+                rampup: 1.0,
+                power: Power { card: 0.0, army: 6.0, def: 4.0, steed: 0.0 },
+                card_measured,
+                blood: false,
+                vanilla: vec![(Kind::TrollWeak, 8)],
+                seen: vec![],
+                entity_room: 150,
+                shares: axis_shares(4.0, 0.0, 4.0, 2.0, 10.0),
+                weight_override: vec![],
+            };
+            let (mut r, mut e) = (Rhythm::new(&cfg, t), Ema::default());
+            plan_night(&cfg, &mut r, &mut e, &x).0
+        };
+        let at80 = plan(80, false);
+        assert_eq!(at80.target.e, kmp_director::config::E_REF_NO_CARD_NIGHTS[80] * kmp_director::config::e_n_default(1));
+        for n in [81, 160, 300, 540] {
+            assert_eq!(plan(n, false).target.t0, at80.target.t0, "night {n}");
+        }
+        assert!(plan(540, true).target.t0 > 4.0 * at80.target.t0, "the long table keeps climbing");
     }
 }

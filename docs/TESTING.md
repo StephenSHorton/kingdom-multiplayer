@@ -121,7 +121,7 @@ M3 co-op commands (registered by `coop.rs` when the seam hooks are installed; de
 
 | cmd | thread | what |
 |---|---|---|
-| `newgame` `{biome?, change?, skin?}` | main | at biome select: presses select until the campaign runs. On a joiner it passes the skin select (`skin` = right-steps first) and is done when the selector closes: a joiner stays in ProgramDirector `JoiningGame` for its whole session (vanilla) |
+| `newgame` `{biome?, change?, skin?}` | main | at biome select: presses select until the campaign runs. On a joiner it passes the skin select (`skin` = right-steps first) and is done when the selector closes, or 3 s after the catch-up when the host offers no skin select (log `newgame done: the host offers this joiner no skin select`; slot 1 of a campaign that already has a P2 look, loaded with the save or picked earlier in the same session): a joiner stays in ProgramDirector `JoiningGame` for its whole session (vanilla) |
 | `host` `{port}` | main | kmp-net host on 127.0.0.1:port; the game becomes host without a Steam lobby |
 | `join` `{port}` | main | kmp-net client to 127.0.0.1:port; the game joins through its own lobby-entered path |
 | `move` `{dx or x, speed?, ms?}` | main | walks the local monarch |
@@ -235,6 +235,9 @@ See STATUS.md, M2 notes, for the measured figures.
 
 `python -I tools/rig/drive.py <cmd>` talks to the instances of the current run (ports 47100+i).
 - `join N [--skin-offset K] [--host-loaded]`: newgame on every instance (`--host-loaded`: instance 0 booted a seeded save, so only clients), host on 0 at port 47300, then joins 1..N-1 one at a time, waiting for each catch-up, skin select and "slot k caught up".
+- `rejoin`: after `join 3` on a fresh host: i1 leaves, then i2 (the last client), then both join again. Slot 1 is told there is no skin select (its look is in the campaign); slot 2 must get its select again.
+- `refusals [K] [--host-loaded]`: a joiner refused K times in one process, then a matching join. Launch `--count 3 --stamp 2:other`: i2 is the mismatched host (port 47301), i0 the matching one; i1's skin select must be done within 30 s of its catch-up. On a fresh host it must be a real select, with `--host-loaded` (a saved campaign with a P2 look) the "no skin select" ending; the other ending fails. For refusals by the same host that then accepts (packs, after the welcome), use `packs 3` on a fresh prefix.
+- Profiles keep their save between runs: a `--profile-prefix` used before boots i0 into its saved campaign, where slot 1 gets no skin select. Use a new prefix (or delete `profiles/<prefix>N`) for a fresh host. Before driving or killing a run, check that `rig/current` is the run your own launch printed: a launch fails after 60 s while another agent holds the rig.
 - `cmd I '<json>'`: one ctl request. `players [N]`: per instance, every slot's x / coins / model / steed type@object. `counts [N]`: Player.log exceptions, "already in pool", "no object with that ID", "Failed to call remote", "Denied incoming", kmp ERROR lines.
 - `twopc` / `twopc-play`: two copies per PC on one rig (docs/design/TWO-COPIES-PER-PC.md). Launch with
   `kmp-rig launch --count 4 --max-players 4 --second-copy 1,3 --local-ports 47391,47391,47392,47392 --profile-prefix twopc`.
