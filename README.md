@@ -8,10 +8,12 @@ It is a native `version.dll` proxy (Rust, no dependencies) that loads with the g
 classes and methods by name at runtime, and keeps the game's own replication. It adds its own
 transport, session and router layer underneath it so that more than one remote player can join.
 
-> **Status: 0.1.0 release candidate, not published.** N-player sessions, the rules below and the
-> Steam lobby flow are built and tested with several game copies on one PC (up to 12 players
-> joined and walking, gameplay up to 6). A real join between two Steam accounts on two PCs has
-> **not been tested yet**; see [Known limitations](#known-limitations).
+> **Status: 0.1.1, early testing.** N-player sessions, the rules below and the Steam lobby flow
+> are built and tested with several game copies on one PC (up to 12 players joined and walking,
+> gameplay up to 6). Two players on two PCs over Steam were tested on 2026-12-11 (join, play,
+> leave, rejoin). Three or more players over Steam are not tested yet; see
+> [Known limitations](#known-limitations). Install from the
+> [latest release](https://github.com/StephenSHorton/kingdom-multiplayer/releases/latest).
 
 **AI-assisted.** This project was written with AI assistance (Anthropic's Claude).
 **Unofficial:** not affiliated with or endorsed by Raw Fury, Fury Studios, noio or Coatsink.
