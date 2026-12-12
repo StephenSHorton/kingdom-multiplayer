@@ -1,0 +1,28 @@
+# Coinfall writ #134 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "deep_breath"
+number = 134
+name = "Deep Breath"
+tier = "gem"
+scope = "personal"
+banner = "saddle"
+text = "Your steed tires a fifth slower, walking or running."
+set = "launch"
+seals = "endless"
+fade = 0.6
+
+[effect_1]
+verb = "field_mul"
+class = "Steed"
+field = "walkStaminaRate"
+value = 0.8
+reapply = "Player.Ride"
+cap = "steed_walk_stamina"
+
+[effect_2]
+verb = "field_mul"
+class = "Steed"
+field = "runStaminaRate"
+value = 0.8
+reapply = "Player.Ride"
+cap = "steed_run_stamina"

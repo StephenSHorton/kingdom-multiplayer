@@ -120,16 +120,16 @@ D = clamp(T − W_v,  q_floor · T,  D_max)          // what the director spends
 
 | Term | Meaning | Default |
 |---|---|---|
-| `e_N(N)` | The one headcount curve (§3.3), the same as on E, so N cancels in T/E and pressure is equal across crew sizes. `W_v` carries `rules.rs`' per-category factors on vanilla bodies; the director only tops up to T. Replaces the old `Nf` on T and the separate `solo` 0.85 (now `e_N(1)` = 0.72). | fitted (DIFFICULTY-SIM) |
+| `e_N(N)` | The one headcount curve (§3.3), the same as on E, so N cancels in T/E and pressure is equal across crew sizes. `W_v` carries `rules.rs`' per-category factors on vanilla bodies; the director only tops up to T. Replaces the old `Nf` on T and the separate `solo` 0.85 (now `e_N(1)` = 0.69). | fitted (DIFFICULTY-SIM) |
 | `Rd(d)` | `max(GetWaveRampupMultiplier(multiplierDay), rd_floor)`. Eases the first nights after each landing, without vanilla's 0.2 dip. Writs and most of the army sail along, so standing power drops only about 25% at a landing; 0.6 over-eased (DIFFICULTY-SIM). | `rd_floor` 0.8 |
-| `n` | **Run nights survived** (the clock for the whole run), capped at `n_cap`. It is not days on the current island. | `n_cap` 150 |
-| `S_tier(n)` | `κ · E_ref(n) · g[tier]^(n−1)`: the expected power of the reference crew times the step's pressure slope. `g` is pure slope; there is no `speed` term. | `κ` 1.10 credits per expected power point |
+| `n` | **Run nights survived** (the clock for the whole run). It is not days on the current island. The pressure slope `g^(n−1)` stops at `n_cap`; `E_ref(n)` does not (a long reign keeps gaining writs, AUGMENTS §2.5). | `n_cap` 80 (was 150; see DIFFICULTY-SIM long reigns) |
+| `S_tier(n)` | `κ · E_ref(n) · g[tier]^(min(n, n_cap)−1)`: the expected power of the reference crew times the step's pressure slope. `g` is pure slope; there is no `speed` term. | `κ` 1.10 credits per expected power point |
 | `follow` | The power term (§3.3) | |
 | `m_night` | Night type (§4.1) | |
 | `q_floor` | The director always buys at least this much quality, even on blood moons where `W_v ≥ T`. It spends that as conversions, never removing enemies. | 0.15 |
 | `D_max` | Guard against a bad `W_v` read | 3·T |
 
-**Why run nights, not island days.** Cards, army and walls carry over when the crew sails. If the schedule ran on days on the island (Model 1's `d_eff` with a small per-island step), threat would fall by about ×8 at each landing while power stayed. Using `n` keeps T continuous across a voyage. When vanilla's own wave restarts small on a new island, `W_v` drops and the director simply tops up more. `Rd` gives a short, bounded ease after landing. `n_cap` stays below where vanilla curves fall off (DIFF-LEVERS §5, day 160-250).
+**Why run nights, not island days.** Cards, army and walls carry over when the crew sails. If the schedule ran on days on the island (Model 1's `d_eff` with a small per-island step), threat would fall by about ×8 at each landing while power stayed. Using `n` keeps T continuous across a voyage. When vanilla's own wave restarts small on a new island, `W_v` drops and the director simply tops up more. `Rd` gives a short, bounded ease after landing. `n_cap` (80) stops only the pressure slope `g`: it stays below where vanilla curves fall off (DIFF-LEVERS §5, day 160-250), and past it threat follows `E_ref`, which keeps growing because writs are kept for the whole reign (DIFFICULTY-SIM long reigns).
 
 ### 3.3 Power and follow
 
@@ -162,7 +162,7 @@ The response is asymmetric:
 
 **Count each power once.** A card's `power_weight` covers only the part of its effect that `P_army`, `P_def` and `P_steed` can't see (stat buffs, abilities, rule changes). A card that grants five archers has weight 0 for those archers, because `P_army` already counts them. This is the single channel the printed threat (§3.4) comes from, so no card is taxed twice.
 
-`E_ref` is a table fitted from tier-0 reference-crew telemetry (§9). Until then it is the sim's fitted table in [DIFFICULTY-SIM.md](DIFFICULTY-SIM.md) (about 5 / 65 / 122 / 186 / 245 / 297 / 366 at nights 1 / 11 / 21 / 31 / 46 / 61 / 80, flat after 80). The old `20 · 1.05^n` sat about 1.7-2.2× below a plain crew's P on nights 10-30, which pinned the rubber band by night 11. `e_N(N) = 1 + 0.23·(N−2)` for N ≥ 2 and 0.72 solo, fitted from the sim's crew model (N personal writs per draft, one kingdom writ, income about √N). It expects the extra picks and builders more players bring, and the same curve is on T, so headcount is counted once and cancels.
+`E_ref` is a table fitted from tier-0 reference-crew telemetry (§9). Until then it is the sim's fitted table in [DIFFICULTY-SIM.md](DIFFICULTY-SIM.md) (fitted over a 30-island reign with every writ kept: nights 0-540, about 380 / 779 / 1387 / 1921 / 2960 at the ends of islands 3 / 6 / 12 / 18 / 30, then growing at the slope of its last island; it was a night 1-80 table, flat after 80, which read every long reign as a high roll). The old `20 · 1.05^n` sat about 1.7-2.2× below a plain crew's P on nights 10-30, which pinned the rubber band by night 11. `e_N(N) = 1 + 0.23·(N−2)` for N ≥ 2 and 0.69 solo, fitted from the sim's crew model (N personal writs per draft, one kingdom writ, income about √N). It expects the extra picks and builders more players bring, and the same curve is on T, so headcount is counted once and cancels.
 
 ### 3.4 What each writ gives the director (interface with AUGMENTS)
 
@@ -219,18 +219,18 @@ From [DIFFICULTY-SIM.md](DIFFICULTY-SIM.md) (`python -I tools/sim/director_sim.p
 |---|---|---|---|---|---|---|
 | 10 | 1.16 | 1.17 | 1.18 | 1.26 | 1.27 | 1.34 |
 | 20 | 1.11 | 1.14 | 1.16 | 1.22 | 1.23 | 1.28 |
-| 30 | 1.33 | 1.39 | 1.43 | 1.56 | 1.58 | 1.68 |
-| 45 | 1.36 | 1.46 | 1.52 | 1.66 | 1.70 | 1.80 |
-| 60 | 1.44 | 1.60 | 1.69 | 1.87 | 1.94 | 2.06 |
-| worst fought night, n 41-60 | 1.80 | 2.00 | 2.12 | 2.20 | 2.25 | 2.40 |
-| first standard night at 2.0 | > 80 | > 80 | > 80 | 78 | 67 | 60 |
-| **first fought night at 2.0** (ref / strong) | > 80 / > 80 | 60 / > 80 | 60 / 78 | 43 / 62 | 43 / 61 | 25 / 50 |
+| 30 | 1.32 | 1.38 | 1.42 | 1.53 | 1.55 | 1.64 |
+| 45 | 1.35 | 1.45 | 1.51 | 1.63 | 1.67 | 1.75 |
+| 60 | 1.47 | 1.62 | 1.71 | 1.85 | 1.92 | 2.01 |
+| worst fought night, n 41-60 | 1.83 | 2.02 | 2.13 | 2.16 | 2.23 | 2.34 |
+| first standard night at 2.0 | > 80 | > 80 | > 80 | 78 | 78 | 60 |
+| **first fought night at 2.0** (ref / strong) | > 80 / > 80 | 60 / > 80 | 60 / 78 | 43 / 68 | 43 / 61 | 25 / 53 |
 
 **Under any-crown loss the fought night decides**: a Surge or blood moon is where a crown goes. The lose line is therefore read on the worst fought night, not on the standard-night value.
 
 Read with the crew profiles:
 - A **weak** crew (r 0.55-0.75) peaks over 2.0 on its first blood moon at Dusk and reaches 2.0 on standard nights by night 24. It loses early.
-- A **strong** crew (r about 1.2) sits about 10% under the reference. At Last Light its first fought night at 2.0 is night 50.
+- A **strong** crew (r about 1.2) sits about 10% under the reference. At Last Light its first fought night at 2.0 is night 53.
 - A **high-roll** crew (r about 1.5, past the knee at times) sits about 17% under the reference and still climbs from about 0.9 to 1.2 at Dusk.
 - Island 2 onward reads higher than island 1: each landing resets the defence, while threat (on `n`) does not reset. The five nights after a landing are eased by `Rd`.
 - Surge and blood-moon nights peak at about 1.3× these values. How spiky Surges should be is the first playtest question (AUGMENTS §7 Q15; the DIFFICULTY-SIM variants table shows `surge_spend` 0.4 and 0.6).
@@ -421,7 +421,7 @@ The steps cycle through slope, quality, economy, behaviour and endgame, so no si
    - **Live Greed**: director appends are bounded by `entity_cap` only. Credits `cap_total` removes from the vanilla counts stay in `D` and are spent in §3.5 order (new kinds and elites first, then appends), so they can still become bodies. Only credits past `entity_cap` turn into elites alone. `D_max` guards the director's own spend. Wave size is open (AUGMENTS §7 Q16).
 3. **Gates.**
    - `rules.rs` acts in a session (N ≥ 2, caught up).
-   - The director runs whenever `[director].enabled` is on and a Coinfall campaign is live, including solo (`e_N(1)` = 0.72).
+   - The director runs whenever `[director].enabled` is on and a Coinfall campaign is live, including solo (`e_N(1)` = 0.69).
    - **The player-count factor is a core service** (ECOSYSTEM §2.2, step R4a), usable solo. The core `players` service gives N (1 in solo, the session's caught-up count once the multiplayer mod is loaded) and the per-category vanilla factor `Nf_c(N)` = `min(1 + rate_c·(N−2), max_multiplier)` from the `[difficulty]` config (RULES §4), which is 1.0 at N = 1 or when `[difficulty].enabled = false`. Today's `rules.rs` maths moves there unchanged.
    - **One applier of the vanilla count product.** With the director off, `coop-rules` applies `Nf_c` in its `AddEnemies` prefix as today. With the director on, the director's `AddEnemies` prefix applies the whole capped product `rampup × min(dial × Nf_c × tier_volume, cap_total)`, reading `Nf_c` from the core service, and `coop-rules` skips its own multiply for that call, so `Nf` is never applied twice. The director also reads `Nf_c` for the blend above, and keeps `e_N` as its own curve. It needs neither `coop-rules` nor the multiplayer mod.
    - `[difficulty].enabled = false` makes the core `Nf_c` 1.0 (vanilla bodies only). The director's `e_N` keeps working, so the director tops up more.
@@ -454,7 +454,7 @@ enabled = true
 tier = 0              # 0 Dusk .. 5 Last Light, locked at campaign creation, stored in the sidecar
 kappa = 1.10          # credits per expected power point (replaces c0)
 par = 0.8             # pressure index anchor, credits per standing power point
-n_cap = 150
+n_cap = 80
 rd_floor = 0.8
 q_floor = 0.15
 k_dn = 0.25
@@ -474,7 +474,7 @@ seed = 0              # 0 = derive from the campaign seed
 # [director.costs]     per kind, variant and modifier
 # [director.power]     P weights
 # [director.e_ref]     n -> E table (DIFFICULTY-SIM fit until telemetry)
-# [director.e_n]       N -> e_N table (default 1 + 0.23(N-2), 0.72 solo)
+# [director.e_n]       N -> e_N table (default 1 + 0.23(N-2), 0.69 solo)
 # [director.kinds.<id>] intro_n, weight, stats
 ```
 
@@ -548,7 +548,7 @@ The sim fits numbers; only people judge whether it is fun.
 | Threat collapsing after sailing | schedule clock is run nights `n`, with `Rd` floored |
 | Multipliers compounding | `cap_total` on the whole product; `D_max`; `entity_cap` |
 | Bosses stuck at 1 by rounding | seeded remainder roll |
-| Vanilla curves falling late | `n_cap`; `targetDay` never accelerated past the vanilla falloff |
+| Vanilla curves falling late | `n_cap` stops the slope `g` at night 80; `targetDay` never accelerated past the vanilla falloff; past night 80 threat grows only with `E_ref` |
 | Mid-night changes | plan frozen at dawn; only a Greedmark director event re-plans, by day |
 | "Why did we lose?" | forecast, first contact, recoloured elites, Tithe pips on every writ, `director.jsonl` |
 | Route B failing | Route A fallback, then the base kind with a refund (`degraded`) |

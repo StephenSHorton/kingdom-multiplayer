@@ -73,10 +73,12 @@ pub fn follow(cfg: &DirectorConfig, t: &Tier, r: f64) -> (f64, Branch) {
     }
 }
 
-/// `S_tier(n) = kappa * E_ref(min(n, n_cap)) * g^(min(n, n_cap) - 1)`.
+/// `S_tier(n) = kappa * E_ref(n) * g^(min(n, n_cap) - 1)`. Only the pressure slope stops at
+/// `n_cap`: expected power keeps growing in a long reign (Coinfall keeps every writ), and the
+/// spine follows it.
 pub fn s_tier(cfg: &DirectorConfig, t: &Tier, e_ref: &[f64], n: u32) -> f64 {
-    let n = n.min(cfg.n_cap);
-    cfg.kappa * e_ref_lookup(e_ref, n) * t.g.powf(n as f64 - 1.0)
+    let nc = n.min(cfg.n_cap);
+    cfg.kappa * e_ref_lookup(e_ref, n) * t.g.powf(nc as f64 - 1.0)
 }
 
 /// `Rd = max(rampup, rd_floor)`; `rampup` is vanilla's `GetWaveRampupMultiplier(multiplierDay)`.
@@ -84,8 +86,8 @@ pub fn rd(cfg: &DirectorConfig, rampup: f64) -> f64 {
     rampup.max(cfg.rd_floor)
 }
 
-/// Expected power `E = E_ref(n) * e_N` (§3.3). `n` is not capped here: the table is flat past
-/// its end, which is where the sim reads it.
+/// Expected power `E = E_ref(n) * e_N` (§3.3). `n` is not capped: past the table's end E_ref
+/// keeps growing at the slope of its last island.
 pub fn expected_power(e_ref: &[f64], n: u32, e_n: f64) -> f64 {
     e_ref_lookup(e_ref, n) * e_n
 }

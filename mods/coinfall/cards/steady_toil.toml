@@ -1,0 +1,20 @@
+# Coinfall writ #133 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "steady_toil"
+number = 133
+name = "Steady Toil"
+tier = "gem"
+scope = "kingdom"
+banner = "bastion"
+text = "Builders work a steady fifth faster."
+set = "launch"
+seals = "endless"
+fade = 0.5
+
+[effect_1]
+verb = "field_mul"
+class = "Worker"
+field = "workSpeedMultiplier"
+value = 1.2
+reapply = ["OnEnable", "Character.Promote"]
+cap = "worker_work_speed"

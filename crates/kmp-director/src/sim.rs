@@ -13,6 +13,9 @@ use crate::threat::{self, Branch, Category, HeadcountRules, TargetIn};
 
 pub const NIGHTS: u32 = 80;
 pub const ISLAND_LEN: u32 = 18;
+/// Long reigns (Coinfall keeps every writ, AUGMENTS §2.5): the E_ref fit runs 30 islands.
+pub const LONG_ISLANDS: u32 = 30;
+pub const LONG_NIGHTS: u32 = LONG_ISLANDS * ISLAND_LEN;
 pub const NS: [u32; 5] = [1, 2, 4, 6, 8];
 pub const LOSE_LINE: f64 = 2.0;
 pub const CHECK_NIGHTS: [u32; 7] = [1, 10, 20, 30, 45, 60, 80];
@@ -206,10 +209,10 @@ fn tier_odds(island: u32, opening: bool) -> (f64, f64) {
     }
 }
 
-fn draft_days(crew: Crew) -> Vec<bool> {
+fn draft_days(crew: Crew, nights: u32) -> Vec<bool> {
     let cp = crew.profile();
-    let mut plan = vec![0u32; NIGHTS as usize + 1];
-    for n in 1..=NIGHTS {
+    let mut plan = vec![0u32; nights as usize + 1];
+    for n in 1..=nights {
         let (_, d) = island_day(n);
         let mut owed = 0;
         if d == 1 {
@@ -226,9 +229,9 @@ fn draft_days(crew: Crew) -> Vec<bool> {
         }
         plan[n as usize] = owed;
     }
-    let mut out = vec![false; NIGHTS as usize + 1];
+    let mut out = vec![false; nights as usize + 1];
     let (mut queue, mut since) = (0u32, 0u32);
-    for n in 1..=NIGHTS {
+    for n in 1..=nights {
         let (_, d) = island_day(n);
         if d == 1 {
             since = 0;
@@ -247,6 +250,12 @@ fn draft_days(crew: Crew) -> Vec<bool> {
     }
     out
 }
+
+/// Real limits a long reign meets (the Python `ARMY_CAP`, `KC_INCOME_CAP`, `CROWNS`): unit
+/// counts stop the army, writ income perks stop at 25 writs, and the pack has 7 unique Crowns.
+pub const ARMY_CAP: f64 = 150.0;
+pub const KC_INCOME_CAP: usize = 25;
+pub const CROWNS: f64 = 7.0;
 
 fn expected_weight(crew: Crew, island: u32, opening: bool, crowns_open: bool) -> f64 {
     let (gem, mut crown) = tier_odds(island, opening);
@@ -292,14 +301,20 @@ fn ramp_vanilla(n: u32) -> f64 {
     0.2 + 0.8 * ((d - 1) as f64 / 5.0).min(1.0)
 }
 
-/// One run (the Python `run`, with `k0` = par).
+/// One run (the Python `run`, with `k0` = par), the report's 80 nights.
 pub fn run(cfg: &SimCfg, tier: usize, crew: Crew, players: u32, growth: f64) -> Vec<Row> {
+    run_nights(cfg, tier, crew, players, growth, NIGHTS)
+}
+
+/// One run of `nights` nights.
+pub fn run_nights(cfg: &SimCfg, tier: usize, crew: Crew, players: u32, growth: f64, nights: u32) -> Vec<Row> {
     let cp = crew.profile();
     let t = &cfg.tiers[tier];
     let dc = &cfg.dc;
     let k0 = dc.par;
-    let drafts = draft_days(crew);
+    let drafts = draft_days(crew, nights);
     let (mut army, mut dfn) = (3.0f64, 2.0f64);
+    let mut crowns_taken = 0.0f64;
     let np = players as usize;
     let mut kingdom: Vec<f64> = Vec::new();
     let mut personal: Vec<Vec<f64>> = vec![Vec::new(); np];
@@ -307,8 +322,8 @@ pub fn run(cfg: &SimCfg, tier: usize, crew: Crew, players: u32, growth: f64) -> 
     let mut pending_p: Vec<Vec<f64>> = vec![Vec::new(); np];
     let mut ema = crate::power::Ema::default();
     let mut rhythm = Rhythm::new(dc, t);
-    let mut rows = Vec::with_capacity(NIGHTS as usize);
-    for n in 1..=NIGHTS {
+    let mut rows = Vec::with_capacity(nights as usize);
+    for n in 1..=nights {
         let (i, d) = island_day(n);
         let blood = d == 7 || d == 14;
         if d == 1 && i > 0 {
@@ -319,9 +334,8 @@ pub fn run(cfg: &SimCfg, tier: usize, crew: Crew, players: u32, growth: f64) -> 
         kingdom.append(&mut pending_k);
         for j in 0..np {
             let mut add = std::mem::take(&mut pending_p[j]);
+            // No hand cap: every writ is kept for the reign (AUGMENTS §2.5, 2026-12-12).
             personal[j].append(&mut add);
-            personal[j].sort_by(|a, b| b.partial_cmp(a).unwrap());
-            personal[j].truncate(7);
         }
         let kc = kingdom.len();
         let mut sk = 0.0;
@@ -368,15 +382,19 @@ pub fn run(cfg: &SimCfg, tier: usize, crew: Crew, players: u32, growth: f64) -> 
         let normal_bodies = vanilla_normal_credits(n) * ramp_vanilla(n) * bm / 2.2;
         // day: economy
         let econ = TIER_ECON[tier] * cp.skill * coin_factor(players) * growth;
-        let inc = (6.0 + 0.5 * d.min(16) as f64 + 3.0 * i as f64) * econ * (1.0 + 0.02 * kc as f64);
+        let inc = (6.0 + 0.5 * d.min(16) as f64 + 3.0 * i as f64) * econ * (1.0 + 0.02 * kc.min(KC_INCOME_CAP) as f64);
         let def_cap = (40 + 30 * i.min(3)) as f64;
         let to_def = 0.35 * inc / 2.0;
         let room = (def_cap * coin_factor(players) - dfn).max(0.0);
         dfn += to_def.min(room);
         army += 0.55 * inc / 3.0 + (to_def - room).max(0.0) * 2.0 / 3.0;
+        army = army.min(ARMY_CAP * coin_factor(players));
         if drafts[n as usize] {
-            let crowns_open = i >= 1;
+            let crowns_open = i >= 1 && crowns_taken < CROWNS;
             let w = expected_weight(crew, i, d == 1, crowns_open) * (1.0 - cp.skip);
+            if crowns_open && d != 1 {
+                crowns_taken += tier_odds(i, false).1;
+            }
             pending_k.push(w);
             for pp in pending_p.iter_mut() {
                 pp.push(w);
@@ -430,10 +448,10 @@ pub fn run(cfg: &SimCfg, tier: usize, crew: Crew, players: u32, growth: f64) -> 
 /// smoothed over a centred 9-night window and made monotone; six passes.
 pub fn fit_e_ref(growth: f64) -> Vec<f64> {
     let mut table: Vec<f64> =
-        std::iter::once(0.0).chain((1..=NIGHTS).map(|n| 20.0 * 1.05f64.powf(n as f64))).collect();
+        std::iter::once(0.0).chain((1..=LONG_NIGHTS).map(|n| 20.0 * 1.05f64.powf(n.min(NIGHTS) as f64))).collect();
     for _ in 0..6 {
         let cfg = SimCfg::cal(table.clone());
-        let rows = run(&cfg, 0, Crew::Ref, 2, growth);
+        let rows = run_nights(&cfg, 0, Crew::Ref, 2, growth, LONG_NIGHTS);
         let lag: Vec<f64> = rows.iter().map(|r| r.p_lag).collect();
         let mut sm = Vec::with_capacity(lag.len());
         for k in 0..lag.len() {
@@ -749,7 +767,7 @@ pub fn report() -> String {
     p(&format!("|---|{}", "---|".repeat(17)));
     let es: Vec<String> = (1..81usize).step_by(5).map(|n| format!("{:.0}", table[n])).collect();
     p(&format!("| E_ref | {} | {:.0} |\n", es.join(" | "), table[80]));
-    p("e_N fitted from the crew model (mean P_lag(N)/P_lag(2) over nights 10-60) vs the closed form 1 + 0.23(N-2) (0.72 solo), and the old forms:\n");
+    p("e_N fitted from the crew model (mean P_lag(N)/P_lag(2) over nights 10-60) vs the closed form 1 + 0.23(N-2) (0.69 solo), and the old forms:\n");
     p("The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitted column is the evidence for it.\n");
     p("| N | fitted e_N | closed form | old e_N 1+0.35(N-2) | rules.rs Nf regular | Nf blend std / blood |");
     p("|---|---|---|---|---|---|");

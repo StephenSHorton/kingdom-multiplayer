@@ -94,3 +94,34 @@ fn checkpoint_table_is_difficulty_md_3_6() {
     }
     assert_eq!(table.lines().count(), 10);
 }
+
+/// DIFFICULTY-SIM check (e), long reigns: with every writ kept, over 30 islands the Dusk
+/// reference crew at N=1-4 keeps standard nights (20+, the eased landing nights left out) at
+/// most 1.6, no fought night at the 2.0 losing line, never reaches the knee, and threat per
+/// standing power point stays level from island 5 to island 30.
+#[test]
+fn long_reigns_track_power_for_30_islands() {
+    let cfg = SimCfg::cal(E_REF_DEFAULT.to_vec());
+    for np in 1..=4 {
+        let rows = sim::run_nights(&cfg, 0, Crew::Ref, np, 1.0, sim::LONG_NIGHTS);
+        assert_eq!(rows.len(), 540);
+        let std = rows[19..].iter().filter(|r| r.d > 5).map(|r| r.pi).fold(0.0, f64::max);
+        assert!(std <= 1.6, "N {np}: standard night {std}");
+        let peak = rows[4..].iter().map(|r| r.peak).fold(0.0, f64::max);
+        assert!(peak < 2.0, "N {np}: fought night {peak}");
+        assert!(
+            rows.iter().all(|r| !matches!(r.state, kmp_director::threat::Branch::Pinned | kmp_director::threat::Branch::Tail)),
+            "N {np}: a long reign read as a high roll"
+        );
+        let tp = |i: u32| {
+            let sel: Vec<_> = rows.iter().filter(|r| r.island == i && r.d > 5).collect();
+            sel.iter().map(|r| r.t0).sum::<f64>() / sel.iter().map(|r| r.p_night).sum::<f64>()
+        };
+        let ratio = tp(29) / tp(4);
+        assert!((0.8..=1.25).contains(&ratio), "N {np}: T0/P island 30 / island 5 = {ratio}");
+        // power keeps growing: P_card rises on every island
+        for i in 1..30usize {
+            assert!(rows[(i + 1) * 18 - 1].p_card > rows[i * 18 - 1].p_card);
+        }
+    }
+}

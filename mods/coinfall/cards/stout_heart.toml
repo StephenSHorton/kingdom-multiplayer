@@ -1,0 +1,28 @@
+# Coinfall writ #136 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "stout_heart"
+number = 136
+name = "Stout Heart"
+tier = "gem"
+scope = "personal"
+banner = "saddle"
+text = "Your steed shakes off weariness and eats faster."
+set = "launch"
+seals = "endless"
+fade = 0.6
+
+[effect_1]
+verb = "field_mul"
+class = "Steed"
+field = "tiredDuration"
+value = 0.6
+reapply = "Player.Ride"
+cap = "steed_tired_duration"
+
+[effect_2]
+verb = "field_mul"
+class = "Steed"
+field = "eatDuration"
+value = 0.6
+reapply = "Player.Ride"
+cap = "steed_eat_duration"

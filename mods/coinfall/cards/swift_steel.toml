@@ -1,0 +1,20 @@
+# Coinfall writ #132 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "swift_steel"
+number = 132
+name = "Swift Steel"
+tier = "gem"
+scope = "kingdom"
+banner = "bounty"
+text = "Knights swing again sooner."
+set = "launch"
+seals = "endless"
+fade = 0.5
+
+[effect_1]
+verb = "field_mul"
+class = "Knight"
+field = "_slashCooldown"
+value = 0.8
+reapply = ["OnEnable", "Character.Promote"]
+cap = "knight_slash_cooldown"

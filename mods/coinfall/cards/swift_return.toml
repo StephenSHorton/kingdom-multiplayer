@@ -1,0 +1,20 @@
+# Coinfall writ #135 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "swift_return"
+number = 135
+name = "Swift Return"
+tier = "gem"
+scope = "personal"
+banner = "saddle"
+text = "Your steed's power returns a quarter sooner."
+set = "launch"
+seals = "endless"
+fade = 0.6
+
+[effect_1]
+verb = "field_mul"
+class = "SteedAbility"
+field = "_cooldown"
+value = 0.75
+reapply = "Player.Ride"
+cap = "steed_ability_cooldown"

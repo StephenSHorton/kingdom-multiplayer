@@ -39,18 +39,18 @@ mod pack_tests {
             eprintln!("error: {e}");
         }
         assert!(pack.is_ok(), "{} errors", pack.errors.len());
-        assert_eq!(pack.cards.len(), 95);
+        assert_eq!(pack.cards.len(), 100);
         let s = summarize(&pack.cards, SetKind::Launch);
-        assert_eq!(s.total, 86);
+        assert_eq!(s.total, 91);
         assert_eq!(summarize(&pack.cards, SetKind::Later).total, 9);
         let b = |x: Banner| s.by_banner.get(&x).copied().unwrap_or(0);
         assert_eq!(
             (b(Banner::Yew), b(Banner::Sheaf), b(Banner::Bastion), b(Banner::Saddle), b(Banner::Camp), b(Banner::Bounty)),
-            (10, 13, 9, 21, 7, 11)
+            (10, 13, 10, 24, 7, 12)
         );
         assert_eq!(s.greedmarks, 12);
         assert_eq!(s.crowns, 7);
-        assert_eq!(s.personal, 23);
+        assert_eq!(s.personal, 26);
         let crowns: Vec<&str> = pack.cards.iter().filter(|c| c.tier == Tier::Crown).map(|c| c.id.as_str()).collect();
         assert_eq!(
             crowns,
@@ -70,17 +70,76 @@ mod pack_tests {
         assert_eq!((w("fletchers_due"), w("glancing_shafts"), w("bowyers_charter")), (3, 6, 10));
 
         // Seals pass (2026-12-12): 18 standing writs (8 for personal screens, 10 for the crew),
-        // 33 capped sealed writs, 35 unique, in the launch set.
+        // 33 capped sealed writs, 35 unique, in the launch set. Spill pass: Busy Hearths stands,
+        // and 5 new standing Gems (#132-136) give each screen class its own tier late on.
         let launch: Vec<_> = pack.cards.iter().filter(|c| c.set == SetKind::Launch).collect();
         let standing = launch.iter().filter(|c| c.seals.is_endless()).count();
         let capped = launch.iter().filter(|c| matches!(c.seals, Seals::Max(_))).count();
-        assert_eq!((standing, capped, launch.len() - standing - capped), (18, 33, 35));
-        assert_eq!(crate::pack::standing_supply(&pack.cards, Some(SetKind::Launch)), (8, 10));
+        assert_eq!((standing, capped, launch.len() - standing - capped), (24, 32, 35));
+        assert_eq!(crate::pack::standing_supply(&pack.cards, Some(SetKind::Launch)), (11, 13));
         assert!(crate::pack::standing_supply_issues(&pack.cards, Some(SetKind::Launch)).is_empty());
         assert!(crate::pack::standing_supply_issues(&pack.cards, None).is_empty());
         let s = |id: &str| pack.card(id).unwrap().seals;
         assert_eq!((s("fletchers_due"), s("keen_blades"), s("dawn_alms")), (Seals::Max(2), Seals::Max(3), Seals::Max(3)));
         assert_eq!(s("stand_fast"), Seals::Endless { fade: 0.5 });
         assert!(pack.cards.iter().filter(|c| matches!(c.tier, Tier::Crown | Tier::Greedmark)).all(|c| c.seals.is_unique()));
+    }
+
+    /// Spill and Might (AUGMENTS §2.5) over a long reign with the launch pack: 30 islands at 1 and
+    /// 4 players, no personal or crew screen ever needs a fallback-tier card (the standing supply
+    /// holds), no screen is empty, Might rises on every island from island 3 and every pick adds
+    /// a full printed effect's weight to `P_card` (it rises on every island too).
+    #[test]
+    fn launch_pack_keeps_growing_for_30_islands() {
+        use crate::engine::{Choice, Owner, Reign, ScreenTier, SlotKind};
+        use crate::rng::Rng;
+        use crate::rules::{Rules, Step};
+        let pack = load_dir(&crate::default_cards_dir(), &FieldTable::builtin()).expect("read mods/coinfall/cards");
+        for players in [1usize, 4] {
+            let mut r = Reign::new(pack.cards.clone(), players, Step::Dusk, 7, Rules { set: Some(SetKind::Launch), ..Rules::default() });
+            let mut rng = Rng::new(11);
+            let (mut might, mut p_card) = (Vec::new(), Vec::new());
+            for _ in 0..30 {
+                r.start_island();
+                for _ in 0..6 {
+                    r.dawn(true);
+                    r.open_draft();
+                    let mut guard = 0;
+                    while let Some(s) = r.screens().first().cloned() {
+                        guard += 1;
+                        assert!(guard < 1000, "screens never closed");
+                        assert!(!s.offers.is_empty(), "island {}: an empty screen", r.island());
+                        if s.tier != ScreenTier::Crown {
+                            assert!(
+                                s.offers.iter().all(|o| o.kind != SlotKind::Fill),
+                                "{players}p island {}: a {:?} screen needed a fallback card",
+                                r.island(),
+                                s.tier
+                            );
+                        }
+                        let held: Vec<usize> = (0..s.offers.len())
+                            .filter(|k| {
+                                r.card(s.offers[*k].card).banners.iter().any(|b| match s.owner {
+                                    Owner::Player(p) => r.player_count(p, *b) > 0,
+                                    Owner::Crew => r.kingdom_count(*b) > 0,
+                                })
+                            })
+                            .collect();
+                        let k = if !held.is_empty() && rng.f64() < 0.7 { held[rng.below(held.len())] } else { rng.below(s.offers.len()) };
+                        r.pick(s.id, Choice::Offer(k)).expect("valid pick");
+                    }
+                }
+                might.push(r.might_total());
+                p_card.push(r.p_card());
+            }
+            for i in 1..30 {
+                assert!(p_card[i] > p_card[i - 1], "{players}p: P_card flat at island {}", i + 1);
+                if i >= 2 {
+                    assert!(might[i] > might[i - 1], "{players}p: Might flat at island {}", i + 1);
+                }
+            }
+            // linear, not converging: the last ten islands add at least as much as islands 6-15
+            assert!(p_card[29] - p_card[19] >= 0.9 * (p_card[14] - p_card[4]), "{players}p: {p_card:?}");
+        }
     }
 }

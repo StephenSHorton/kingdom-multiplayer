@@ -25,6 +25,7 @@ The Rust port is built: `crates/kmp-director`'s `director-sim` binary runs the C
   - On Last Light, a normal crew loses around night 25; a strong crew lasts to about night 50.
 - **The rubber band works for the whole run.** A normal crew sits in the middle of it. A strong crew is about 10% better off, and a lucky, rolling build about 17%, and both still feel the climb. Past the band's knee, every card still adds some threat, so a card never becomes free.
 - **More players are counted once, with one curve on both sides.** Pressure stays within ±7% from 1 to 8 players. The Very Hard dial times the player factor is capped at ×3.0 on vanilla's enemy counts. The director's own extra enemies are limited only by the live-Greed cap (160), so late waves are big: 4-7× a Normal vanilla wave by nights 30-60 for two players (up to 16× for eight).
+- **Long reigns (2026-12-12).** Writs are kept and keep adding power for the whole reign, so expected power is now fitted over 30 islands and keeps growing after that. With the old curve (flat after night 80), a normal crew read as a lucky high roll by island 7 and threat fell to a quarter of par by island 30. The crew model meets the game's real limits too: unit counts stop the army, writ income perks stop at 25 writs, and the 7 Crowns run out. Now a normal crew of 1-4 sits at 1.2-1.57 on normal nights and under 1.96 on Surges through island 30 at Dusk, never read as a high roll (check (e)).
 - **For you to decide** (AUGMENTS §7 Q15-Q17): how spiky Surges should be (the variants table shows the trade-off), whether waves that big are fine or more of the threat should become elites, and whether Last Light should let a normal crew past island 2.
 
 ---
@@ -38,11 +39,12 @@ The Rust port is built: `crates/kmp-director`'s `director-sim` binary runs the C
 | Pressure index | T/P with reference night 1 = 1.00 | **`π = threat a Standard night fields / standing P / par`**, `par` = 0.8 credits per point. A second number, the **peak**, is the same ratio for the night actually fought. | 1.00 = even. DIFFICULTY's lines stay: about 1.3 = losing walls regularly, about 2.0 = losing. **Under any-crown loss the 2.0 line applies to the peak** (the worst fought night), not to the standard-night value. |
 | `speed` | 1.0 / 1.0 / 1.0 / 1.05 / 1.1 / 1.15 | **dropped** (always 1) | It was the hidden term in finding 1. `g` alone carries slope. |
 | `g` Dusk → Last Light | 1.055, 1.06, 1.06, 1.063, 1.066, 1.07 | **1.0015, 1.0030, 1.0038, 1.0045, 1.0050, 1.0052** | `g` now multiplies only on top of `E_ref`. Last Light's identity is mostly its economy squeeze and `k_up`, not slope. |
-| `E_ref(n)` | `20 · 1.05^n` | **a table** (Generated: fitted tables), every night 1-80, flat after 80 up to `n_cap` | It sat about 1.7-2.2× below a reference crew's P on nights 10-30, so r was 1.7-2.2 and follow was pinned from night 11. The table is the tier-0 reference crew's `P_lag` (N=2), smoothed and monotone. `P_lag` is what `r` uses. |
+| `E_ref(n)` | `20 · 1.05^n` | **a table** (Generated: fitted tables), every night 1-540 (30 islands), then growing at the slope of its last island (refit 2026-12-12 for writs kept all reign; it was nights 1-80, flat after 80) | It sat about 1.7-2.2× below a reference crew's P on nights 10-30, so r was 1.7-2.2 and follow was pinned from night 11. The table is the tier-0 reference crew's `P_lag` (N=2), smoothed and monotone. `P_lag` is what `r` uses. |
+| `n_cap` | 150 (stops `n` everywhere) | **80, and it stops only the slope `g^(n−1)`**; `E_ref(n)` keeps growing | With `E_ref` growing for the whole reign, the slope alone keeps raising pressure: at the Dusk reference crew's worst nights over 30 islands, `n_cap` 80 / 100 / 120 / 150 give standard 1.57 / 1.61 / 1.66 / 1.74 and fought 1.96 / 2.02 / 2.08 / 2.17 solo, and 1.54 / 1.59 / 1.64 / 1.71 standard at N=2. 80 is the last night of the 80-night report, so nothing in the targets (a)-(d) moves, and it is the only value that keeps every crew size under target (a)'s 1.6 and the 2.0 losing line. Each step still climbs its own `g` to night 80. |
 | `k_up` | 0.5 / 0.5 / 0.6 / 0.65 / 0.7 / 0.8 | **0.5 / 0.5 / 0.6 / 0.65 / 0.7 / 0.75** | At 0.8, Last Light left a strong crew almost no edge. |
 | `ceil` | 1.35-1.5, hard clamp | **becomes a knee** (same values), plus **`k_tail` = 0.25** above it and **`ceil_hard` = 2.0** | A hard clamp lets a rolling build grow untaxed (finding 3). Above the knee every point still adds a quarter of its weight. `ceil_hard` is only a safety bound; the sim never reaches it. |
 | `floor`, `k_dn` | 0.85-0.92, 0.25 | unchanged | The weak crew sits on the `k_dn` branch (r 0.55-0.75) and never reaches the floor. |
-| `e_N(N)` | `1 + 0.35·(N−2)` | **`1 + 0.23·(N−2)` for N ≥ 2, 0.72 solo**, uncapped | Fitted from the crew model, which gives N personal writs per draft, one kingdom writ, and income growing about √N. The sim runs on this closed form (the fitted table is in the Generated output). |
+| `e_N(N)` | `1 + 0.35·(N−2)` | **`1 + 0.23·(N−2)` for N ≥ 2, 0.69 solo** (was 0.72 until every writ was kept), uncapped | Fitted from the crew model, which gives N personal writs per draft, one kingdom writ, and income growing about √N. The sim runs on this closed form (the fitted table is in the Generated output). |
 | Headcount on T | `Nf` (rules.rs regular) · `solo` 0.85 | **`e_N(N)`** on T, the same curve as on E; `solo` is dropped and folded into `e_N(1)` | N cancels in T/E, so pressure is equal across N by construction (finding 4). `rules.rs` shapes only the vanilla bodies (`W_v`), which the director subtracts. |
 | Count cap | `vanilla(dial × rampup) × min(Nf × vol, cap_total)` | **`rampup × min(dial × Nf × vol, cap_total)`** per category, `cap_total` = 3.0 | The VeryHard dial is now inside the min (finding 2). At N=6 the regular product 2.0 × 2.0 = 4.0 is capped to 3.0. This caps vanilla counts only; director appends are bounded by `entity_cap` (§3, finding 2). |
 | Director appends | bounded by `entity_cap` | unchanged, plus: **appends never add Stealers, and add bosses only as levels on existing bosses** | Keeps rules.rs' boss rate (0.15) and stealer rate (0) for those bodies (finding 4). |
@@ -126,10 +128,10 @@ These values are written into DIFFICULTY.md (§3.2-3.6, §4.1, §4.4, §6, §7, 
 | Islands | 18 run nights each, so landings fall on nights 1, 19, 37, 55 and 73. Blood moons fall on island days 7 and 14, and the first winter dawn on day 10. |
 | Drafts | AUGMENTS §2.1 triggers: landing; the dawn after a blood moon; the dawn after a portal falls (weak 0, ref 1, strong 2, high-roll 3 per island); the first winter dawn; and the drought guard (5 dawns without one). One draft per dawn, and owed drafts queue. That gives 5-7 drafts per island. |
 | Picks | Each draft gives one kingdom writ plus one personal writ per player. Expected `power_weight` comes from the AUGMENTS §2.3 tier odds (Copper 3, Gem 6, Crown 10). Crown screens start on island 2. The Gem-odds shift is −0.10 / 0 / +0.10 / +0.25 (weak / ref / strong / high-roll). The weak crew skips 20% of picks. |
-| Hand | Personal hand cap of 7; the best 7 are kept. The carry guard is not hit, because all players are equal. **Out of date since 2026-12-12:** Coinfall has no hand cap now and writs stack with seals (AUGMENTS §2.5), so `P_card` keeps rising for the whole reign. `E_ref` needs a refit to that curve (`coinfall-sim` prints it per island). |
+| Hand | **No hand cap** (since 2026-12-12): every writ is kept for the reign and every seal weighs in full, because what a seal's fields cannot carry spills into Banner Might (AUGMENTS §2.5). `P_card` rises for the whole reign, about 85 points an island at N=2 once the 7 Crowns are gone (`coinfall-sim` with the real pack: about 85 too). The carry guard is not hit, because all players are equal. |
 | Banners | Kingdom writs are spread over 6 Banners by focus: 0.30 / 0.45 / 0.60 / 0.80. Raised (3) gives +4. **Full (5) gives +8 and replaces Raised** (finding 8). |
-| Income | `(6 + 0.5·min(day,16) + 3·island) × skill × √(N/2) × tier economy × (1 + 0.02 per kingdom writ)` coins a day. Skill is 0.7 / 1.0 / 1.3 / 1.7. Tier economy is ×0.85 from Blackwater and ×0.72 at Last Light. |
-| Spending | 55% goes to army at 3 coins a point and 35% to defence at 2 coins a point. Defence is capped at `(40 + 30·island, island capped at 3) × √(N/2)`; overflow goes to army. |
+| Income | `(6 + 0.5·min(day,16) + 3·island) × skill × √(N/2) × tier economy × (1 + 0.02 per kingdom writ, at most 25 writs)` coins a day. Skill is 0.7 / 1.0 / 1.3 / 1.7. Tier economy is ×0.85 from Blackwater and ×0.72 at Last Light. |
+| Spending | 55% goes to army at 3 coins a point and 35% to defence at 2 coins a point. Defence is capped at `(40 + 30·island, island capped at 3) × √(N/2)`; overflow goes to army. The army is capped at `150 × √(N/2)` points (unit counts: about 40 archers, 10 knights, 10 pikemen and the workers); coins past both caps buy nothing. |
 | Landing | The boat carries 75% of the army. The new island starts at 15% of the old defence, minimum 4. Writs carry. |
 | Attrition | Army loses `1.5% + 5% × (fought-night pressure − 1.1)` a night. Defence loses `3% × (fought-night pressure − 1.2)`. This is the feedback that makes a falling-behind crew lose faster. |
 | Vanilla wave | Normal wave credits are `3 + 1.2·d + 0.03·d² + 2·island`. Rampup goes from 0.2 to 1.0 over 5 days (1.0 on island 1). The VeryHard dial blend is ×1.85, or ×1.60 on blood moons, which also get ×1.3 credits. Credit shares (regular / boss / stealer) are 0.80 / 0.17 / 0.03 on standard nights and 0.50 / 0.45 / 0.05 on blood moons. |
@@ -139,6 +141,9 @@ These values are written into DIFFICULTY.md (§3.2-3.6, §4.1, §4.4, §6, §7, 
 **Pressure index.** The standard value is `π = max(T0, W_v + q_floor·T0) / P_standing / par`: what a Standard night would field (before night type and banking) against the power standing that night. The **peak** is the same ratio for the night actually fought (Surge, Quiet or blood moon). "First night ≥ 2.0" counts from night 5. Night 1 is skipped because vanilla VeryHard's own opening wave already reads about 1.5 against a starting kingdom.
 
 ## 5. Open after this pass
+
+- **`e_N` over long reigns.** With every writ kept, the fitted `e_N` (nights 10-60) is 0.69 / 1.56 / 2.08 / 2.59 at N = 1 / 4 / 6 / 8. Solo now uses the fit (0.69); N ≥ 2 keeps `1 + 0.23·(N−2)` (1.46 / 1.92 / 2.38), so big crews read a little ahead of expectation (pressure 1.47 standard at N=4 against 1.54 at N=2). Target (c) passes at 1.09. A refit of the N ≥ 2 slope waits for telemetry.
+- **Crew-model caps are guesses.** The army cap (150 points at N=2), the 25-writ income cap and 7 Crowns set the long-reign curve's slope: with them, the model's `P_card` per island end is within 3% of `coinfall-sim` with the real pack (2699 against 2633 after island 30 at N=2).
 
 - **Surge shape (for Stephen).** With `surge_spend` 0.25, Surges are about 1.3× a standard night. With the first fit (0.6), they were about 1.6-1.7×, and every crew lost on its first Surge of island 2. 0.4 sits in between: the Dusk ref crew reaches 2.0 at night 60, and on Last Light the strong crew lasts to night 45 (the variants table). Spikier Surges feel more dramatic but end more runs under any-crown loss.
 - **Wave size.** Late waves are 4-7× a Normal vanilla wave in bodies at N=2, and up to 16× at N=8. If that reads as a flood, the overflow-to-quality threshold moves more credits into elites.
@@ -159,28 +164,28 @@ E_ref (tier-0 reference crew, N=2, smoothed P_lag), every 5 nights:
 
 | n | 1 | 6 | 11 | 16 | 21 | 26 | 31 | 36 | 41 | 46 | 51 | 56 | 61 | 66 | 71 | 76 | 80 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| E_ref | 5 | 28 | 65 | 104 | 122 | 145 | 186 | 209 | 211 | 245 | 286 | 290 | 297 | 341 | 366 | 366 | 366 |
+| E_ref | 5 | 28 | 65 | 104 | 122 | 151 | 207 | 244 | 256 | 304 | 366 | 385 | 405 | 470 | 516 | 520 | 548 |
 
-e_N fitted from the crew model (mean P_lag(N)/P_lag(2) over nights 10-60) vs the closed form 1 + 0.23(N-2) (0.72 solo), and the old forms:
+e_N fitted from the crew model (mean P_lag(N)/P_lag(2) over nights 10-60) vs the closed form 1 + 0.23(N-2) (0.69 solo), and the old forms:
 
 The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitted column is the evidence for it.
 
 | N | fitted e_N | closed form | old e_N 1+0.35(N-2) | rules.rs Nf regular | Nf blend std / blood |
 |---|---|---|---|---|---|
-| 1 | 0.72 | 0.72 | 1.00 | 1.00 | 1.00 / 1.00 |
+| 1 | 0.69 | 0.69 | 1.00 | 1.00 | 1.00 / 1.00 |
 | 2 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 / 1.00 |
-| 4 | 1.49 | 1.46 | 1.70 | 1.50 | 1.45 / 1.39 |
-| 6 | 1.94 | 1.92 | 2.40 | 2.00 | 1.90 / 1.77 |
-| 8 | 2.37 | 2.38 | 3.10 | 2.00 | 1.95 / 1.91 |
+| 4 | 1.56 | 1.46 | 1.70 | 1.50 | 1.45 / 1.39 |
+| 6 | 2.08 | 1.92 | 2.40 | 2.00 | 1.90 / 1.77 |
+| 8 | 2.59 | 2.38 | 3.10 | 2.00 | 1.95 / 1.91 |
 
 ## Generated: DOC (as written)
 
 ### Checks
 
-- (a) **FAIL**: Dusk ref standard nights 20-60 in [0.71, 1.62] (want 1.15-1.6; eased landing nights 0.40-1.33), worst fought night to 60 3.31 (want < 2.0); tiers ordered: True; Last Light strong crew: first fought night >= 2.0 is night 24 (want 45-60), first standard night 34
+- (a) **FAIL**: Dusk ref standard nights 20-60 in [0.63, 1.31] (want 1.15-1.6; eased landing nights 0.40-1.08), worst fought night to 60 2.71 (want < 2.0); tiers ordered: False; Last Light strong crew: first fought night >= 2.0 is night 24 (want 45-60), first standard night 41
 - (b) **FAIL**: first night at the knee/ceiling per tier: ref [11, 11, 10, 11, 11, 11]; strong [9, 9, 9, 9, 9, 10]; high-roll [8, 8, 8, 8, 8, 9] (want ref and strong none before 25; None = never)
-- (c) **FAIL**: max/min pressure over N=1..8 on any night 10-60, ref crew Dusk = 1.55 (want <= 1.15)
-- (d) **FAIL**: vanilla count multiplier used <= 3.61 (uncapped 3.61, cap_total 3.0); director appends bounded only by entity_cap 160 (max bodies 160); bodies N=6 / N=2 on nights 10-60: median 1.85, range 0.74-1.99 (e_N ratio 2.40)
+- (c) **FAIL**: max/min pressure over N=1..8 on any night 10-60, ref crew Dusk = 1.57 (want <= 1.15)
+- (d) **FAIL**: vanilla count multiplier used <= 3.61 (uncapped 3.61, cap_total 3.0); director appends bounded only by entity_cap 160 (max bodies 160); bodies N=6 / N=2 on nights 10-60: median 1.89, range 0.74-1.99 (e_N ratio 2.40)
 
 ### Standard-night pressure, reference crew, N=2
 
@@ -189,12 +194,12 @@ The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitte
 | 1 | 2.57 | 2.58 | 2.64 | 2.82 | 2.91 | 3.12 |
 | 10 | 0.72 | 0.75 | 0.78 | 0.88 | 0.96 | 1.09 |
 | 20 | 0.40 | 0.45 | 0.46 | 0.55 | 0.64 | 0.81 |
-| 30 | 0.73 | 0.84 | 0.87 | 1.12 | 1.44 | 2.06 |
-| 45 | 1.05 | 1.31 | 1.35 | 1.82 | 2.45 | 3.57 |
-| 60 | 1.62 | 2.21 | 2.22 | 3.51 | 5.45 | 9.55 |
-| 80 | 4.03 | 6.60 | 6.71 | 11.76 | 20.83 | 39.71 |
-| first night standard >= 2.0 | 68 | 60 | 60 | 48 | 42 | 30 |
-| first night peak (Surge/blood) >= 2.0 | 42 | 42 | 36 | 5 | 24 | 24 |
+| 30 | 0.65 | 0.76 | 0.78 | 1.00 | 1.28 | 1.80 |
+| 45 | 0.96 | 1.19 | 1.25 | 1.69 | 2.29 | 3.38 |
+| 60 | 1.31 | 1.76 | 1.76 | 2.67 | 4.01 | 6.64 |
+| 80 | 2.51 | 3.89 | 3.90 | 6.73 | 12.03 | 22.91 |
+| first night standard >= 2.0 | 78 | 67 | 67 | 52 | 42 | 35 |
+| first night peak (Surge/blood) >= 2.0 | 48 | 42 | 42 | 5 | 24 | 24 |
 
 ### Standard-night pressure, strong crew, N=2
 
@@ -202,13 +207,13 @@ The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitte
 |---|---|---|---|---|---|---|
 | 1 | 2.35 | 2.36 | 2.41 | 2.60 | 2.68 | 2.91 |
 | 10 | 0.61 | 0.64 | 0.66 | 0.76 | 0.84 | 1.02 |
-| 20 | 0.33 | 0.36 | 0.38 | 0.46 | 0.53 | 0.68 |
-| 30 | 0.57 | 0.66 | 0.68 | 0.89 | 1.13 | 1.61 |
-| 45 | 0.97 | 1.21 | 1.26 | 1.73 | 2.35 | 3.48 |
-| 60 | 1.38 | 1.88 | 1.88 | 3.00 | 4.70 | 8.20 |
-| 80 | 3.13 | 5.21 | 5.37 | 9.82 | 17.86 | 34.25 |
-| first night standard >= 2.0 | 77 | 61 | 61 | 51 | 42 | 34 |
-| first night peak (Surge/blood) >= 2.0 | 48 | 42 | 42 | 36 | 28 | 24 |
+| 20 | 0.32 | 0.35 | 0.36 | 0.44 | 0.51 | 0.65 |
+| 30 | 0.49 | 0.57 | 0.59 | 0.75 | 0.95 | 1.33 |
+| 45 | 0.77 | 0.97 | 1.00 | 1.41 | 1.97 | 3.16 |
+| 60 | 1.18 | 1.57 | 1.61 | 2.41 | 3.56 | 5.76 |
+| 80 | 2.05 | 3.17 | 3.17 | 5.56 | 9.79 | 18.80 |
+| first night standard >= 2.0 | 79 | 77 | 77 | 60 | 46 | 41 |
+| first night peak (Surge/blood) >= 2.0 | 60 | 48 | 48 | 41 | 33 | 24 |
 
 ### Standard-night pressure, weak crew, N=2
 
@@ -217,11 +222,11 @@ The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitte
 | 1 | 2.84 | 2.85 | 2.92 | 3.09 | 3.18 | 3.38 |
 | 10 | 0.82 | 0.86 | 0.88 | 0.96 | 1.04 | 1.16 |
 | 20 | 0.57 | 0.63 | 0.65 | 0.74 | 0.85 | 1.02 |
-| 30 | 0.93 | 1.08 | 1.12 | 1.39 | 1.72 | 2.26 |
-| 45 | 1.29 | 1.62 | 1.62 | 2.27 | 3.13 | 4.76 |
-| 60 | 2.28 | 3.15 | 3.15 | 5.24 | 8.28 | 14.17 |
-| 80 | 6.45 | 9.51 | 9.84 | 17.36 | 29.71 | 56.38 |
-| first night standard >= 2.0 | 60 | 53 | 53 | 42 | 36 | 25 |
+| 30 | 0.90 | 1.04 | 1.09 | 1.36 | 1.68 | 2.21 |
+| 45 | 1.14 | 1.43 | 1.44 | 1.94 | 2.64 | 3.93 |
+| 60 | 1.84 | 2.51 | 2.51 | 3.88 | 5.96 | 10.11 |
+| 80 | 3.99 | 6.23 | 6.39 | 10.77 | 18.64 | 35.22 |
+| first night standard >= 2.0 | 66 | 59 | 59 | 43 | 41 | 25 |
 | first night peak (Surge/blood) >= 2.0 | 6 | 6 | 6 | 5 | 16 | 8 |
 
 ### Peak night pressure (Surge, blood moon), reference crew, N=2
@@ -229,29 +234,29 @@ The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitte
 | n window | Dusk | Nightfall | Gloam | Blackwater | Hollow Moon | Last Light |
 |---|---|---|---|---|---|---|
 | 1-20 | 2.30 | 2.31 | 2.36 | 2.52 | 2.59 | 2.78 |
-| 21-40 | 1.62 | 1.94 | 2.02 | 2.63 | 3.22 | 5.00 |
-| 41-60 | 3.31 | 4.54 | 4.57 | 4.71 | 7.05 | 11.99 |
-| 61-80 | 7.59 | 12.04 | 12.12 | 25.86 | 39.17 | 75.96 |
+| 21-40 | 1.46 | 1.69 | 1.76 | 2.26 | 2.78 | 4.07 |
+| 41-60 | 2.71 | 3.63 | 3.67 | 4.26 | 6.24 | 9.93 |
+| 61-80 | 4.85 | 7.66 | 7.70 | 14.81 | 23.10 | 44.15 |
 
 ### Rubber band at Dusk, N=2: r = P_lag/E and follow
 
 | crew | n 1 | n 10 | n 20 | n 30 | n 45 | n 60 | n 80 |
 |---|---|---|---|---|---|---|---|
-| weak r (follow) | 0.24 (0.85) | 1.27 (1.13) | 1.40 (1.20) | 1.46 (1.23) | 0.90 (0.98) | 0.51 (0.88) | 0.20 (0.85) |
-| ref r (follow) | 0.24 (0.85) | 1.70 (1.35) | 2.19 (1.35) | 2.08 (1.35) | 1.34 (1.17) | 0.77 (0.94) | 0.31 (0.85) |
-| strong r (follow) | 0.24 (0.85) | 1.99 (1.35) | 2.76 (1.35) | 2.60 (1.35) | 1.64 (1.32) | 0.94 (0.99) | 0.40 (0.85) |
-| high r (follow) | 0.24 (0.85) | 2.43 (1.35) | 3.36 (1.35) | 3.13 (1.35) | 1.97 (1.35) | 1.14 (1.07) | 0.50 (0.88) |
-| ref P_lag / E | 5 / 21 | 55 / 33 | 116 / 53 | 180 / 86 | 240 / 180 | 289 / 374 | 311 / 991 |
+| weak r (follow) | 0.24 (0.85) | 1.27 (1.13) | 1.40 (1.20) | 1.57 (1.28) | 1.07 (1.04) | 0.67 (0.92) | 0.31 (0.85) |
+| ref r (follow) | 0.24 (0.85) | 1.70 (1.35) | 2.19 (1.35) | 2.30 (1.35) | 1.65 (1.33) | 1.05 (1.03) | 0.52 (0.88) |
+| strong r (follow) | 0.24 (0.85) | 1.99 (1.35) | 2.83 (1.35) | 2.99 (1.35) | 2.09 (1.35) | 1.33 (1.16) | 0.66 (0.91) |
+| high r (follow) | 0.24 (0.85) | 2.43 (1.35) | 3.43 (1.35) | 3.55 (1.35) | 2.47 (1.35) | 1.45 (1.23) | 0.72 (0.93) |
+| ref P_lag / E | 5 / 21 | 55 / 33 | 116 / 53 | 199 / 86 | 297 / 180 | 393 / 374 | 514 / 991 |
 
 ### Rubber band at Last Light, N=2
 
 | crew | n 1 | n 10 | n 20 | n 30 | n 45 | n 60 | n 80 |
 |---|---|---|---|---|---|---|---|
-| weak r (follow) | 0.24 (0.92) | 1.09 (1.07) | 1.23 (1.19) | 1.21 (1.17) | 0.69 (0.92) | 0.37 (0.92) | 0.17 (0.92) |
-| ref r (follow) | 0.24 (0.92) | 1.48 (1.38) | 1.95 (1.50) | 1.72 (1.50) | 1.03 (1.03) | 0.55 (0.92) | 0.24 (0.92) |
-| strong r (follow) | 0.24 (0.92) | 1.71 (1.50) | 2.43 (1.50) | 2.15 (1.50) | 1.22 (1.18) | 0.64 (0.92) | 0.27 (0.92) |
-| high r (follow) | 0.24 (0.92) | 2.06 (1.50) | 2.93 (1.50) | 2.57 (1.50) | 1.41 (1.33) | 0.70 (0.93) | 0.29 (0.92) |
-| ref P_lag / E | 5 / 21 | 48 / 33 | 103 / 53 | 149 / 86 | 185 / 180 | 207 / 374 | 235 / 991 |
+| weak r (follow) | 0.24 (0.92) | 1.09 (1.07) | 1.23 (1.19) | 1.31 (1.25) | 0.87 (0.97) | 0.53 (0.92) | 0.27 (0.92) |
+| ref r (follow) | 0.24 (0.92) | 1.48 (1.38) | 1.95 (1.50) | 1.95 (1.50) | 1.35 (1.28) | 0.84 (0.96) | 0.41 (0.92) |
+| strong r (follow) | 0.24 (0.92) | 1.71 (1.50) | 2.50 (1.50) | 2.56 (1.50) | 1.71 (1.50) | 1.03 (1.02) | 0.51 (0.92) |
+| high r (follow) | 0.24 (0.92) | 2.06 (1.50) | 3.01 (1.50) | 3.02 (1.50) | 1.98 (1.50) | 1.13 (1.10) | 0.55 (0.92) |
+| ref P_lag / E | 5 / 21 | 48 / 33 | 103 / 53 | 168 / 86 | 243 / 180 | 313 / 374 | 411 / 991 |
 
 ### First night the rubber band reaches its knee/ceiling (N=2)
 
@@ -266,40 +271,40 @@ The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitte
 
 | N | n 1 | n 10 | n 20 | n 30 | n 45 | n 60 | n 80 | max/min over N, n 10-60 |
 |---|---|---|---|---|---|---|---|---|
-| 1 | 2.41 | 0.71 | 0.46 | 0.80 | 1.03 | 1.73 | 4.43 | |
-| 2 | 2.57 | 0.72 | 0.40 | 0.73 | 1.05 | 1.62 | 4.03 | |
-| 4 | 3.41 | 0.66 | 0.39 | 0.73 | 0.99 | 1.65 | 4.48 | |
-| 6 | 4.17 | 0.65 | 0.39 | 0.74 | 0.98 | 1.70 | 4.85 | |
-| 8 | 3.90 | 0.51 | 0.31 | 0.59 | 0.78 | 1.38 | 3.82 | 1.55 |
+| 1 | 2.41 | 0.71 | 0.46 | 0.77 | 0.95 | 1.46 | 3.11 | |
+| 2 | 2.57 | 0.72 | 0.40 | 0.65 | 0.96 | 1.31 | 2.51 | |
+| 4 | 3.41 | 0.66 | 0.39 | 0.63 | 0.87 | 1.21 | 2.32 | |
+| 6 | 4.17 | 0.65 | 0.39 | 0.63 | 0.84 | 1.19 | 2.27 | |
+| 8 | 3.90 | 0.51 | 0.31 | 0.51 | 0.66 | 0.94 | 1.76 | 1.57 |
 
 ### Bodies and the count cap, reference crew, Dusk
 
 | N | dial x Nf (uncapped) | count mult used | bodies n 10 (vs N=2; vs Normal vanilla) | bodies n 30 (vs N=2; vs Normal vanilla) | bodies n 60 (vs N=2; vs Normal vanilla) | bodies n 80 (vs N=2; vs Normal vanilla) | elite overflow cr n 80 |
 |---|---|---|---|---|---|---|---|
-| 1 | 1.85 | 1.85 | 16 (x0.73; x2.0) | 50 (x0.81; x4.7) | 137 (x0.86; x17.5) | 93 (x0.87; x9.1) | 0 |
-| 2 | 1.85 | 1.85 | 22 (x1.00; x2.7) | 62 (x1.00; x5.7) | 160 (x1.00; x20.4) | 107 (x1.00; x10.5) | 0 |
-| 4 | 2.68 | 2.68 | 31 (x1.40; x3.8) | 92 (x1.49; x8.5) | 160 (x1.00; x20.4) | 160 (x1.49; x15.6) | 0 |
-| 6 | 3.51 | 3.51 | 39 (x1.79; x4.8) | 122 (x1.98; x11.3) | 160 (x1.00; x20.4) | 160 (x1.49; x15.6) | 476 |
-| 8 | 3.61 | 3.61 | 38 (x1.75; x4.7) | 120 (x1.96; x11.2) | 160 (x1.00; x20.4) | 160 (x1.49; x15.6) | 483 |
+| 1 | 1.85 | 1.85 | 16 (x0.73; x2.0) | 52 (x0.84; x4.8) | 142 (x0.89; x18.1) | 93 (x0.85; x9.1) | 0 |
+| 2 | 1.85 | 1.85 | 22 (x1.00; x2.7) | 62 (x1.00; x5.7) | 160 (x1.00; x20.4) | 110 (x1.00; x10.8) | 0 |
+| 4 | 2.68 | 2.68 | 31 (x1.40; x3.8) | 92 (x1.49; x8.5) | 160 (x1.00; x20.4) | 160 (x1.45; x15.6) | 33 |
+| 6 | 3.51 | 3.51 | 39 (x1.79; x4.8) | 122 (x1.98; x11.3) | 160 (x1.00; x20.4) | 160 (x1.45; x15.6) | 511 |
+| 8 | 3.61 | 3.61 | 38 (x1.75; x4.7) | 123 (x1.99; x11.4) | 160 (x1.00; x20.4) | 160 (x1.45; x15.6) | 517 |
 
 ### Bodies and the count cap, reference crew, Last Light
 
 | N | dial x Nf (uncapped) | count mult used | bodies n 10 (vs N=2; vs Normal vanilla) | bodies n 30 (vs N=2; vs Normal vanilla) | bodies n 60 (vs N=2; vs Normal vanilla) | bodies n 80 (vs N=2; vs Normal vanilla) | elite overflow cr n 80 |
 |---|---|---|---|---|---|---|---|
-| 1 | 1.85 | 1.85 | 15 (x0.71; x1.8) | 45 (x1.25; x4.2) | 134 (x0.86; x17.1) | 160 (x1.00; x15.6) | 3999 |
-| 2 | 1.85 | 1.85 | 21 (x1.00; x2.6) | 36 (x1.00; x3.3) | 156 (x1.00; x19.9) | 160 (x1.00; x15.6) | 4940 |
-| 4 | 2.68 | 2.68 | 29 (x1.35; x3.5) | 52 (x1.45; x4.8) | 160 (x1.02; x20.4) | 160 (x1.00; x15.6) | 8125 |
-| 6 | 3.51 | 3.51 | 36 (x1.68; x4.4) | 102 (x2.85; x9.5) | 160 (x1.02; x20.4) | 160 (x1.00; x15.6) | 11310 |
-| 8 | 3.61 | 3.61 | 34 (x1.62; x4.2) | 102 (x2.83; x9.4) | 160 (x1.02; x20.4) | 160 (x1.00; x15.6) | 11315 |
+| 1 | 1.85 | 1.85 | 15 (x0.71; x1.8) | 43 (x0.78; x4.0) | 134 (x0.84; x17.1) | 160 (x1.00; x15.6) | 3999 |
+| 2 | 1.85 | 1.85 | 21 (x1.00; x2.6) | 55 (x1.00; x5.1) | 160 (x1.00; x20.4) | 160 (x1.00; x15.6) | 4940 |
+| 4 | 2.68 | 2.68 | 29 (x1.35; x3.5) | 82 (x1.49; x7.6) | 160 (x1.00; x20.4) | 160 (x1.00; x15.6) | 8125 |
+| 6 | 3.51 | 3.51 | 36 (x1.68; x4.4) | 109 (x1.98; x10.1) | 160 (x1.00; x20.4) | 160 (x1.00; x15.6) | 11310 |
+| 8 | 3.61 | 3.61 | 34 (x1.62; x4.2) | 110 (x1.99; x10.2) | 160 (x1.00; x20.4) | 160 (x1.00; x15.6) | 11315 |
 
 ## Generated: CAL (calibrated)
 
 ### Checks
 
-- (a) **PASS**: Dusk ref standard nights 20-60 in [1.29, 1.44] (want 1.15-1.6; eased landing nights 1.09-1.34), worst fought night to 60 1.80 (want < 2.0); tiers ordered: True; Last Light strong crew: first fought night >= 2.0 is night 50 (want 45-60), first standard night >80
+- (a) **PASS**: Dusk ref standard nights 20-60 in [1.26, 1.47] (want 1.15-1.6; eased landing nights 1.09-1.30), worst fought night to 60 1.83 (want < 2.0); tiers ordered: True; Last Light strong crew: first fought night >= 2.0 is night 53 (want 45-60), first standard night >80
 - (b) **PASS**: first night at the knee/ceiling per tier: ref [None, None, None, None, None, None]; strong [None, None, None, None, None, None]; high-roll [18, 18, 17, 18, None, None] (want ref and strong none before 25; None = never)
-- (c) **PASS**: max/min pressure over N=1..8 on any night 10-60, ref crew Dusk = 1.12 (want <= 1.15)
-- (d) **PASS**: vanilla count multiplier used <= 3.00 (uncapped 3.61, cap_total 3.0); director appends bounded only by entity_cap 160 (max bodies 160); bodies N=6 / N=2 on nights 10-60: median 1.84, range 1.26-1.95 (e_N ratio 1.92)
+- (c) **PASS**: max/min pressure over N=1..8 on any night 10-60, ref crew Dusk = 1.09 (want <= 1.15)
+- (d) **PASS**: vanilla count multiplier used <= 3.00 (uncapped 3.61, cap_total 3.0); director appends bounded only by entity_cap 160 (max bodies 160); bodies N=6 / N=2 on nights 10-60: median 1.91, range 1.13-2.88 (e_N ratio 1.92)
 
 ### Standard-night pressure, reference crew, N=2
 
@@ -308,11 +313,11 @@ The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitte
 | 1 | 1.47 | 1.47 | 1.47 | 1.55 | 1.55 | 1.62 |
 | 10 | 1.16 | 1.17 | 1.18 | 1.26 | 1.27 | 1.34 |
 | 20 | 1.11 | 1.14 | 1.16 | 1.22 | 1.23 | 1.28 |
-| 30 | 1.33 | 1.39 | 1.43 | 1.56 | 1.58 | 1.68 |
-| 45 | 1.36 | 1.46 | 1.52 | 1.66 | 1.70 | 1.80 |
-| 60 | 1.44 | 1.60 | 1.69 | 1.87 | 1.94 | 2.06 |
-| 80 | 1.47 | 1.70 | 1.82 | 2.04 | 2.17 | 2.31 |
-| first night standard >= 2.0 | > 80 | > 80 | > 80 | 78 | 67 | 60 |
+| 30 | 1.32 | 1.38 | 1.42 | 1.53 | 1.55 | 1.64 |
+| 45 | 1.35 | 1.45 | 1.51 | 1.63 | 1.67 | 1.75 |
+| 60 | 1.47 | 1.62 | 1.71 | 1.85 | 1.92 | 2.01 |
+| 80 | 1.50 | 1.71 | 1.83 | 2.03 | 2.12 | 2.22 |
+| first night standard >= 2.0 | > 80 | > 80 | > 80 | 78 | 78 | 60 |
 | first night peak (Surge/blood) >= 2.0 | > 80 | 60 | 60 | 43 | 43 | 25 |
 
 ### Standard-night pressure, strong crew, N=2
@@ -321,13 +326,13 @@ The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitte
 |---|---|---|---|---|---|---|
 | 1 | 1.34 | 1.34 | 1.34 | 1.43 | 1.43 | 1.50 |
 | 10 | 1.06 | 1.07 | 1.10 | 1.15 | 1.16 | 1.19 |
-| 20 | 1.01 | 1.04 | 1.08 | 1.13 | 1.15 | 1.17 |
-| 30 | 1.17 | 1.22 | 1.28 | 1.36 | 1.40 | 1.44 |
-| 45 | 1.23 | 1.32 | 1.40 | 1.50 | 1.54 | 1.59 |
-| 60 | 1.29 | 1.42 | 1.53 | 1.66 | 1.72 | 1.78 |
-| 80 | 1.30 | 1.49 | 1.63 | 1.80 | 1.89 | 1.97 |
+| 20 | 0.98 | 1.01 | 1.05 | 1.09 | 1.11 | 1.14 |
+| 30 | 1.13 | 1.19 | 1.25 | 1.32 | 1.35 | 1.39 |
+| 45 | 1.21 | 1.30 | 1.38 | 1.47 | 1.51 | 1.56 |
+| 60 | 1.30 | 1.43 | 1.53 | 1.65 | 1.71 | 1.77 |
+| 80 | 1.33 | 1.51 | 1.65 | 1.80 | 1.89 | 1.95 |
 | first night standard >= 2.0 | > 80 | > 80 | > 80 | > 80 | > 80 | > 80 |
-| first night peak (Surge/blood) >= 2.0 | > 80 | > 80 | 78 | 62 | 61 | 50 |
+| first night peak (Surge/blood) >= 2.0 | > 80 | > 80 | 78 | 68 | 61 | 53 |
 
 ### Standard-night pressure, weak crew, N=2
 
@@ -336,10 +341,10 @@ The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitte
 | 1 | 1.63 | 1.63 | 1.63 | 1.69 | 1.69 | 1.75 |
 | 10 | 1.47 | 1.49 | 1.51 | 1.61 | 1.63 | 1.75 |
 | 20 | 1.64 | 1.69 | 1.71 | 1.79 | 1.84 | 1.98 |
-| 30 | 1.80 | 1.89 | 1.93 | 2.09 | 2.16 | 2.35 |
-| 45 | 1.91 | 2.05 | 2.13 | 2.32 | 2.42 | 2.63 |
-| 60 | 2.08 | 2.30 | 2.44 | 2.68 | 2.79 | 3.04 |
-| 80 | 2.10 | 2.45 | 2.61 | 2.96 | 3.15 | 3.43 |
+| 30 | 1.83 | 1.92 | 1.96 | 2.11 | 2.18 | 2.37 |
+| 45 | 1.95 | 2.10 | 2.18 | 2.35 | 2.46 | 2.64 |
+| 60 | 2.19 | 2.42 | 2.54 | 2.77 | 2.89 | 3.10 |
+| 80 | 2.21 | 2.53 | 2.73 | 2.98 | 3.18 | 3.41 |
 | first night standard >= 2.0 | 24 | 24 | 24 | 19 | 15 | 7 |
 | first night peak (Surge/blood) >= 2.0 | 7 | 7 | 7 | 7 | 7 | 7 |
 
@@ -348,29 +353,29 @@ The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitte
 | n window | Dusk | Nightfall | Gloam | Blackwater | Hollow Moon | Last Light |
 |---|---|---|---|---|---|---|
 | 1-20 | 1.66 | 1.67 | 1.68 | 1.83 | 1.83 | 1.99 |
-| 21-40 | 1.66 | 1.74 | 1.79 | 1.89 | 1.93 | 2.12 |
-| 41-60 | 1.80 | 2.00 | 2.12 | 2.20 | 2.25 | 2.40 |
-| 61-80 | 1.89 | 2.18 | 2.21 | 2.55 | 2.75 | 2.93 |
+| 21-40 | 1.69 | 1.76 | 1.80 | 1.93 | 1.96 | 2.06 |
+| 41-60 | 1.83 | 2.02 | 2.13 | 2.16 | 2.23 | 2.34 |
+| 61-80 | 1.88 | 2.15 | 2.29 | 2.53 | 2.64 | 2.76 |
 
 ### Rubber band at Dusk, N=2: r = P_lag/E and follow
 
 | crew | n 1 | n 10 | n 20 | n 30 | n 45 | n 60 | n 80 |
 |---|---|---|---|---|---|---|---|
-| weak r (follow) | 1.00 (1.00) | 0.73 (0.93) | 0.59 (0.90) | 0.67 (0.92) | 0.64 (0.91) | 0.62 (0.91) | 0.63 (0.91) |
-| ref r (follow) | 1.00 (1.00) | 0.99 (1.00) | 0.96 (0.99) | 1.00 (1.00) | 1.00 (1.00) | 0.99 (1.00) | 1.00 (1.00) |
-| strong r (follow) | 1.00 (1.00) | 1.16 (1.08) | 1.22 (1.11) | 1.26 (1.13) | 1.23 (1.12) | 1.22 (1.11) | 1.28 (1.14) |
-| high r (follow) | 1.00 (1.00) | 1.42 (1.21) | 1.49 (1.24) | 1.52 (1.26) | 1.49 (1.24) | 1.48 (1.24) | 1.58 (1.29) |
-| ref P_lag / E | 5 / 5 | 56 / 56 | 115 / 120 | 177 / 177 | 236 / 236 | 286 / 290 | 365 / 366 |
+| weak r (follow) | 1.00 (1.00) | 0.73 (0.93) | 0.59 (0.90) | 0.65 (0.91) | 0.62 (0.90) | 0.59 (0.90) | 0.60 (0.90) |
+| ref r (follow) | 1.00 (1.00) | 0.99 (1.00) | 0.96 (0.99) | 1.01 (1.00) | 1.00 (1.00) | 0.98 (1.00) | 0.98 (1.00) |
+| strong r (follow) | 1.00 (1.00) | 1.16 (1.08) | 1.25 (1.12) | 1.32 (1.16) | 1.27 (1.13) | 1.25 (1.12) | 1.24 (1.12) |
+| high r (follow) | 1.00 (1.00) | 1.42 (1.21) | 1.52 (1.26) | 1.57 (1.29) | 1.50 (1.25) | 1.38 (1.19) | 1.34 (1.17) |
+| ref P_lag / E | 5 / 5 | 56 / 56 | 115 / 120 | 196 / 195 | 291 / 292 | 388 / 395 | 538 / 548 |
 
 ### Rubber band at Last Light, N=2
 
 | crew | n 1 | n 10 | n 20 | n 30 | n 45 | n 60 | n 80 |
 |---|---|---|---|---|---|---|---|
-| weak r (follow) | 1.00 (1.00) | 0.64 (0.92) | 0.53 (0.92) | 0.58 (0.92) | 0.56 (0.92) | 0.54 (0.92) | 0.53 (0.92) |
-| ref r (follow) | 1.00 (1.00) | 0.86 (0.97) | 0.86 (0.96) | 0.86 (0.97) | 0.86 (0.96) | 0.84 (0.96) | 0.82 (0.95) |
-| strong r (follow) | 1.00 (1.00) | 1.00 (1.00) | 1.07 (1.06) | 1.07 (1.06) | 1.04 (1.03) | 1.01 (1.01) | 1.01 (1.01) |
-| high r (follow) | 1.00 (1.00) | 1.21 (1.16) | 1.30 (1.22) | 1.27 (1.20) | 1.19 (1.15) | 1.14 (1.11) | 1.16 (1.12) |
-| ref P_lag / E | 5 / 5 | 49 / 56 | 103 / 120 | 152 / 177 | 203 / 236 | 243 / 290 | 299 / 366 |
+| weak r (follow) | 1.00 (1.00) | 0.64 (0.92) | 0.53 (0.92) | 0.57 (0.92) | 0.55 (0.92) | 0.54 (0.92) | 0.53 (0.92) |
+| ref r (follow) | 1.00 (1.00) | 0.86 (0.97) | 0.86 (0.96) | 0.88 (0.97) | 0.88 (0.97) | 0.88 (0.97) | 0.87 (0.97) |
+| strong r (follow) | 1.00 (1.00) | 1.00 (1.00) | 1.10 (1.08) | 1.15 (1.11) | 1.11 (1.08) | 1.09 (1.07) | 1.09 (1.06) |
+| high r (follow) | 1.00 (1.00) | 1.21 (1.16) | 1.33 (1.24) | 1.34 (1.26) | 1.27 (1.20) | 1.23 (1.17) | 1.22 (1.16) |
+| ref P_lag / E | 5 / 5 | 49 / 56 | 103 / 120 | 171 / 195 | 259 / 292 | 346 / 395 | 475 / 548 |
 
 ### First night the rubber band reaches its knee/ceiling (N=2)
 
@@ -385,31 +390,31 @@ The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitte
 
 | N | n 1 | n 10 | n 20 | n 30 | n 45 | n 60 | n 80 | max/min over N, n 10-60 |
 |---|---|---|---|---|---|---|---|---|
-| 1 | 1.60 | 1.18 | 1.14 | 1.34 | 1.34 | 1.40 | 1.41 | |
-| 2 | 1.47 | 1.16 | 1.11 | 1.33 | 1.36 | 1.44 | 1.47 | |
-| 4 | 1.88 | 1.13 | 1.06 | 1.31 | 1.36 | 1.47 | 1.54 | |
-| 6 | 1.95 | 1.14 | 1.05 | 1.32 | 1.39 | 1.52 | 1.62 | |
-| 8 | 1.86 | 1.15 | 1.05 | 1.33 | 1.41 | 1.56 | 1.69 | 1.12 |
+| 1 | 1.60 | 1.14 | 1.10 | 1.32 | 1.35 | 1.46 | 1.50 | |
+| 2 | 1.47 | 1.16 | 1.11 | 1.32 | 1.35 | 1.47 | 1.50 | |
+| 4 | 1.88 | 1.13 | 1.06 | 1.28 | 1.30 | 1.41 | 1.43 | |
+| 6 | 1.95 | 1.14 | 1.05 | 1.27 | 1.29 | 1.39 | 1.41 | |
+| 8 | 1.86 | 1.15 | 1.05 | 1.28 | 1.29 | 1.39 | 1.41 | 1.09 |
 
 ### Bodies and the count cap, reference crew, Dusk
 
 | N | dial x Nf (uncapped) | count mult used | bodies n 10 (vs N=2; vs Normal vanilla) | bodies n 30 (vs N=2; vs Normal vanilla) | bodies n 60 (vs N=2; vs Normal vanilla) | bodies n 80 (vs N=2; vs Normal vanilla) | elite overflow cr n 80 |
 |---|---|---|---|---|---|---|---|
-| 1 | 1.85 | 1.85 | 15 (x0.73; x1.9) | 34 (x0.81; x3.1) | 46 (x0.78; x5.8) | 32 (x0.85; x3.1) | 0 |
-| 2 | 1.85 | 1.85 | 21 (x1.00; x2.6) | 42 (x1.00; x3.9) | 58 (x1.00; x7.4) | 37 (x1.00; x3.7) | 0 |
-| 4 | 2.68 | 2.68 | 31 (x1.48; x3.8) | 59 (x1.42; x5.5) | 84 (x1.45; x10.7) | 54 (x1.44; x5.3) | 0 |
-| 6 | 3.51 | 3.00 | 40 (x1.92; x4.9) | 74 (x1.78; x6.9) | 107 (x1.85; x13.7) | 66 (x1.77; x6.5) | 0 |
-| 8 | 3.61 | 3.00 | 49 (x2.34; x6.0) | 87 (x2.08; x8.1) | 128 (x2.21; x16.3) | 76 (x2.02; x7.4) | 0 |
+| 1 | 1.85 | 1.85 | 15 (x0.72; x1.8) | 35 (x0.78; x3.3) | 55 (x0.73; x7.0) | 38 (x0.78; x3.7) | 0 |
+| 2 | 1.85 | 1.85 | 21 (x1.00; x2.6) | 45 (x1.00; x4.1) | 76 (x1.00; x9.6) | 49 (x1.00; x4.7) | 0 |
+| 4 | 2.68 | 2.68 | 31 (x1.48; x3.8) | 67 (x1.49; x6.2) | 114 (x1.50; x14.5) | 73 (x1.50; x7.1) | 0 |
+| 6 | 3.51 | 3.00 | 40 (x1.92; x4.9) | 84 (x1.89; x7.8) | 148 (x1.96; x18.9) | 92 (x1.90; x9.0) | 0 |
+| 8 | 3.61 | 3.00 | 49 (x2.34; x6.0) | 99 (x2.23; x9.2) | 160 (x2.12; x20.4) | 109 (x2.25; x10.7) | 0 |
 
 ### Bodies and the count cap, reference crew, Last Light
 
 | N | dial x Nf (uncapped) | count mult used | bodies n 10 (vs N=2; vs Normal vanilla) | bodies n 30 (vs N=2; vs Normal vanilla) | bodies n 60 (vs N=2; vs Normal vanilla) | bodies n 80 (vs N=2; vs Normal vanilla) | elite overflow cr n 80 |
 |---|---|---|---|---|---|---|---|
-| 1 | 1.85 | 1.85 | 15 (x1.00; x1.8) | 43 (x1.25; x3.9) | 40 (x1.34; x5.1) | 33 (x0.81; x3.3) | 0 |
-| 2 | 1.85 | 1.85 | 15 (x1.00; x1.8) | 34 (x1.00; x3.1) | 30 (x1.00; x3.8) | 41 (x1.00; x4.0) | 0 |
-| 4 | 2.68 | 2.68 | 22 (x1.45; x2.7) | 50 (x1.47; x4.6) | 75 (x2.51; x9.6) | 59 (x1.44; x5.8) | 0 |
-| 6 | 3.51 | 3.00 | 30 (x1.97; x3.6) | 63 (x1.84; x5.8) | 96 (x3.21; x12.3) | 74 (x1.80; x7.2) | 0 |
-| 8 | 3.61 | 3.00 | 39 (x2.57; x4.8) | 73 (x2.16; x6.8) | 116 (x3.86; x14.7) | 86 (x2.10; x8.4) | 0 |
+| 1 | 1.85 | 1.85 | 15 (x1.00; x1.8) | 46 (x1.26; x4.2) | 50 (x0.73; x6.3) | 42 (x0.76; x4.1) | 0 |
+| 2 | 1.85 | 1.85 | 15 (x1.00; x1.8) | 36 (x1.00; x3.4) | 68 (x1.00; x8.7) | 56 (x1.00; x5.5) | 0 |
+| 4 | 2.68 | 2.68 | 22 (x1.45; x2.7) | 54 (x1.48; x5.0) | 102 (x1.49; x12.9) | 83 (x1.49; x8.1) | 0 |
+| 6 | 3.51 | 3.00 | 30 (x1.97; x3.6) | 68 (x1.87; x6.3) | 133 (x1.94; x16.9) | 107 (x1.91; x10.4) | 0 |
+| 8 | 3.61 | 3.00 | 39 (x2.57; x4.8) | 80 (x2.20; x7.4) | 160 (x2.34; x20.4) | 129 (x2.31; x12.6) | 0 |
 
 ## Generated: Surge-peak variants (CAL otherwise)
 
@@ -417,28 +422,28 @@ Peak = the worst night actually fought (Surge or blood moon). Under any-crown lo
 
 | variant | crew | row | Dusk | Nightfall | Gloam | Blackwater | Hollow Moon | Last Light |
 |---|---|---|---|---|---|---|---|---|
-| chosen: spend 0.25 (bank 5%), kappa 1.10 | ref | standard n 45 | 1.36 | 1.46 | 1.52 | 1.66 | 1.70 | 1.80 |
-| chosen: spend 0.25 (bank 5%), kappa 1.10 | ref | peak n 41-60 | 1.80 | 2.00 | 2.12 | 2.20 | 2.25 | 2.40 |
-| chosen: spend 0.25 (bank 5%), kappa 1.10 | ref | first standard >= 2.0 | > 80 | > 80 | > 80 | 78 | 67 | 60 |
+| chosen: spend 0.25 (bank 5%), kappa 1.10 | ref | standard n 45 | 1.35 | 1.45 | 1.51 | 1.63 | 1.67 | 1.75 |
+| chosen: spend 0.25 (bank 5%), kappa 1.10 | ref | peak n 41-60 | 1.83 | 2.02 | 2.13 | 2.16 | 2.23 | 2.34 |
+| chosen: spend 0.25 (bank 5%), kappa 1.10 | ref | first standard >= 2.0 | > 80 | > 80 | > 80 | 78 | 78 | 60 |
 | chosen: spend 0.25 (bank 5%), kappa 1.10 | ref | first peak >= 2.0 | > 80 | 60 | 60 | 43 | 43 | 25 |
-| chosen: spend 0.25 (bank 5%), kappa 1.10 | strong | standard n 45 | 1.23 | 1.32 | 1.40 | 1.50 | 1.54 | 1.59 |
-| chosen: spend 0.25 (bank 5%), kappa 1.10 | strong | peak n 41-60 | 1.54 | 1.78 | 1.91 | 1.97 | 1.99 | 2.06 |
+| chosen: spend 0.25 (bank 5%), kappa 1.10 | strong | standard n 45 | 1.21 | 1.30 | 1.38 | 1.47 | 1.51 | 1.56 |
+| chosen: spend 0.25 (bank 5%), kappa 1.10 | strong | peak n 41-60 | 1.54 | 1.78 | 1.92 | 1.96 | 1.96 | 2.03 |
 | chosen: spend 0.25 (bank 5%), kappa 1.10 | strong | first standard >= 2.0 | > 80 | > 80 | > 80 | > 80 | > 80 | > 80 |
-| chosen: spend 0.25 (bank 5%), kappa 1.10 | strong | first peak >= 2.0 | > 80 | > 80 | 78 | 62 | 61 | 50 |
-| first fit: spend 0.6 (bank 15%), kappa 1.15, g 1.0025-1.0085 | ref | standard n 45 | 1.51 | 1.67 | 1.75 | 1.93 | 2.03 | 2.23 |
-| first fit: spend 0.6 (bank 15%), kappa 1.15, g 1.0025-1.0085 | ref | peak n 41-60 | 2.60 | 2.99 | 3.20 | 3.32 | 3.29 | 3.69 |
+| chosen: spend 0.25 (bank 5%), kappa 1.10 | strong | first peak >= 2.0 | > 80 | > 80 | 78 | 68 | 61 | 53 |
+| first fit: spend 0.6 (bank 15%), kappa 1.15, g 1.0025-1.0085 | ref | standard n 45 | 1.49 | 1.65 | 1.73 | 1.88 | 1.98 | 2.14 |
+| first fit: spend 0.6 (bank 15%), kappa 1.15, g 1.0025-1.0085 | ref | peak n 41-60 | 2.63 | 3.00 | 3.21 | 3.26 | 3.24 | 3.57 |
 | first fit: spend 0.6 (bank 15%), kappa 1.15, g 1.0025-1.0085 | ref | first standard >= 2.0 | > 80 | 78 | 60 | 43 | 42 | 31 |
 | first fit: spend 0.6 (bank 15%), kappa 1.15, g 1.0025-1.0085 | ref | first peak >= 2.0 | 24 | 24 | 24 | 26 | 24 | 7 |
-| first fit: spend 0.6 (bank 15%), kappa 1.15, g 1.0025-1.0085 | strong | standard n 45 | 1.36 | 1.49 | 1.59 | 1.72 | 1.81 | 1.94 |
-| first fit: spend 0.6 (bank 15%), kappa 1.15, g 1.0025-1.0085 | strong | peak n 41-60 | 2.32 | 2.64 | 2.86 | 2.86 | 2.89 | 3.14 |
-| first fit: spend 0.6 (bank 15%), kappa 1.15, g 1.0025-1.0085 | strong | first standard >= 2.0 | > 80 | > 80 | 79 | 63 | 60 | 46 |
+| first fit: spend 0.6 (bank 15%), kappa 1.15, g 1.0025-1.0085 | strong | standard n 45 | 1.34 | 1.46 | 1.56 | 1.68 | 1.77 | 1.89 |
+| first fit: spend 0.6 (bank 15%), kappa 1.15, g 1.0025-1.0085 | strong | peak n 41-60 | 2.32 | 2.63 | 2.85 | 2.87 | 2.88 | 3.10 |
+| first fit: spend 0.6 (bank 15%), kappa 1.15, g 1.0025-1.0085 | strong | first standard >= 2.0 | > 80 | > 80 | 79 | 68 | 60 | 50 |
 | first fit: spend 0.6 (bank 15%), kappa 1.15, g 1.0025-1.0085 | strong | first peak >= 2.0 | 42 | 24 | 24 | 26 | 24 | 24 |
-| spend 0.4 (bank 10%), kappa 1.10 | ref | standard n 45 | 1.36 | 1.46 | 1.52 | 1.66 | 1.70 | 1.80 |
-| spend 0.4 (bank 10%), kappa 1.10 | ref | peak n 41-60 | 2.02 | 2.23 | 2.36 | 2.46 | 2.52 | 2.69 |
-| spend 0.4 (bank 10%), kappa 1.10 | ref | first standard >= 2.0 | > 80 | > 80 | > 80 | 78 | 67 | 60 |
-| spend 0.4 (bank 10%), kappa 1.10 | ref | first peak >= 2.0 | 60 | 42 | 30 | 26 | 28 | 28 |
-| spend 0.4 (bank 10%), kappa 1.10 | strong | standard n 45 | 1.23 | 1.32 | 1.40 | 1.50 | 1.54 | 1.59 |
-| spend 0.4 (bank 10%), kappa 1.10 | strong | peak n 41-60 | 1.81 | 1.99 | 2.14 | 2.20 | 2.22 | 2.31 |
+| spend 0.4 (bank 10%), kappa 1.10 | ref | standard n 45 | 1.35 | 1.45 | 1.51 | 1.63 | 1.67 | 1.74 |
+| spend 0.4 (bank 10%), kappa 1.10 | ref | peak n 41-60 | 2.05 | 2.26 | 2.38 | 2.43 | 2.43 | 2.63 |
+| spend 0.4 (bank 10%), kappa 1.10 | ref | first standard >= 2.0 | > 80 | > 80 | > 80 | 78 | 78 | 60 |
+| spend 0.4 (bank 10%), kappa 1.10 | ref | first peak >= 2.0 | 60 | 42 | 36 | 26 | 28 | 28 |
+| spend 0.4 (bank 10%), kappa 1.10 | strong | standard n 45 | 1.21 | 1.30 | 1.38 | 1.47 | 1.51 | 1.56 |
+| spend 0.4 (bank 10%), kappa 1.10 | strong | peak n 41-60 | 1.82 | 2.00 | 2.14 | 2.19 | 2.20 | 2.28 |
 | spend 0.4 (bank 10%), kappa 1.10 | strong | first standard >= 2.0 | > 80 | > 80 | > 80 | > 80 | > 80 | > 80 |
 | spend 0.4 (bank 10%), kappa 1.10 | strong | first peak >= 2.0 | > 80 | 78 | 60 | 46 | 45 | 45 |
 
@@ -446,10 +451,10 @@ Peak = the worst night actually fought (Surge or blood moon). Under any-crown lo
 
 | crew (N=2, Dusk) | n 1 | n 10 | n 20 | n 30 | n 45 | n 60 | n 80 |
 |---|---|---|---|---|---|---|---|
-| weak: P (card/army/def) | 5 (0/4/3) | 47 (24/12/13) | 72 (50/17/7) | 125 (79/25/22) | 160 (109/32/22) | 184 (129/39/21) | 236 (162/49/33) |
-| ref: P (card/army/def) | 5 (0/4/3) | 63 (32/17/18) | 117 (83/28/9) | 184 (108/45/34) | 248 (156/62/36) | 292 (186/76/34) | 374 (228/102/54) |
-| strong: P (card/army/def) | 5 (0/4/3) | 75 (35/22/22) | 144 (96/42/11) | 236 (131/67/45) | 304 (173/91/49) | 362 (207/114/47) | 479 (260/156/76) |
-| high: P (card/army/def) | 5 (0/5/4) | 90 (39/29/29) | 176 (109/61/13) | 284 (142/94/57) | 366 (182/135/61) | 441 (217/176/58) | 594 (273/244/95) |
+| weak: P (card/army/def) | 5 (0/4/3) | 47 (24/12/13) | 72 (50/17/7) | 135 (90/25/22) | 194 (143/32/22) | 238 (184/38/21) | 337 (265/47/32) |
+| ref: P (card/army/def) | 5 (0/4/3) | 63 (32/17/18) | 117 (83/28/9) | 206 (130/46/34) | 310 (218/62/36) | 395 (288/76/34) | 553 (406/103/54) |
+| strong: P (card/army/def) | 5 (0/4/3) | 75 (35/22/22) | 150 (102/42/11) | 277 (172/67/45) | 391 (259/92/49) | 502 (346/115/47) | 695 (493/143/73) |
+| high: P (card/army/def) | 5 (0/5/4) | 90 (39/29/29) | 184 (117/61/13) | 329 (187/94/58) | 461 (276/135/61) | 556 (369/139/57) | 749 (524/147/90) |
 
 ## Generated: sensitivity (crew income x0.8 and x1.25, E_ref and e_N kept from the x1.0 fit)
 
@@ -457,10 +462,76 @@ Shows what happens when real crews grow slower or faster than the model before E
 
 | growth | crew | Dusk n 30 | Dusk n 60 | Last Light n 30 | Last Light n 60 | LL crosses 2.0 |
 |---|---|---|---|---|---|---|
-| x0.8 | ref | 1.44 | 1.55 | 1.77 | 2.15 | 49 |
-| x0.8 | strong | 1.23 | 1.36 | 1.47 | 1.88 | 78 |
-| x1.0 | ref | 1.33 | 1.44 | 1.68 | 2.06 | 60 |
-| x1.0 | strong | 1.17 | 1.29 | 1.44 | 1.78 | >80 |
-| x1.25 | ref | 1.25 | 1.36 | 1.56 | 1.93 | 67 |
-| x1.25 | strong | 1.11 | 1.21 | 1.40 | 1.74 | >80 |
+| x0.8 | ref | 1.41 | 1.54 | 1.72 | 2.08 | 60 |
+| x0.8 | strong | 1.18 | 1.35 | 1.42 | 1.80 | >80 |
+| x1.0 | ref | 1.32 | 1.47 | 1.64 | 2.01 | 60 |
+| x1.0 | strong | 1.13 | 1.30 | 1.39 | 1.77 | >80 |
+| x1.25 | ref | 1.25 | 1.40 | 1.54 | 1.92 | 78 |
+| x1.25 | strong | 1.08 | 1.26 | 1.37 | 1.74 | >80 |
 
+<!-- generated by: python -I tools/sim/director_sim.py --long -->
+## Generated: long reigns (30 islands, CAL)
+
+Reference crew, island ends (night 18·i). Coinfall keeps every writ for the reign (AUGMENTS §2.5), so P_card grows for the whole run. E_ref is fitted over 540 nights and grows past its table at the slope of its last island.
+
+E_ref every 3 islands (night = island end):
+
+| island | 3 | 6 | 9 | 12 | 15 | 18 | 21 | 24 | 27 | 30 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| E_ref | 380 | 779 | 1122 | 1387 | 1664 | 1921 | 2178 | 2435 | 2692 | 2960 |
+
+### Checks
+
+- (e) refit: **PASS**: 30 islands, ref crew Dusk: standard nights 20-540 in [1.22, 1.57] at N=1-4 (want <= 1.6, eased landing nights left out; solo tops out at 1.57); worst fought night N=1-4 1.96, 1.93, 1.86, 1.83 (want < 2.0); first knee night [None, None, None, None] (want None); T0 per standing power point, island 30 / island 5: 1.06, 1.04, 1.04, 1.03 (want 0.8-1.25)
+- (e) old lookup (night 1-80 table, flat after 80; spine stopped at n_cap): **FAIL**: 30 islands, ref crew Dusk: standard nights 20-540 in [0.51, 1.52] at N=1-4 (want <= 1.6, eased landing nights left out; solo tops out at 1.52); worst fought night N=1-4 1.89, 1.88, 1.83, 1.80 (want < 2.0); first knee night [125, 124, 122, 119] (want None); T0 per standing power point, island 30 / island 5: 0.42, 0.41, 0.39, 0.38 (want 0.8-1.25)
+
+### Dusk, refit
+
+| Dusk | isl 1 | isl 3 | isl 5 | isl 8 | isl 12 | isl 15 | isl 20 | isl 25 | isl 30 |
+|---|---|---|---|---|---|---|---|---|---|
+| N=1 standard pressure | 1.21 | 1.37 | 1.44 | 1.50 | 1.53 | 1.54 | 1.55 | 1.55 | 1.56 |
+| N=1 r (follow) | 1.13 (1.07) | 1.08 (1.04) | 1.07 (1.03) | 1.04 (1.02) | 1.01 (1.00) | 1.00 (1.00) | 1.00 (1.00) | 0.99 (1.00) | 0.98 (1.00) |
+| N=1 P_card / P | 45 / 93 | 184 / 290 | 323 / 488 | 541 / 735 | 773 / 967 | 960 / 1154 | 1245 / 1439 | 1530 / 1724 | 1815 / 2009 |
+| N=2 standard pressure | 1.21 | 1.37 | 1.44 | 1.50 | 1.52 | 1.53 | 1.53 | 1.54 | 1.54 |
+| N=2 r (follow) | 1.12 (1.06) | 1.08 (1.04) | 1.07 (1.04) | 1.04 (1.02) | 1.02 (1.01) | 1.01 (1.01) | 1.01 (1.01) | 1.01 (1.00) | 1.00 (1.00) |
+| N=2 P_card / P | 67 / 134 | 270 / 420 | 476 / 711 | 796 / 1070 | 1144 / 1418 | 1417 / 1691 | 1844 / 2118 | 2272 / 2546 | 2699 / 2973 |
+| N=3 standard pressure | 1.20 | 1.34 | 1.41 | 1.46 | 1.48 | 1.48 | 1.49 | 1.49 | 1.49 |
+| N=3 r (follow) | 1.16 (1.08) | 1.13 (1.07) | 1.13 (1.07) | 1.10 (1.05) | 1.08 (1.04) | 1.08 (1.04) | 1.08 (1.04) | 1.08 (1.04) | 1.08 (1.04) |
+| N=3 P_card / P | 90 / 171 | 356 / 542 | 630 / 923 | 1050 / 1387 | 1515 / 1851 | 1873 / 2209 | 2443 / 2779 | 3013 / 3349 | 3583 / 3919 |
+| N=4 standard pressure | 1.19 | 1.33 | 1.39 | 1.45 | 1.46 | 1.46 | 1.46 | 1.46 | 1.46 |
+| N=4 r (follow) | 1.18 (1.09) | 1.16 (1.08) | 1.16 (1.08) | 1.13 (1.07) | 1.12 (1.06) | 1.12 (1.06) | 1.12 (1.06) | 1.12 (1.06) | 1.12 (1.06) |
+| N=4 P_card / P | 112 / 205 | 442 / 657 | 783 / 1125 | 1305 / 1694 | 1885 / 2274 | 2329 / 2718 | 3041 / 3430 | 3754 / 4143 | 4466 / 4855 |
+
+### Dusk, old flat lookup (before)
+
+| Dusk, flat E_ref | isl 1 | isl 3 | isl 5 | isl 8 | isl 12 | isl 15 | isl 20 | isl 25 | isl 30 |
+|---|---|---|---|---|---|---|---|---|---|
+| N=1 standard pressure | 1.21 | 1.37 | 1.33 | 1.12 | 0.94 | 0.85 | 0.76 | 0.68 | 0.58 |
+| N=1 r (follow) | 1.13 (1.07) | 1.08 (1.04) | 1.28 (1.14) | 1.94 (1.41) | 2.56 (1.57) | 3.06 (1.69) | 3.81 (1.88) | 4.56 (2.00) | 5.32 (2.00) |
+| N=1 P_card / P | 45 / 93 | 184 / 290 | 323 / 492 | 541 / 738 | 773 / 970 | 960 / 1157 | 1245 / 1442 | 1530 / 1727 | 1815 / 2012 |
+| N=2 standard pressure | 1.21 | 1.37 | 1.33 | 1.11 | 0.94 | 0.85 | 0.76 | 0.66 | 0.57 |
+| N=2 r (follow) | 1.12 (1.06) | 1.08 (1.04) | 1.28 (1.14) | 1.95 (1.41) | 2.59 (1.57) | 3.09 (1.70) | 3.87 (1.89) | 4.65 (2.00) | 5.43 (2.00) |
+| N=2 P_card / P | 67 / 134 | 270 / 420 | 476 / 716 | 796 / 1074 | 1144 / 1422 | 1417 / 1694 | 1844 / 2122 | 2272 / 2549 | 2699 / 2977 |
+| N=3 standard pressure | 1.20 | 1.34 | 1.30 | 1.08 | 0.91 | 0.82 | 0.73 | 0.62 | 0.53 |
+| N=3 r (follow) | 1.16 (1.08) | 1.13 (1.07) | 1.35 (1.18) | 2.06 (1.44) | 2.75 (1.61) | 3.28 (1.74) | 4.12 (1.96) | 4.97 (2.00) | 5.82 (2.00) |
+| N=3 P_card / P | 90 / 171 | 356 / 542 | 630 / 927 | 1050 / 1391 | 1515 / 1855 | 1873 / 2213 | 2443 / 2783 | 3013 / 3353 | 3583 / 3923 |
+| N=4 standard pressure | 1.19 | 1.33 | 1.29 | 1.06 | 0.89 | 0.81 | 0.72 | 0.60 | 0.51 |
+| N=4 r (follow) | 1.18 (1.09) | 1.16 (1.08) | 1.39 (1.19) | 2.11 (1.45) | 2.84 (1.64) | 3.40 (1.77) | 4.29 (2.00) | 5.18 (2.00) | 6.07 (2.00) |
+| N=4 P_card / P | 112 / 205 | 442 / 657 | 783 / 1130 | 1305 / 1698 | 1885 / 2278 | 2329 / 2722 | 3041 / 3434 | 3754 / 4147 | 4466 / 4859 |
+
+### Last Light, refit
+
+| Last Light | isl 1 | isl 3 | isl 5 | isl 8 | isl 12 | isl 15 | isl 20 | isl 25 | isl 30 |
+|---|---|---|---|---|---|---|---|---|---|
+| N=1 standard pressure | 1.42 | 1.85 | 2.17 | 2.13 | 2.05 | 2.05 | 2.07 | 2.08 | 2.09 |
+| N=1 r (follow) | 0.96 (0.99) | 0.93 (0.98) | 0.90 (0.98) | 0.93 (0.98) | 0.98 (1.00) | 1.00 (1.00) | 0.99 (1.00) | 0.99 (1.00) | 0.98 (0.99) |
+| N=1 P_card / P | 45 / 79 | 184 / 247 | 323 / 411 | 541 / 665 | 773 / 949 | 960 / 1150 | 1245 / 1430 | 1530 / 1727 | 1815 / 2000 |
+| N=2 standard pressure | 1.43 | 1.85 | 2.16 | 2.13 | 2.03 | 2.05 | 2.06 | 2.06 | 2.06 |
+| N=2 r (follow) | 0.96 (0.99) | 0.93 (0.98) | 0.91 (0.98) | 0.94 (0.98) | 1.00 (1.00) | 1.01 (1.01) | 1.01 (1.01) | 1.01 (1.01) | 1.00 (1.00) |
+| N=2 P_card / P | 67 / 114 | 270 / 359 | 476 / 602 | 796 / 965 | 1144 / 1395 | 1417 / 1685 | 1844 / 2122 | 2272 / 2549 | 2699 / 2967 |
+| N=3 standard pressure | 1.39 | 1.77 | 2.05 | 2.03 | 2.01 | 2.02 | 2.02 | 2.02 | 2.03 |
+| N=3 r (follow) | 1.01 (1.00) | 0.99 (1.00) | 0.97 (0.99) | 1.00 (1.00) | 1.06 (1.05) | 1.07 (1.06) | 1.08 (1.06) | 1.08 (1.06) | 1.07 (1.06) |
+| N=3 P_card / P | 90 / 147 | 356 / 469 | 630 / 790 | 1050 / 1267 | 1515 / 1823 | 1873 / 2202 | 2443 / 2772 | 3013 / 3333 | 3583 / 3912 |
+| N=4 standard pressure | 1.38 | 1.74 | 2.01 | 2.01 | 1.99 | 2.00 | 2.01 | 2.00 | 2.01 |
+| N=4 r (follow) | 1.03 (1.02) | 1.02 (1.01) | 1.01 (1.00) | 1.04 (1.03) | 1.10 (1.08) | 1.11 (1.08) | 1.12 (1.09) | 1.12 (1.09) | 1.12 (1.09) |
+| N=4 P_card / P | 112 / 177 | 442 / 574 | 783 / 971 | 1305 / 1562 | 1885 / 2244 | 2329 / 2709 | 3041 / 3434 | 3754 / 4134 | 4466 / 4847 |

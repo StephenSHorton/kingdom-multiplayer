@@ -115,13 +115,19 @@ fn director_spend_is_clamped() {
 }
 
 #[test]
-fn run_clock_is_capped_at_n_cap() {
+fn pressure_slope_stops_at_n_cap_and_the_spine_keeps_following_e_ref() {
     let cfg = DirectorConfig::default();
+    assert_eq!(cfg.n_cap, 80);
     for t in &LADDER {
-        let a = threat::s_tier(&cfg, t, &E_REF_DEFAULT, 150);
-        let b = threat::s_tier(&cfg, t, &E_REF_DEFAULT, 400);
-        assert_eq!(a, b);
-        assert!(threat::s_tier(&cfg, t, &E_REF_DEFAULT, 149) < a);
+        let slope = |n: u32| threat::s_tier(&cfg, t, &E_REF_DEFAULT, n) / config::e_ref_lookup(&E_REF_DEFAULT, n);
+        // past n_cap only E_ref moves the spine: the slope part g^(n_cap - 1) is fixed
+        for n in [80, 100, 150, 400, 540, 900] {
+            assert!((slope(n) - slope(80)).abs() < 1e-9 * slope(80), "{n}");
+        }
+        assert!(slope(79) < slope(80) || t.g == 1.0);
+        // and the spine keeps growing with a long reign's expected power
+        assert!(threat::s_tier(&cfg, t, &E_REF_DEFAULT, 400) > threat::s_tier(&cfg, t, &E_REF_DEFAULT, 150));
+        assert!(threat::s_tier(&cfg, t, &E_REF_DEFAULT, 900) > threat::s_tier(&cfg, t, &E_REF_DEFAULT, 540));
     }
 }
 
@@ -151,7 +157,7 @@ fn headcount_cancels_in_pressure() {
 
 #[test]
 fn e_n_curve() {
-    assert_eq!(e_n_default(1), 0.72);
+    assert_eq!(e_n_default(1), 0.69);
     assert_eq!(e_n_default(2), 1.0);
     assert!((e_n_default(6) - 1.92).abs() < 1e-12);
     assert!((e_n_default(8) - 2.38).abs() < 1e-12);
@@ -787,11 +793,21 @@ fn unlocks_need_island_3_on_the_step_below() {
 }
 
 #[test]
-fn e_ref_lookup_is_flat_past_the_table() {
+fn e_ref_lookup_keeps_growing_past_the_table() {
     assert_eq!(config::e_ref_lookup(&E_REF_DEFAULT, 0), 5.0);
     assert_eq!(config::e_ref_lookup(&E_REF_DEFAULT, 1), 5.0);
-    assert_eq!(config::e_ref_lookup(&E_REF_DEFAULT, 80), config::e_ref_lookup(&E_REF_DEFAULT, 150));
     assert!(E_REF_DEFAULT.windows(2).skip(1).all(|w| w[1] >= w[0]), "monotone");
+    // 30 islands of 18 nights in the table, then the last island's slope for ever
+    let last = E_REF_DEFAULT.len() - 1;
+    assert_eq!(last, 540);
+    let e = |n: u32| config::e_ref_lookup(&E_REF_DEFAULT, n);
+    assert_eq!(e(540), E_REF_DEFAULT[540]);
+    let per_island = E_REF_DEFAULT[540] - E_REF_DEFAULT[522];
+    assert!(per_island > 0.0);
+    assert!((e(558) - (E_REF_DEFAULT[540] + per_island)).abs() < 1e-9);
+    assert!((e(900) - e(882) - per_island).abs() < 1e-6, "linear past the table");
+    // a long reign is not flat: island 30 expects far more than island 5
+    assert!(e(540) > 4.0 * e(90), "{} vs {}", e(540), e(90));
 }
 
 #[test]
