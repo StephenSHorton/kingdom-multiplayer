@@ -626,9 +626,8 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
     }
     if f.reign > c.reign_no {
         info!("coinfall: reign {} (was {}): the crown passed on, the writs went with the old monarch", f.reign, c.reign_no);
-        // Not flushed here: the game saves the new reign only after its game-over screen. Quitting
-        // there brings the old reign back, and its hand must still be in the sidecar then. The
-        // game's next save writes both.
+        // Written with the game's next save or the first dawn. Until then the file still holds
+        // the old reign, and a load into the new one comes through here again.
         *c = Camp { opted_in: true, ..new_camp(&ident.key, f.reign) };
         l.screen = 0;
     }
