@@ -89,6 +89,9 @@ def join(n, skin_offset=0, host_loaded=False):
         if not wait_count(i, r"newgame done", 1, deadline_s=240):
             return 1
     log("all campaigns running")
+    # A fresh campaign can turn itself unjoinable just after "newgame done" (seen on master too):
+    # a host that started before that stays unjoinable.
+    time.sleep(5)
     log(f"host: {cmd(0, {'cmd': 'host', 'port': 47300})}")
     for k in range(1, n):
         before = count(k, r"Successfully caught up to host!", True)
