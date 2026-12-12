@@ -207,7 +207,7 @@ fn free(rt: &Runtime, h: usize) {
     }
 }
 
-unsafe fn destroy(rt: &Runtime, obj: Ptr) {
+pub(crate) unsafe fn destroy(rt: &Runtime, obj: Ptr) {
     if !alive(rt, obj) {
         return;
     }
@@ -490,8 +490,6 @@ pub unsafe fn not_playable_reason(rt: &Runtime) -> Option<String> {
 
 // ------------------------------------------------------------------ icons cropped to their pixels
 
-/// Bounding box (x, y, w, h; y up from the bottom) of the texels with alpha >= 0.5 in a
-/// `w` x `h` image read through `alpha(x, y)`. None when nothing is opaque.
 /// `b` (x, y, w, h with y counted from the bottom, as texture rows are) limited to its bottom
 /// `max_h` rows, sides re-trimmed to the opaque texels left. `max_h` <= 0 or a box that already
 /// fits: unchanged. `w` is the alpha grid's width.
@@ -505,6 +503,8 @@ pub fn cap_height(b: [i32; 4], max_h: i32, alpha: impl Fn(i32, i32) -> f32, w: i
     }
 }
 
+/// Bounding box (x, y, w, h; y up from the bottom) of the texels with alpha >= 0.5 in a
+/// `w` x `h` image read through `alpha(x, y)`. None when nothing is opaque.
 pub fn opaque_box(w: i32, h: i32, alpha: impl Fn(i32, i32) -> f32) -> Option<[i32; 4]> {
     let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, -1, -1);
     for y in 0..h {

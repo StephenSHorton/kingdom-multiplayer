@@ -172,11 +172,16 @@ fn with_in<R>(f: impl FnOnce(&mut Inbox) -> R) -> R {
 
 /// Network thread: a MOD_STATE / MOD_RELIABLE message from `origin`.
 pub fn on_message(origin: PeerId, k: u8, payload: &[u8]) {
+    file_message(origin, k, payload, crate::mods::is_on)
+}
+
+/// [`on_message`] with the "is this mod on here" test passed in (unit tests).
+fn file_message(origin: PeerId, k: u8, payload: &[u8], is_on: impl Fn(&str) -> bool) {
     let Ok((id, body)) = wire::decode_mod_msg(payload) else {
         C.dropped_malformed.fetch_add(1, Ordering::Relaxed);
         return;
     };
-    if !crate::mods::is_on(&id) {
+    if !is_on(&id) {
         C.dropped_not_on.fetch_add(1, Ordering::Relaxed);
         return;
     }
@@ -393,5 +398,31 @@ mod tests {
         let bad = C.dropped_malformed.load(Ordering::Relaxed);
         on_message(2, kind::MOD_RELIABLE, &[9]);
         assert_eq!(C.dropped_malformed.load(Ordering::Relaxed), bad + 1);
+    }
+
+    #[test]
+    fn messages_for_mods_that_are_on_reach_the_mod() {
+        let on = |id: &str| id.starts_with("t-on-");
+        // MOD_STATE keeps only the latest body per mod.
+        file_message(1, kind::MOD_STATE, &wire::encode_mod_msg("t-on-state", b"old"), on);
+        file_message(1, kind::MOD_STATE, &wire::encode_mod_msg("t-on-state", b"new"), on);
+        let (b, age) = latest_state("t-on-state").unwrap();
+        assert_eq!(b, b"new");
+        assert!(age < 60_000);
+        // MOD_RELIABLE: every message, in order, with its origin; drained by take_reliable.
+        for i in 0..3u8 {
+            file_message(2 + i as PeerId % 2, kind::MOD_RELIABLE, &wire::encode_mod_msg("t-on-rel", &[i]), on);
+        }
+        assert_eq!(take_reliable("t-on-rel"), vec![(2, vec![0]), (3, vec![1]), (2, vec![2])]);
+        assert!(take_reliable("t-on-rel").is_empty());
+        // A full queue drops the oldest and counts it.
+        let full = C.dropped_queue_full.load(Ordering::Relaxed);
+        for i in 0..(RELIABLE_QUEUE + 2) {
+            file_message(2, kind::MOD_RELIABLE, &wire::encode_mod_msg("t-on-full", &(i as u32).to_le_bytes()), on);
+        }
+        assert_eq!(C.dropped_queue_full.load(Ordering::Relaxed), full + 2);
+        let q = take_reliable("t-on-full");
+        assert_eq!(q.len(), RELIABLE_QUEUE);
+        assert_eq!(q[0].1, 2u32.to_le_bytes());
     }
 }

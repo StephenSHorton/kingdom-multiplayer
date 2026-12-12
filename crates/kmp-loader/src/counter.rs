@@ -353,6 +353,9 @@ pub const MAX_ICON_H: i32 = 25;
 /// loaded `Sprite` the first time such a kind is on screen (the game's sprite atlas API that
 /// would look one up by name is stripped from this build).
 static IDLE: Mutex<Option<Vec<(&'static str, Vec<usize>)>>> = Mutex::new(None);
+/// When [`IDLE`] was last filled, and how soon a scan may run again after its frames died.
+static IDLE_SCANNED_MS: AtomicU64 = AtomicU64::new(0);
+const IDLE_RESCAN_MS: u64 = 30_000;
 
 unsafe fn scan_idle_frames(rt: &Runtime) -> Vec<(&'static str, Vec<usize>)> {
     let t0 = crate::win::tick_ms();
@@ -399,10 +402,26 @@ unsafe fn scan_idle_frames(rt: &Runtime) -> Vec<(&'static str, Vec<usize>)> {
 /// was found.
 unsafe fn idle_icon(rt: &Runtime, tag: &str) -> Option<(Ptr, String)> {
     let name = IDLE_FRAMES.iter().find(|f| f.0 == tag)?.1;
+    let now = crate::win::tick_ms();
     let handles = {
         let mut g = lock(&IDLE);
+        // Every frame found last time is gone (unloaded with a scene change): scan again, at most
+        // once per IDLE_RESCAN_MS, so a frame that is simply not loaded does not cost a scan per
+        // icon rebuild.
+        let stale = g.as_ref().is_some_and(|e| {
+            let hs = e.iter().find(|e| e.0 == name).map(|e| e.1.as_slice()).unwrap_or(&[]);
+            !hs.is_empty() && hs.iter().all(|h| !overlay::alive(rt, (rt.api.il2cpp_gchandle_get_target)(*h)))
+        });
+        if stale && now.saturating_sub(IDLE_SCANNED_MS.load(Ordering::Relaxed)) >= IDLE_RESCAN_MS {
+            for (_, hs) in g.take().unwrap_or_default() {
+                for h in hs {
+                    (rt.api.il2cpp_gchandle_free)(h);
+                }
+            }
+        }
         if g.is_none() {
             *g = Some(scan_idle_frames(rt));
+            IDLE_SCANNED_MS.store(now, Ordering::Relaxed);
         }
         g.as_ref().unwrap().iter().find(|e| e.0 == name).map(|e| e.1.clone()).unwrap_or_default()
     };
@@ -416,7 +435,13 @@ unsafe fn idle_icon(rt: &Runtime, tag: &str) -> Option<(Ptr, String)> {
             Ok((c, b)) => {
                 let area = b[2] * b[3];
                 if best.map(|x| area < x.0).unwrap_or(true) {
+                    // The larger candidate's cropped copy is not kept: destroy it, not leak it.
+                    if let Some((_, old, _)) = best {
+                        overlay::destroy(rt, old);
+                    }
                     best = Some((area, c, b));
+                } else {
+                    overlay::destroy(rt, c);
                 }
             }
             Err(e) => warn!("counter: idle frame {name} not cropped ({e})"),
