@@ -88,17 +88,19 @@ def layout(canvas, rows):
 def render(canvas, pivot, rows):
     cw, ch = canvas
     w, h = layout(canvas, rows)
+    cols = max(m for _, m in rows)
     px = [[CLEAR] * w for _ in range(h)]
     for r, (_, n) in enumerate(rows):
         top = r * (ch + 1)
         for x in range(w):
             px[top][x] = GUTTER
             px[top + ch + 1][x] = GUTTER
-        for c in range(n + 1):
+        # every column line, including the right edge, also in rows shorter than the widest
+        for c in range(cols + 1):
             for y in range(top, top + ch + 2):
                 px[y][c * (cw + 1)] = GUTTER
-        # cells past this row's count stay gutter-filled, so empty slots read as "no drawing"
-        for c in range(n, max(m for _, m in rows)):
+        # cells past this row's count are gutter-filled, so empty slots read as "no drawing"
+        for c in range(n, cols):
             for y in range(top + 1, top + ch + 1):
                 for x in range(c * (cw + 1) + 1, (c + 1) * (cw + 1)):
                     px[y][x] = GUTTER
@@ -176,6 +178,11 @@ def self_test():
         check("one pivot per drawing", pivots == 15 + 8 + 14 + 12 + 13)
         # walk has 8 drawings: cell 9 of row 2 is filled with gutter (no drawing)
         check("unused slot filled", px[65 + 10][8 * 65 + 10] == GUTTER)
+        # every cell has a full gutter ring: the whole right edge and every column line are
+        # opaque in every row, including rows shorter than the widest (walk has 8 of 15)
+        check("right edge gutter in every row", all(px[y][w - 1] == GUTTER for y in range(h)))
+        check("column lines in short rows",
+              all(px[y][c * 65] == GUTTER for y in range(h) for c in range(16)))
         _, canvas, rows, size = generate(spec, a)
         check("spec rows from sequences", [n for _, n in rows] == [1, 4, 4, 4, 2])
         check("spec size", size == (4 * 33 + 1, 5 * 17 + 1))

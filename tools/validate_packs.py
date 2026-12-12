@@ -662,6 +662,8 @@ def read_png(path):
     pos, ihdr, idat = 8, None, b""
     while pos < len(data):
         n, typ = struct.unpack(">I4s", data[pos:pos + 8])
+        if pos + 12 + n > len(data):
+            raise ValueError(f"truncated {typ.decode('latin-1')} chunk")
         body = data[pos + 8:pos + 8 + n]
         if zlib.crc32(typ + body) != struct.unpack(">I", data[pos + 8 + n:pos + 12 + n])[0]:
             raise ValueError(f"bad CRC in {typ.decode('latin-1')}")
@@ -675,10 +677,14 @@ def read_png(path):
     if not ihdr:
         raise ValueError("no IHDR")
     w, h, depth, ctype, _, _, interlace = ihdr
+    if w == 0 or h == 0:
+        raise ValueError("zero width or height")
     if ctype != 6 or depth != 8 or interlace:
         return w, h, ctype, depth, None
     raw = zlib.decompress(idat)
     stride, rows, prev = w * 4, [], bytearray(w * 4)
+    if len(raw) < h * (stride + 1):
+        raise ValueError(f"image data holds {len(raw)} bytes, {w}x{h} RGBA needs {h * (stride + 1)}")
     for y in range(h):
         ft, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
         for i in range(stride):
@@ -729,7 +735,9 @@ def check_pngs(pack, specs, rep):
         if partial:
             rep.err(p, f"{partial} pixels with partial alpha (anti-aliasing is not pixel art)")
         spec = specs.get(os.path.splitext(name)[0])
-        if spec and spec["canvas"] and spec["sequences"]:
+        if spec is None:
+            rep.err(p, "no content entry uses an asset of this name (sprites/<asset id>.png)")
+        elif spec["canvas"] and spec["sequences"]:
             want = sheet_size(spec["canvas"], [len(s["keys"]) for s in spec["sequences"].values()])
             if (w, h) != want:
                 rep.err(p, f"size {w}x{h} does not match its spec's frame map {want[0]}x{want[1]}")
@@ -799,14 +807,27 @@ def default_packs():
 
 # ---------------------------------------------------------------- self-test
 
-def _write_png(path, w, h, pixels):
-    raw = b"".join(b"\x00" + bytes(c for px in pixels[y * w:(y + 1) * w] for c in px) for y in range(h))
-
+def _png_bytes(w, h, raw):
     def chunk(t, b):
         return struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+def _write_png(path, w, h, pixels):
+    raw = b"".join(b"\x00" + bytes(c for px in pixels[y * w:(y + 1) * w] for c in px) for y in range(h))
     with open(path, "wb") as f:
-        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
-                + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+        f.write(_png_bytes(w, h, raw))
+
+
+def _load_sheet_tool():
+    """Loads tools/gen_steed_sheet.py by path (python -I leaves the script folder off sys.path)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "gen_steed_sheet", os.path.join(os.path.dirname(os.path.abspath(__file__)), "gen_steed_sheet.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def _edit(path, old, new):
@@ -871,6 +892,9 @@ def self_test():
         ("stray top-level file", [], "stray", False, True, "pack layout"),
         ("PNG in src refused", [], "src_png", False, True, "decision 22"),
         ("sheet PNG right size passes", [], "png_ok", False, False, None),
+        ("gen_steed_sheet output passes", [], "png_gen", False, False, None),
+        ("PNG with no matching asset", [], "png_stray", False, True, "no content entry"),
+        ("PNG with short image data", [], "png_short", False, True, "bad PNG"),
         ("sheet PNG wrong size", [], "png_size", False, True, "does not match"),
         ("PNG partial alpha", [], "png_alpha", False, True, "partial alpha"),
         ("PNG not RGBA", [], "png_rgb", False, True, "8-bit RGBA"),
@@ -889,6 +913,17 @@ def self_test():
                 open(os.path.join(pack, "notes.txt"), "w").close()
             elif action == "src_png":
                 _write_png(os.path.join(pack, "src", "x.png"), 1, 1, [(0, 0, 0, 0)])
+            elif action == "png_gen":
+                gen = _load_sheet_tool()
+                os.makedirs(os.path.join(pack, "sprites"))
+                gen.generate(os.path.join(pack, S), os.path.join(pack, "sprites", "chaingun_weapon.png"))
+            elif action == "png_stray":
+                os.makedirs(os.path.join(pack, "sprites"))
+                _write_png(os.path.join(pack, "sprites", "cannon.png"), 1, 1, [(0, 0, 0, 0)])
+            elif action == "png_short":
+                os.makedirs(os.path.join(pack, "sprites"))
+                with open(os.path.join(pack, "sprites", "chaingun_weapon.png"), "wb") as f:
+                    f.write(_png_bytes(sheet_w, sheet_h, b"\x00" * 10))
             elif action in ("png_ok", "png_size", "png_alpha"):
                 os.makedirs(os.path.join(pack, "sprites"))
                 w, h = (sheet_w, sheet_h) if action != "png_size" else (sheet_w + 1, sheet_h)

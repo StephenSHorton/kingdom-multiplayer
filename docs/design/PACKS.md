@@ -24,7 +24,7 @@ Two forms of the same pack:
 - Only `mod.toml`, `content/`, `src/`, `sprites/` and an optional `README.md` may sit at the top level.
 - `content/` holds one `.toml` file per entry, and the file name equals the entry's `key`.
 - `src/` holds only `.toml` specs, each named by its `[asset] id`.
-- The validator checks PNGs only when `sprites/` exists.
+- The validator checks PNGs only when `sprites/` exists. Each must be named `<asset id>.png` after a spec some content entry uses; any other PNG there is an error.
 
 ## 2. The TOML subset
 
