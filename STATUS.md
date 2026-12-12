@@ -386,5 +386,20 @@ INSTALL STATE: game folder `version.dll` = sha256 97004c3c82feddec1961e5ddf5b9d9
 ## Debug mod 1c (ECOSYSTEM 1c, loader 0.2.0, build 27314101)
 - `crates/kmp-loader/src/debug.rs`: the `debug` mod (no deps, 0 hooks; on in isolated launches or with a ctl port). ctl `debug.*`: `teleport`, `give`, `set_time`, `spawn`, `grant_steed`, `world`, `events_since`, all in data/commands.json (cheat/host_only/test_only flags). Usage and error codes: TESTING.md "Debug mod". REST now keeps a command's own error `code` (was always `failed`). `switch_land` not built.
 - Tests: kmp-loader 108 (6 new: event ring + cursor, forward-only time plan, currency/season names, edge/changes helpers); kmp-rig 18. Contract 296 ok; overlap PASSED.
-- LIVE run-1797064558 and run-1797064856 (1 solo instance, fresh profiles, loader f4280672 for the second): before the clock started, `set_time` answered not_supported (clock paused). After walking the opening: set_time 20 h, day 3 9 h, 23.6 h -> night_fell and the roll to day 4; day 3 -> day 2 answered not_supported; `teleport` -45 / -10 moved monarch, steed and camera (shots shot-i0-1797064932/-946); `give` 20 coins 12 -> 32 (cap test earlier: 5000 -> clamped at 1000, negatives work); `spawn` Archer/Deer/Beggar by the monarch with the bare DebugTools (world archers 0 -> 1; shot-i0-1797064766); `grant_steed` P1Warhorse (7), Unicorn (6), 0 all ridden and verified, Gullinbursti answered not_supported (biome offers type 8); `events_since` 17 events in order with a debug/game source each. Player.log exception count unchanged by the commands (the 28 matches are the game's own Haglet/ProgramDirector stack lines from launch). Isolation: 0 save-tree changes, registry restored, audio peak 0.0000, no game process left, Steam version.dll a647d4d7 before and after.
-- Caveats: walking is needed through the opening (a teleport past it skips the campaign start); the game camera holds the title view until the first real input, and `teleport` snaps it. `spawn` on a host with clients present is refused (the RPC needs DebugTools on the clients). `set_time` only moves forward; going back needs 1d snapshots (not built).
+- LIVE run-1797065471 (2 instances, fresh profiles dbg1g, loader 7be625b3 = the final build). Solo on i0, before the join:
+  - `set_time` answered not_supported while the opening held the clock. After walking the opening: day 2 at 20 h worked, and day 1 answered not_supported.
+  - `teleport`: with no x it answered bad_args; to -40 it moved monarch, steed and camera.
+  - `give`: 5000 clamped at 1000 (`clamped` true); -990 took it to 10; 3 gems went in; slot 3 answered bad_args.
+  - `spawn`: Knight and Deer appeared by the monarch with the bare DebugTools (world knights 0 -> 1); NoSuchThing answered bad_args.
+  - `grant_steed`: Unicorn was ridden (steed_type 6, shot-i0-1797065609.png). Gullinbursti answered not_supported (the biome offers type 8), and Nope answered bad_args.
+  - `events_since`: 19 events, a cursor page of 3 with `more`, kinds in order.
+- Same run after `drive.py join 2`:
+  - On the client, `give`, `set_time`, `spawn` and `grant_steed` all answered not_host, and `world` gave role client.
+  - On the host, `spawn`, `grant_steed` and `give` slot 1 answered not_supported.
+  - The host's `give` to itself (17) and its `teleport` to -60 reached the client.
+  - Before the join, the host's Unicorn showed on the client after the join.
+  - Earlier run-1797065211 (loader df1d4286, before the guards): the host's `set_time` day 2 reached the client (synced_day 2). The host's `give` to slot 1 stayed on the host, and the host's `grant_steed` never reached the client; both are now refused.
+  - Player.log lines starting with an exception type: 0 on both. kmp ERROR: 0.
+  - Isolation: 0 save-tree changes, registry restored, audio peak 0.0000, no game process left, Steam version.dll a647d4d7 before and after.
+- Earlier runs run-1797064175 (f8a41efb), run-1797064558 and run-1797064856 (f4280672) showed these on the older builds: the paused-clock bug (hours piling up during the opening, now refused), the camera stuck on the title view (now snapped by `teleport`), and the 23.6 h -> night_fell -> day roll.
+- Caveats: walk through the opening (a teleport past it skips the campaign start). `world` building levels have only been read at 0 (no wall or castle built in these runs).

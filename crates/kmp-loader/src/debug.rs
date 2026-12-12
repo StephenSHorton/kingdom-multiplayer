@@ -191,7 +191,7 @@ pub fn plan_time(cur_day: i32, cur_time: f32, day: Option<f64>, time: Option<f64
         target_day = cur_day + 1;
     }
     if skip < 0 || (skip == 0 && t < cur_time) {
-        return Err(("not_supported", format!("not supported: the game's clock only runs forward (now day {cur_day} {cur_time:.2} h, asked day {target_day} {t:.2} h); load a snapshot to go back")));
+        return Err(("not_supported", format!("not supported: set_time only moves forward (now day {cur_day} {cur_time:.2} h, asked day {target_day} {t:.2} h); the Director schedules days, waves and seasons ahead (AddCycle) and has no rewind, so going back needs a snapshot load (not built)")));
     }
     if skip > MAX_SKIP_DAYS {
         return Err(("bad_args", format!("skip of {skip} days is over the {MAX_SKIP_DAYS}-day limit")));
@@ -492,17 +492,18 @@ fn cmd_teleport(req: &Json) -> Json {
         let steed_x = field_ptr(rt, p, "_steed").and_then(|st| position(rt, st)).map(|v| v[0] as f64);
         info!("debug: teleport local monarch {:.2} -> {x:.2} (now {:?})", from[0], to.map(|v| v[0]));
         push_event("teleport", "debug", Json::obj().with("from_x", from[0] as f64).with("x", x));
-        Json::obj().with("from_x", from[0] as f64).with("x", to.map(|v| v[0] as f64)).with("steed_x", steed_x).with("flash", flash).with("camera_x", cam)
+        Json::obj().with("from_x", from[0] as f64).with("x", to.map(|v| v[0] as f64)).with("steed_x", steed_x).with("flash", flash).with("cameras_snapped", cam)
     }
 }
 
 /// Every game camera follows `target` again, snapped (`MainCamera.SetTarget(GameObject, snap,
-/// useLead, overwrite)`). Returns the first camera's x afterwards.
-unsafe fn snap_camera(rt: &Runtime, target: Ptr) -> Option<f64> {
-    let go = invoke_inst(rt, target, "get_gameObject", &mut []).ok().filter(|g| !g.is_null())?;
-    let k = rt.class(ACS, "", "MainCamera")?;
-    let m = rt.methods_named(k, "SetTarget", 4).into_iter().next()?;
-    let mut x = None;
+/// useLead, overwrite)`). Returns how many cameras took the target; the view itself moves on
+/// the camera's next LateUpdate, so its position is not read here.
+unsafe fn snap_camera(rt: &Runtime, target: Ptr) -> u32 {
+    let Some(go) = invoke_inst(rt, target, "get_gameObject", &mut []).ok().filter(|g| !g.is_null()) else { return 0 };
+    let Some(k) = rt.class(ACS, "", "MainCamera") else { return 0 };
+    let Some(m) = rt.methods_named(k, "SetTarget", 4).into_iter().next() else { return 0 };
+    let mut n = 0;
     for cam in crate::rules::find_objects(rt, "MainCamera") {
         let (mut snap, mut lead, mut overwrite) = (1u8, 1u8, 1u8);
         let r = rt.invoke(m, cam, &mut [go, &mut snap as *mut u8 as *mut c_void, &mut lead as *mut u8 as *mut c_void, &mut overwrite as *mut u8 as *mut c_void]);
@@ -510,9 +511,9 @@ unsafe fn snap_camera(rt: &Runtime, target: Ptr) -> Option<f64> {
             warn!("debug: MainCamera.SetTarget: {e}");
             continue;
         }
-        x = x.or_else(|| position(rt, cam).map(|v| v[0] as f64));
+        n += 1;
     }
-    x
+    n
 }
 
 // ------------------------------------------------------------------ give
@@ -541,6 +542,11 @@ fn cmd_give(req: &Json) -> Json {
         let Some(p) = list.iter().find(|e| e.slot == slot).and_then(|e| e.monarch).map(|m| m as Ptr) else {
             return fail("bad_args", format!("no player in slot {slot} (slots: {:?})", list.iter().map(|e| e.slot).collect::<Vec<_>>()));
         };
+        if Some(p) != local_monarch(rt) {
+            // Seen live: the host's change to a joined player's wallet stays on the host; that
+            // player's own game keeps its count and never hears of it.
+            return not_supported(format!("slot {slot} is a remote player: its wallet is synced from that player's own game, so a host-side change would not reach it (only the local monarch's wallet can be given to)"));
+        }
         let Some(w) = wallet_of(rt, p) else { return fail("failed", "player has no wallet") };
         let before = currency(rt, w, ty);
         let mut t = ty;
@@ -757,8 +763,12 @@ fn cmd_grant_steed(req: &Json) -> Json {
             Ok(t) => t,
             Err(e) => return fail("bad_args", e),
         };
-        if let Err(e) = need_authority(rt, "grant_steed") {
-            return e;
+        match need_authority(rt, "grant_steed") {
+            Err(e) => return e,
+            // Seen live (2 games): the host rode the new steed, the client kept showing the old
+            // one (same steed object, old type), so the swap does not reach a joined game.
+            Ok(Role::Host) => return not_supported("in a session the new steed does not reach the joined games (they keep showing the old one); grant steeds solo or before anyone joins"),
+            Ok(_) => {}
         }
         let Some(p) = local_monarch(rt) else { return fail("failed", "local monarch not found") };
         let before = steed_type_of(rt, p);
