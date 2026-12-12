@@ -13,7 +13,7 @@ content mod draws (`packs/<pack>/sprites/<asset>.png`, gitignored, decision 22):
   1 px clear gutters, sized cols x (w + 1) + 1 by rows x (h + 1) + 1;
 - deterministic: same spec and palette, same bytes.
 
-    python -I tools/art/gen_art.py packs/steeds-extra/src/chaingun_weapon.toml [-o OUT.png] [--zoom N]
+    python -I tools/art/gen_art.py packs/steeds-extra/src/chaingun_weapon.toml [-o OUT.png]
     python -I tools/art/gen_art.py --self-test
 
 This is the generator that exists before Mint (SPRITE-STUDIO.md): it reads the spec tables Mint

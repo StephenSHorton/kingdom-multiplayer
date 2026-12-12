@@ -1548,14 +1548,15 @@ mod tests {
         assert!(packs.iter().any(|p| p.id == "steeds-extra" && p.error.is_none()), "{packs:?}");
         // The chain gun's sheet is rendered locally by tools/art (gitignored): with it the chain
         // gun loads and sorts first; without it, it is skipped.
+        // A missing or stale local sheet skips the chain gun with a sheet reason (both cases are
+        // covered in the_chaingun_loads_once_its_sheet_exists); it never fails the pack.
         let gun = defs.iter().find(|d| d.key == "chaingun").expect("chaingun");
-        assert_eq!(gun.skipped.is_none(), root_has_sheet(), "{:?}", gun.skipped);
+        let gun_live = gun.skipped.is_none();
+        if let Some(why) = &gun.skipped {
+            assert!(why.contains("sprites/chaingun_weapon.png"), "{why}");
+        }
         let grey = defs.iter().find(|d| d.key == "grey_warhorse").expect("grey_warhorse");
-        assert_eq!((grey.mod_type, grey.skipped.clone()), (MOD_TYPE_BASE + root_has_sheet() as i32, None));
-    }
-
-    fn root_has_sheet() -> bool {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/steeds-extra/sprites/chaingun_weapon.png").is_file()
+        assert_eq!((grey.mod_type, grey.skipped.clone()), (MOD_TYPE_BASE + gun_live as i32, None));
     }
 
     /// A copy of the example pack: without its sheet the chain gun is skipped and the grey

@@ -237,6 +237,9 @@ pub fn inflate(d: &[u8]) -> Result<(Vec<u8>, usize), String> {
                 if p + 4 + len > d.len() {
                     return Err("stored block cut".into());
                 }
+                if out.len() + len > MAX_OUT {
+                    return Err("image data too large".into());
+                }
                 out.extend_from_slice(&d[p + 4..p + 4 + len]);
                 b.pos = p + 4 + len;
             }
@@ -449,6 +452,34 @@ mod tests {
         assert!(decode(&p).unwrap_err().contains("RGBA"));
         let short = png_of(2, 1, &[vec![0, 1, 2, 3, 4]]);
         assert!(decode(&short).unwrap_err().contains("expected"));
+    }
+
+    /// Every cut and every single-byte change of a real PNG and of the dynamic-block stream is
+    /// answered with Ok or Err, never a panic (sheets are files on disk; a bad one must not take
+    /// the game down).
+    #[test]
+    fn damaged_input_never_panics() {
+        let png = tests_support::blank_png(5, 3);
+        for n in 0..png.len() {
+            let _ = decode(&png[..n]);
+        }
+        for i in 0..png.len() {
+            for x in [0x01u8, 0x80, 0xff] {
+                let mut p = png.clone();
+                p[i] ^= x;
+                let _ = decode(&p);
+            }
+        }
+        for n in 0..DYN.len() {
+            let _ = zlib_decode(&DYN[..n]);
+        }
+        for i in 0..DYN.len() {
+            for x in [0x01u8, 0x10, 0x80, 0xff] {
+                let mut z = DYN;
+                z[i] ^= x;
+                let _ = zlib_decode(&z);
+            }
+        }
     }
 }
 

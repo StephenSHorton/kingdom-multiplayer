@@ -12,7 +12,7 @@ Screenshots hold the game's art, so the output must stay out of git: the default
 Scaling is nearest-neighbour only (PIL NEAREST), so every game pixel stays a hard square.
 
     python -I tools/art/review_sheet.py packs/steeds-extra/src/chaingun_weapon.toml \
-        --shot RUN/shot-i0-123.bmp:x,y,w,h:"label" [--shot ...] [-o OUT.png]
+        --shot RUN/shot-i0-123.bmp:x,y,w,h:"label" [--shot ...] [--shot-scale 3] [-o OUT.png]
 """
 import argparse
 import hashlib
@@ -40,9 +40,20 @@ def default_dir():
 
 
 def inside_repo(path):
+    """True inside this checkout or any git checkout (the main one, another worktree): walk up
+    from the output folder looking for `.git`."""
     p = os.path.normcase(os.path.abspath(path))
     r = os.path.normcase(ROOT)
-    return p == r or p.startswith(r + os.sep)
+    if p == r or p.startswith(r + os.sep):
+        return True
+    d = os.path.dirname(os.path.abspath(path))
+    while True:
+        if os.path.exists(os.path.join(d, ".git")):
+            return True
+        up = os.path.dirname(d)
+        if up == d:
+            return False
+        d = up
 
 
 def font():
@@ -83,6 +94,14 @@ def parse_shot(arg):
     return path, (x, y, w, h), label
 
 
+def to_game_px(im, scale):
+    """A screen crop at `scale` screen px per game px back to one px per game px (NEAREST picks
+    one screen px per game px; exact when the crop starts on the game's pixel grid)."""
+    if scale <= 1:
+        return im
+    return im.resize((max(1, im.width // scale), max(1, im.height // scale)), Image.NEAREST)
+
+
 def frames(spec_path):
     img, cells, ramps = gen_art.render_sheet(spec_path)
     s, canvas, seqs, _ = gen_art.load_spec(spec_path)
@@ -117,7 +136,7 @@ def write_gifs(out_base, rows):
     return paths
 
 
-def build(spec_path, shots, out):
+def build(spec_path, shots, out, shot_scale=1):
     sheet, rows, ramps, spec = frames(spec_path)
     cw, ch = rows[0][2][0].size
     cols = max(len(r[2]) for r in rows)
@@ -127,7 +146,8 @@ def build(spec_path, shots, out):
     crops = []
     for path, (x, y, w, h), label in shots:
         im = Image.open(path).convert("RGBA").crop((x, y, x + w, y + h))
-        crops.append((im, label, os.path.basename(path), (x, y, w, h)))
+        # Shown at the frames' scale: one px per game px, then 4x, like the frame rows above.
+        crops.append((to_game_px(im, shot_scale), label, os.path.basename(path), (x, y, w, h)))
     shots_w = max([PAD + c[0].width + PAD + c[0].width * ZOOM + PAD for c in crops] + [0])
     shots_h = sum(c[0].height * ZOOM + 24 for c in crops)
     pal = gen_art.load_palette()
@@ -160,7 +180,10 @@ def build(spec_path, shots, out):
             page.alpha_composite(z, (x, yy))
             x += z.width + PAD
         y += ch * ZOOM + 24
-    text(d, (PAD, y), "IN GAME: kmp-rig shot crops, screen 1:1 and 4x nearest (camera may be N screen px per game px)")
+    if shot_scale > 1:
+        text(d, (PAD, y), f"IN GAME: kmp-rig shot crops taken at {shot_scale} screen px per game px, shown at 1 px per game px (like the frames) and 4x nearest")
+    else:
+        text(d, (PAD, y), "IN GAME: kmp-rig shot crops, screen 1:1 and 4x nearest (give --shot-scale N when the camera was N screen px per game px)")
     y += 14
     for im, label, src, box in crops:
         text(d, (PAD, y), f"{label}   [{src} crop {box[0]},{box[1]} {box[2]}x{box[3]}]", DIM)
@@ -191,13 +214,14 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("spec")
     ap.add_argument("--shot", action="append", default=[], help="PATH:x,y,w,h[:label] (crop of a kmp-rig shot)")
+    ap.add_argument("--shot-scale", type=int, default=1, help="screen px per game px in the shots (3 at the Greece camp): crops are shown at the frames' scale")
     ap.add_argument("-o", "--out")
     a = ap.parse_args()
     asset = os.path.splitext(os.path.basename(a.spec))[0]
     out = a.out or os.path.join(default_dir(), f"{asset}-review.png")
     if inside_repo(out):
         ap.error("the review sheet holds game screenshots: write it outside the repo (default %LOCALAPPDATA%)")
-    page, gifs = build(a.spec, [parse_shot(s) for s in a.shot], out)
+    page, gifs = build(a.spec, [parse_shot(s) for s in a.shot], out, a.shot_scale)
     print(page)
     for g in gifs:
         print(g)

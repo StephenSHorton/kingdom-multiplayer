@@ -199,6 +199,10 @@ pub fn load(pack_dir: &std::path::Path, id: &str, spec_ref: &str) -> Result<Load
     let text = std::fs::read_to_string(pack_dir.join("src").join(rel)).map_err(|e| format!("{spec_ref}: {e}"))?;
     let spec = parse_spec(asset, &text).map_err(|e| format!("{spec_ref}: {e}"))?;
     let png = pack_dir.join("sprites").join(format!("{asset}.png"));
+    // A sheet is a few dozen cells (PACKS §5): refuse a huge file before reading it.
+    if std::fs::metadata(&png).map(|m| m.len() > MAX_SHEET_BYTES).unwrap_or(false) {
+        return Err(format!("sprites/{asset}.png is larger than {} MB", MAX_SHEET_BYTES >> 20));
+    }
     let bytes = std::fs::read(&png).map_err(|_| format!("sprites/{asset}.png is missing (render it with tools/art/gen_art.py)"))?;
     let img = crate::png::decode(&bytes).map_err(|e| format!("sprites/{asset}.png: {e}"))?;
     let (w, h) = spec.sheet_size();
@@ -210,6 +214,8 @@ pub fn load(pack_dir: &std::path::Path, id: &str, spec_ref: &str) -> Result<Load
     }
     Ok(Loaded { id: id.to_string(), spec, img })
 }
+
+const MAX_SHEET_BYTES: u64 = 16 << 20;
 
 pub fn set_layers(v: Vec<Loaded>) {
     lock(&ST).layers = v;
@@ -505,6 +511,13 @@ pub fn cmd_layer(req: &Json) -> Json {
     if st.layers.is_empty() {
         return fail("failed", "no weapon layer loaded");
     }
+    // Checked before anything changes, so a refused request changes nothing.
+    let key = match req.get("key") {
+        None => None,
+        Some(Json::Null) => Some(None),
+        Some(Json::Num(k)) if *k >= 0.0 && k.fract() == 0.0 => Some(Some(*k as usize)),
+        Some(_) => return fail("bad_args", "key must be a whole number >= 0, or null to release"),
+    };
     if let Some(name) = req.str("state") {
         let ok = st.layers.iter().any(|l| l.spec.seq_index(name).is_some());
         if !ok {
@@ -515,10 +528,8 @@ pub fn cmd_layer(req: &Json) -> Json {
         st.shown = (usize::MAX, usize::MAX);
         st.hold = None;
     }
-    match req.get("key") {
-        Some(Json::Null) => st.hold = None,
-        Some(_) => st.hold = req.num("key").map(|k| k.max(0.0) as usize),
-        None => {}
+    if let Some(k) = key {
+        st.hold = k;
     }
     if let Some(Json::Arr(a)) = req.get("nudge") {
         if a.len() == 2 {

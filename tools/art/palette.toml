@@ -5,7 +5,7 @@
 # Ramps run dark to light. The game multiplies them by the biome light through the material.
 
 [ramp.iron]
-# Steel of the warhorse barding (player_warhorse_idle_0): its six-step blue-grey armour ramp.
+# Steel of the warhorse barding (player_warhorse_idle_0): its five-step blue-grey armour ramp.
 source = "player_warhorse_idle_0 armour"
 colours = ["#18273a", "#29394c", "#3c4b5c", "#4f5c6c", "#747f8c"]
 
