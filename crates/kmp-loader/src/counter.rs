@@ -27,6 +27,9 @@ pub const ID: &str = "counter";
 enum Src {
     /// A `Kingdom` collection field (`HashSet<T>._count` or `List<T>._size`).
     Field(&'static str),
+    /// A `Kingdom` collection behind a property getter (auto-properties: `BeggarCamps`, `dogs`,
+    /// `cats`), counted the same way.
+    Getter(&'static str),
     /// `_knights` minus the ones tagged "Squire" (a squire is a `Knight` on a "Squire" object).
     KnightsNoSquire,
     /// `_knights` tagged "Squire".
@@ -65,9 +68,9 @@ const KINDS: &[Kind] = &[
     Kind { key: "vagrants", src: Src::Field("_beggars"), icon: Some(Icon::Tag("Beggar")) },
     Kind { key: "peasants", src: Src::Live("Peasant"), icon: Some(Icon::Tag("Peasant")) },
     Kind { key: "hermits", src: Src::Field("hermits"), icon: None },
-    Kind { key: "vagrant_camps", src: Src::Field("<BeggarCamps>k__BackingField"), icon: None },
-    Kind { key: "dogs", src: Src::Field("dogs"), icon: None },
-    Kind { key: "cats", src: Src::Field("cats"), icon: None },
+    Kind { key: "vagrant_camps", src: Src::Getter("get_BeggarCamps"), icon: None },
+    Kind { key: "dogs", src: Src::Getter("get_dogs"), icon: None },
+    Kind { key: "cats", src: Src::Getter("get_cats"), icon: None },
 ];
 
 /// Settings from kmp.toml `[counter]`.
@@ -146,9 +149,13 @@ unsafe fn coll_count(rt: &Runtime, coll: Ptr) -> Option<i64> {
 /// Live members of a `HashSet<T>` of references: `_slots[i].value` for `i < _lastIndex` with a
 /// non-negative hash code. Capped at 4096. None if the layout does not match `_count`.
 unsafe fn set_items(rt: &Runtime, set: Ptr) -> Option<Vec<Ptr>> {
+    let count = rt.get_field::<i32>(set, "_count")?.max(0) as usize;
+    if count == 0 {
+        // A set that never held anything has no `_slots` array yet.
+        return Some(Vec::new());
+    }
     let slots = rt.get_field::<Ptr>(set, "_slots").filter(|p| !p.is_null())?;
     let last = rt.get_field::<i32>(set, "_lastIndex")?.max(0) as usize;
-    let count = rt.get_field::<i32>(set, "_count")? as usize;
     let len = (rt.api.il2cpp_array_length)(slots) as usize;
     let mut out = Vec::new();
     for i in 0..last.min(len).min(4096) {
@@ -202,7 +209,9 @@ unsafe fn read_counts(rt: &Runtime) -> Snapshot {
         .iter()
         .map(|x| {
             let n = match x.src {
-                Src::Field(f) => rt.get_field::<Ptr>(k, f).and_then(|c| coll_count(rt, c)),
+                // A collection that is still null holds nothing.
+                Src::Field(f) => rt.get_field::<Ptr>(k, f).and_then(|c| if c.is_null() { Some(0) } else { coll_count(rt, c) }),
+                Src::Getter(m) => invoke_inst(rt, k, m, &mut []).ok().and_then(|c| if c.is_null() { Some(0) } else { coll_count(rt, c) }),
                 Src::KnightsNoSquire => knights.and_then(|c| coll_count(rt, c)).map(|n| n - squires.unwrap_or(0)),
                 Src::Squires => squires,
                 Src::Live(class) => find_objects(rt, class).map(|v| v.len() as i64),

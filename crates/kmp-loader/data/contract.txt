@@ -285,6 +285,9 @@ field  opt Assembly-CSharp.dll - Kingdom _berserkers
 field  opt Assembly-CSharp.dll - Kingdom _beggars
 field  opt Assembly-CSharp.dll - Kingdom _stableKeepers
 field  opt Assembly-CSharp.dll - Kingdom hermits
+method opt Assembly-CSharp.dll - Kingdom get_BeggarCamps 0
+method opt Assembly-CSharp.dll - Kingdom get_dogs 0
+method opt Assembly-CSharp.dll - Kingdom get_cats 0
 class  opt Assembly-CSharp.dll - Peasant
 class  opt Assembly-CSharp.dll - Ninja
 class  opt Assembly-CSharp.dll - Beggar
@@ -341,3 +344,5 @@ method opt UnityEngine.CoreModule.dll UnityEngine Texture2D ReadPixels 3
 method opt UnityEngine.CoreModule.dll UnityEngine Texture2D GetPixelBilinear 2
 method opt UnityEngine.CoreModule.dll UnityEngine RenderTexture get_active 0
 method opt UnityEngine.CoreModule.dll UnityEngine RenderTexture set_active 1
+method opt UnityEngine.CoreModule.dll UnityEngine Sprite get_packingRotation 0
+method opt UnityEngine.CoreModule.dll UnityEngine Texture get_isReadable 0
