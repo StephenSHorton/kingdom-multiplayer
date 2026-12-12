@@ -47,6 +47,9 @@ pub const MAX_OFFERS: usize = 32;
 pub const MAX_SESSION_BYTES: usize = 16 << 20;
 /// A joiner that has not finished the sync by then is refused.
 pub const SYNC_TIMEOUT_MS: u64 = 120_000;
+/// A joiner welcomed by a host that sends no offer by then (a loader build without the pack
+/// sync) gives up instead of waiting forever before the game's lobby.
+pub const OFFER_TIMEOUT_MS: u64 = 20_000;
 
 const T_OFFER: u8 = 1;
 const T_REQ: u8 = 2;
@@ -504,15 +507,32 @@ pub struct ClientSync {
     pub fail: Option<String>,
     pub cache_wiped: bool,
     recv_bytes: u64,
+    welcomed_at: Option<u64>,
 }
 
 impl ClientSync {
     pub fn new(local: Vec<(String, String, [u8; 32])>, content_on: bool) -> ClientSync {
-        ClientSync { local, content_on, state: CState::WaitingOffer, offer: vec![], queue: VecDeque::new(), rx: None, to_store: vec![], to_match: vec![], outstanding: 0, session: vec![], fail: None, cache_wiped: false, recv_bytes: 0 }
+        ClientSync { local, content_on, state: CState::WaitingOffer, offer: vec![], queue: VecDeque::new(), rx: None, to_store: vec![], to_match: vec![], outstanding: 0, session: vec![], fail: None, cache_wiped: false, recv_bytes: 0, welcomed_at: None }
     }
 
     pub fn ready(&self) -> bool {
         self.state == CState::Ready
+    }
+
+    /// Network thread: the kmp WELCOME arrived (the offer follows on the mod channel).
+    pub fn welcomed(&mut self, now: u64) {
+        self.welcomed_at.get_or_insert(now);
+    }
+
+    /// Network thread: true once, when no offer came within [`OFFER_TIMEOUT_MS`] of the welcome
+    /// (the caller closes the session).
+    pub fn offer_overdue(&mut self, now: u64) -> bool {
+        let due = self.state == CState::WaitingOffer && self.welcomed_at.is_some_and(|t| now.saturating_sub(t) > OFFER_TIMEOUT_MS);
+        if due {
+            self.state = CState::Failed;
+            self.fail = Some(format!("the host sent no pack offer within {} s of the welcome (a loader without the pack sync?)", OFFER_TIMEOUT_MS / 1000));
+        }
+        due
     }
 
     fn failed(&mut self, diff: ModsDiff, why: String) -> Vec<Vec<u8>> {
@@ -1016,6 +1036,22 @@ mod tests {
         let out = c.message(&enc_chunk("p", 0, &o.data[..20]), 1);
         assert_eq!(out[0][0], T_FAIL);
         assert!(c.fail.as_ref().unwrap().contains("more bytes"));
+    }
+
+    #[test]
+    fn a_joiner_gives_up_when_no_offer_comes() {
+        let mut c = ClientSync::new(vec![], true);
+        assert!(!c.offer_overdue(1_000_000), "not welcomed yet");
+        c.welcomed(1000);
+        assert!(!c.offer_overdue(1000 + OFFER_TIMEOUT_MS));
+        assert!(c.offer_overdue(1001 + OFFER_TIMEOUT_MS));
+        assert!(!c.offer_overdue(2000 + OFFER_TIMEOUT_MS), "once");
+        assert_eq!(c.state, CState::Failed);
+        // An offer in time: never overdue.
+        let mut c = ClientSync::new(vec![], true);
+        c.welcomed(0);
+        c.message(&enc_offer(&[]), 5);
+        assert!(!c.offer_overdue(10 * OFFER_TIMEOUT_MS));
     }
 
     #[test]

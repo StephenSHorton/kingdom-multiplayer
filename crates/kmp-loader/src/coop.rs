@@ -334,6 +334,9 @@ fn pump_session(n: &mut Net) {
                         push_event(n, format!("welcomed as peer {peer} (session {session:016x}, max {max_peers})"));
                         let line = crate::modnet::on_welcomed(&host_mods);
                         push_event(n, line);
+                        if let crate::packnet::Side::Client(pc) = &mut n.packs {
+                            pc.welcomed(now);
+                        }
                     }
                     ClientEvent::Rejected(r) => {
                         push_event(n, format!("rejected: {r:?}"));
@@ -373,6 +376,17 @@ fn pump_session(n: &mut Net) {
                         push_event(n, format!("VIOLATION {v:?}"));
                     }
                     ClientEvent::Disconnected(r) => push_event(n, format!("disconnected: {r:?}")),
+                }
+            }
+            let overdue = match &mut n.packs {
+                crate::packnet::Side::Client(pc) => pc.offer_overdue(now),
+                _ => false,
+            };
+            if overdue {
+                warn!("packnet: the host sent no content pack offer within {} s of the welcome; leaving the session (is it running the same loader build?)", crate::packnet::OFFER_TIMEOUT_MS / 1000);
+                push_event(n, "no pack offer from the host: session closed".into());
+                if let Sess::Client(c) = &mut n.sess {
+                    c.close();
                 }
             }
         }
