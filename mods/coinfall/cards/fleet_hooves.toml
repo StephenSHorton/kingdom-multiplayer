@@ -1,0 +1,24 @@
+# Coinfall writ #87 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "fleet_hooves"
+number = 87
+name = "Fleet Hooves"
+tier = "copper"
+scope = "personal"
+banner = "saddle"
+text = "Your steed runs a little faster."
+set = "later"
+
+[effect_1]
+verb = "field_mul"
+class = "Steed"
+field = "walkSpeed"
+value = 1.1
+reapply = "Player.Ride"
+
+[effect_2]
+verb = "field_mul"
+class = "Steed"
+field = "runSpeed"
+value = 1.1
+reapply = "Player.Ride"

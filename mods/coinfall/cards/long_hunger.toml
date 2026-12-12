@@ -1,0 +1,23 @@
+# Coinfall writ #109 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "long_hunger"
+number = 109
+name = "Long Hunger"
+tier = "greedmark"
+scope = "kingdom"
+text = "Greed grows hungrier for the rest of the island. The crew drafts a Crown now, gates waived."
+set = "launch"
+
+[effect_1]
+verb = "director_event"
+kind = "night_mult"
+mult = 1.1
+until = "island"
+
+[effect_2]
+verb = "on_event"
+event = "picked"
+action = "open_screen"
+tier = "crown"
+who = "crew"
+waive_gates = true

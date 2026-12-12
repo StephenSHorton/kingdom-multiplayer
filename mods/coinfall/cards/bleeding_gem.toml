@@ -1,0 +1,22 @@
+# Coinfall writ #85 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "bleeding_gem"
+number = 85
+name = "Bleeding Gem"
+tier = "gem"
+scope = "area"
+banner = "bounty"
+tags = "night"
+text = "Some blood moons drop a gem at your feet."
+set = "launch"
+
+[effect_1]
+verb = "on_event"
+event = "red_moon_start"
+action = "spawn_currency"
+currency = "gem"
+amount = 1
+cap = 1
+cap_per = "island"
+chance = 0.5
+cap_per_player = true

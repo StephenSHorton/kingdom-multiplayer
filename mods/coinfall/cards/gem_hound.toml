@@ -1,0 +1,21 @@
+# Coinfall writ #43 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "gem_hound"
+number = 43
+name = "Gem Hound"
+tier = "gem"
+scope = "kingdom"
+banner = "bounty"
+text = "A crumbling portal leaves a gem."
+set = "launch"
+
+# Host only (HasWorldAuth). The event also covers serpent portals: AUG-HOOKS §15.1.
+[effect_1]
+verb = "on_event"
+event = "portal_crumble"
+action = "spawn_currency"
+currency = "gem"
+amount = 1
+cap = 2
+cap_per = "island"
+divide_by_players = true

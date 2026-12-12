@@ -1,0 +1,24 @@
+# Coinfall writ #107 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "gilded_bait"
+number = 107
+name = "Gilded Bait"
+tier = "greedmark"
+scope = "kingdom"
+text = "Eight coins at every monarch's feet. Tonight Greed surges."
+set = "launch"
+
+[effect_1]
+verb = "director_event"
+kind = "forced_surge"
+nights = 1
+
+[effect_2]
+verb = "on_event"
+event = "picked"
+action = "spawn_currency"
+currency = "coin"
+amount = 8
+cap = 8
+cap_per = "island"
+cap_per_player = true

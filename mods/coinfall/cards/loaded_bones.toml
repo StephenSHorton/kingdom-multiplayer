@@ -1,0 +1,14 @@
+# Coinfall writ #64 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "loaded_bones"
+number = 64
+name = "Loaded Bones"
+tier = "copper"
+scope = "personal"
+tags = "meta"
+text = "Fortune favours the prepared."
+set = "launch"
+
+[effect_1]
+verb = "draft_rule"
+free_rerolls = 1

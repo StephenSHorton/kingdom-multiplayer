@@ -1,0 +1,18 @@
+# Coinfall writ #5 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "steady_hand"
+number = 5
+name = "Steady Hand"
+tier = "copper"
+scope = "kingdom"
+banner = "yew"
+text = "More perfect shots."
+set = "launch"
+
+[effect_1]
+verb = "field_add"
+class = "Archer"
+field = "perfectArrowProbability"
+value = 0.15
+reapply = ["OnEnable", "Character.Promote"]
+cap = "perfect_arrow"

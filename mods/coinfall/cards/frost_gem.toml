@@ -1,0 +1,20 @@
+# Coinfall writ #119 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "frost_gem"
+number = 119
+name = "Frost Gem"
+tier = "gem"
+scope = "area"
+banner = "sheaf"
+text = "When winter comes, a gem waits at your feet."
+set = "launch"
+
+[effect_1]
+verb = "on_event"
+event = "season_winter"
+action = "spawn_currency"
+currency = "gem"
+amount = 1
+cap = 1
+cap_per = "island"
+cap_per_player = true

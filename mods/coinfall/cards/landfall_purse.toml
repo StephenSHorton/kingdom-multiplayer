@@ -1,0 +1,20 @@
+# Coinfall writ #90 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "landfall_purse"
+number = 90
+name = "Landfall Purse"
+tier = "copper"
+scope = "area"
+banner = "saddle"
+text = "On each new shore, five coins wait at your feet."
+set = "later"
+
+[effect_1]
+verb = "on_event"
+event = "land"
+action = "spawn_currency"
+currency = "coin"
+amount = 5
+cap = 5
+cap_per = "island"
+cap_per_player = true

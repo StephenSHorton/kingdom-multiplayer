@@ -1,0 +1,21 @@
+# Coinfall writ #77 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "moonspoil"
+number = 77
+name = "Moonspoil"
+tier = "gem"
+scope = "area"
+banner = "bounty"
+tags = "night"
+text = "When the moon bleeds, three coins fall at your feet."
+set = "launch"
+
+[effect_1]
+verb = "on_event"
+event = "red_moon_start"
+action = "spawn_currency"
+currency = "coin"
+amount = 3
+cap = 3
+cap_per = "night"
+cap_per_player = true

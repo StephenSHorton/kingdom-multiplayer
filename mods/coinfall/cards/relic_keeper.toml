@@ -1,0 +1,17 @@
+# Coinfall writ #74 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "relic_keeper"
+number = 74
+name = "Relic Keeper"
+tier = "gem"
+scope = "personal"
+banner = "saddle"
+text = "Your item of power recovers sooner."
+set = "launch"
+
+[effect_1]
+verb = "field_mul"
+class = "ItemOfPower"
+field = "_itemCooldown"
+value = 0.7
+reapply = ["OnEnable"]

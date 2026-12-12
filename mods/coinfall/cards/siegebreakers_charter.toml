@@ -1,0 +1,26 @@
+# Coinfall writ #101 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "siegebreakers_charter"
+number = 101
+name = "Siegebreaker's Charter"
+tier = "crown"
+scope = "kingdom"
+banner = "bounty"
+text = "Knights who march on portals strike faster and harder."
+set = "launch"
+gate = "bounty>=3 or portal_destroyed"
+
+[effect_1]
+verb = "field_add"
+class = "Knight"
+field = "_attackCooldownReduction"
+value = 0.2
+reapply = ["OnEnable", "Character.Promote"]
+max = 0.5
+
+[effect_2]
+verb = "field_mul"
+class = "Knight"
+field = "_portalDamage"
+value = 1.25
+reapply = ["OnEnable", "Character.Promote"]

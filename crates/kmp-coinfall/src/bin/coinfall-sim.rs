@@ -2,13 +2,18 @@
 //! (AUGMENTS §5.6 `coinfall.sim`, build step C2). No game needed.
 //!
 //!   coinfall-sim [--runs N] [--players N] [--step 0-5] [--islands N] [--seed N] [--cards DIR]
+//!                [--set all|launch|later] [--full-hand swap|upgrade]
 //!
 //! `key=value` works too (handy where a shell eats `--`). The crew policy is simple and
 //! scripted: take a held-Banner writ when offered, use the free reroll on a card of an
 //! unheld Banner half the time, gamble a gem now and then, take a Greedmark a third of the
 //! time, skip only an empty screen. World facts (statues, portals, walls) are random.
+//! `--set` drafts only that set (default all: every writ in the folder). `--full-hand`
+//! is what a player with a full personal hand does: `swap` (default) always takes the pick
+//! and retires the lightest writ; `upgrade` takes a personal writ only when it outweighs
+//! the lightest held one, and otherwise skips.
 
-use kmp_coinfall::card::{Deity, FieldTable};
+use kmp_coinfall::card::{Deity, FieldTable, Scope, SetKind, Tier};
 use kmp_coinfall::engine::{Choice, Owner, Reign, ScreenTier, SlotKind, Threshold, World};
 use kmp_coinfall::rng::Rng;
 use kmp_coinfall::rules::{Branch, Rules, Step};
@@ -21,10 +26,12 @@ struct Args {
     islands: u32,
     seed: u64,
     cards: std::path::PathBuf,
+    set: Option<SetKind>,
+    upgrade_only: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut a = Args { runs: 2000, players: 2, step: Step::Dusk, islands: 3, seed: 1, cards: kmp_coinfall::default_cards_dir() };
+    let mut a = Args { runs: 2000, players: 2, step: Step::Dusk, islands: 3, seed: 1, cards: kmp_coinfall::default_cards_dir(), set: None, upgrade_only: false };
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < raw.len() {
@@ -46,6 +53,19 @@ fn parse_args() -> Result<Args, String> {
             "islands" => a.islands = v.parse().ok().filter(|n| (1..=10).contains(n)).ok_or_else(|| bad("islands (1-10)"))?,
             "seed" => a.seed = v.parse().map_err(|_| bad("seed"))?,
             "cards" => a.cards = v.into(),
+            "set" => {
+                a.set = match v.as_str() {
+                    "all" => None,
+                    o => Some(SetKind::parse(o).ok_or_else(|| bad("set (all, launch, later)"))?),
+                }
+            }
+            "full-hand" | "full_hand" => {
+                a.upgrade_only = match v.as_str() {
+                    "swap" => false,
+                    "upgrade" => true,
+                    _ => return Err(bad("full-hand (swap, upgrade)")),
+                }
+            }
             _ => return Err(format!("unknown option {k}")),
         }
         i += 1;
@@ -89,6 +109,9 @@ struct Stats {
     tiers: BTreeMap<(u32, u32), [u64; 3]>,
     personal: ScreenStats,
     crew: ScreenStats,
+    // island -> personal / crew screens (Crown screens excluded) on that island
+    personal_by_island: BTreeMap<u32, ScreenStats>,
+    crew_by_island: BTreeMap<u32, ScreenStats>,
     crown: ScreenStats,
     bonus_screens: u64,
     greedmark_offered: u64,
@@ -121,7 +144,9 @@ fn main() {
             if !e.is_empty() {
                 eprintln!("coinfall-sim: {e}");
             }
-            eprintln!("usage: coinfall-sim [--runs N] [--players N] [--step 0-5] [--islands N] [--seed N] [--cards DIR]");
+            eprintln!(
+                "usage: coinfall-sim [--runs N] [--players N] [--step 0-5] [--islands N] [--seed N] [--cards DIR] [--set all|launch|later] [--full-hand swap|upgrade]"
+            );
             std::process::exit(2);
         }
     };
@@ -138,15 +163,16 @@ fn main() {
     if !pack.is_ok() {
         std::process::exit(1);
     }
+    let pool = pack.cards.iter().filter(|c| args.set.is_none_or(|s| c.set == s)).count();
     let mut st = Stats::default();
     for run in 0..args.runs {
         simulate(&args, pack.cards.clone(), args.seed.wrapping_mul(1_000_003).wrapping_add(run), &mut st);
     }
-    report(&args, pack.cards.len(), &st);
+    report(&args, pool, &st);
 }
 
 fn simulate(args: &Args, cards: Vec<kmp_coinfall::card::Card>, seed: u64, st: &mut Stats) {
-    let mut r = Reign::new(cards, args.players, args.step, seed, Rules::default());
+    let mut r = Reign::new(cards, args.players, args.step, seed, Rules { set: args.set, ..Rules::default() });
     let mut world_rng = Rng::new(seed ^ 0x5EED_0F_C01F);
     let mut gems = vec![0u32; args.players + 1];
     let mut max_streak = 0;
@@ -188,7 +214,7 @@ fn simulate(args: &Args, cards: Vec<kmp_coinfall::card::Card>, seed: u64, st: &m
                 gem_seen = true;
             }
             st.tiers.entry((r.island().min(3), d.min(6))).or_default()[t] += 1;
-            resolve_all(&mut r, &mut world_rng, &mut gems, st);
+            resolve_all(&mut r, args.upgrade_only, &mut world_rng, &mut gems, st);
         }
         st.islands += 1;
         st.gem_within_3 += u64::from(gem_seen);
@@ -217,7 +243,8 @@ fn simulate(args: &Args, cards: Vec<kmp_coinfall::card::Card>, seed: u64, st: &m
 }
 
 /// Plays every open screen until none is left (bonus screens opened on the way included).
-fn resolve_all(r: &mut Reign, rng: &mut Rng, gems: &mut [u32], st: &mut Stats) {
+fn resolve_all(r: &mut Reign, upgrade_only: bool, rng: &mut Rng, gems: &mut [u32], st: &mut Stats) {
+    let island = r.island();
     let mut guard = 0;
     while let Some(s) = r.screens().first().cloned() {
         guard += 1;
@@ -235,7 +262,13 @@ fn resolve_all(r: &mut Reign, rng: &mut Rng, gems: &mut [u32], st: &mut Stats) {
             (_, Owner::Crew) => &mut st.crew,
             _ => &mut st.personal,
         };
-        size_stats.add(s.offers.len(), s.size, s.offers.iter().filter(|o| o.kind == SlotKind::Fill).count());
+        let fills = s.offers.iter().filter(|o| o.kind == SlotKind::Fill).count();
+        size_stats.add(s.offers.len(), s.size, fills);
+        match (s.tier, s.owner) {
+            (ScreenTier::Crown, _) => {}
+            (_, Owner::Crew) => st.crew_by_island.entry(island).or_default().add(s.offers.len(), s.size, fills),
+            _ => st.personal_by_island.entry(island).or_default().add(s.offers.len(), s.size, fills),
+        }
 
         // Gamble a gem now and then on a non-Crown screen.
         if s.tier != ScreenTier::Crown && gems[gi] > 0 && rng.f64() < 0.3 && r.gamble(s.id).is_ok() {
@@ -276,6 +309,21 @@ fn resolve_all(r: &mut Reign, rng: &mut Rng, gems: &mut [u32], st: &mut Stats) {
                 rng.below(s.offers.len())
             }))
         };
+        // A full hand under `--full-hand upgrade`: a personal writ that does not outweigh the
+        // lightest held one is skipped instead of swapped in.
+        let choice = match (choice, s.owner) {
+            (Some(Choice::Offer(k)), Owner::Player(p)) if upgrade_only && r.hand(p).len() >= Rules::default().hand_cap => {
+                let c = r.card(s.offers[k].card);
+                let personal = c.tier != Tier::Greedmark && matches!(c.scope, Scope::Personal | Scope::Area);
+                let lightest = r.hand(p).iter().map(|h| r.card(*h).power_weight).min().unwrap_or(0);
+                if personal && c.power_weight <= lightest {
+                    None
+                } else {
+                    choice
+                }
+            }
+            _ => choice,
+        };
         let Some(choice) = choice else {
             r.skip(s.id).unwrap();
             st.skips += 1;
@@ -303,7 +351,7 @@ fn resolve_all(r: &mut Reign, rng: &mut Rng, gems: &mut [u32], st: &mut Stats) {
 fn report(a: &Args, ncards: usize, st: &Stats) {
     let runs = a.runs.max(1) as f64;
     println!(
-        "coinfall-sim: {} reigns, {} player(s), step {} ({}), {} island(s), seed {}, {} writs from {}",
+        "coinfall-sim: {} reigns, {} player(s), step {} ({}), {} island(s), seed {}, {} writs (set {}, full hand {}) from {}",
         a.runs,
         a.players,
         a.step as u8,
@@ -311,6 +359,8 @@ fn report(a: &Args, ncards: usize, st: &Stats) {
         a.islands,
         a.seed,
         ncards,
+        a.set.map_or("all", |s| s.name()),
+        if a.upgrade_only { "upgrade" } else { "swap" },
         a.cards.display()
     );
     println!("\nDraft tier by island and draft (the shared roll as the crew screen saw it; draft 7 = 7th or later):");
@@ -341,6 +391,18 @@ fn report(a: &Args, ncards: usize, st: &Stats) {
     st.personal.line("personal");
     st.crew.line("crew");
     st.crown.line("crown");
+    for (i, p) in &st.personal_by_island {
+        let c = &st.crew_by_island[i];
+        let (pn, cn) = (p.screens.max(1) as f64, c.screens.max(1) as f64);
+        println!(
+            "  island {:<3} personal {:>4.2} cards/screen, empty {:>5.1}%   crew {:>4.2} cards/screen, empty {:>5.1}%",
+            i,
+            p.offers as f64 / pn,
+            100.0 * p.empty as f64 / pn,
+            c.offers as f64 / cn,
+            100.0 * c.empty as f64 / cn
+        );
+    }
     println!("  bonus Crown screens: {:.2} per reign", st.bonus_screens as f64 / runs);
     println!(
         "  Greedmark offered on {:.1}% of eligible screens, taken {:.2} per reign; director events {:.2} per reign",

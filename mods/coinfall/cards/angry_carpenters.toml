@@ -1,0 +1,26 @@
+# Coinfall writ #22 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "angry_carpenters"
+number = 22
+name = "Angry Carpenters"
+tier = "copper"
+scope = "kingdom"
+banner = "bastion"
+tags = "loud"
+text = "Builders fight back."
+set = "later"
+
+[effect_1]
+verb = "field_set"
+class = "Worker"
+field = "canAttack"
+value = true
+reapply = ["OnEnable", "Character.Promote"]
+
+# Raised toward the farmer's level; the number is tuned in the live check (builders must not die en masse).
+[effect_2]
+verb = "field_add"
+class = "Worker"
+field = "attackDamage"
+value = 1
+reapply = ["OnEnable", "Character.Promote"]

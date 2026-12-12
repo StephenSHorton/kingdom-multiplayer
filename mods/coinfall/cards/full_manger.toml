@@ -1,0 +1,17 @@
+# Coinfall writ #69 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "full_manger"
+number = 69
+name = "Full Manger"
+tier = "copper"
+scope = "personal"
+banner = "saddle"
+text = "A fed steed stays fresh twice as long."
+set = "launch"
+
+[effect_1]
+verb = "field_mul"
+class = "Steed"
+field = "wellFedDuration"
+value = 2.0
+reapply = "Player.Ride"

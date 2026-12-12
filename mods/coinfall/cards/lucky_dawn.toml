@@ -1,0 +1,21 @@
+# Coinfall writ #81 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "lucky_dawn"
+number = 81
+name = "Lucky Dawn"
+tier = "gem"
+scope = "area"
+banner = "bounty"
+text = "Now and then a dawn leaves a gem at your feet."
+set = "launch"
+
+[effect_1]
+verb = "on_event"
+event = "day_start"
+action = "spawn_currency"
+currency = "gem"
+amount = 1
+cap = 1
+cap_per = "island"
+chance = 0.15
+cap_per_player = true

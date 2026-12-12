@@ -1,0 +1,18 @@
+# Coinfall writ #93 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "rich_loam"
+number = 93
+name = "Rich Loam"
+tier = "gem"
+scope = "kingdom"
+banner = "sheaf"
+text = "Blessed fields pay one coin more."
+set = "launch"
+
+[effect_1]
+verb = "field_add"
+class = "Farmland"
+field = "_empowerExtraCoins"
+value = 1
+reapply = ["OnEnable"]
+prefab = "Holder.farmlandPrefab"

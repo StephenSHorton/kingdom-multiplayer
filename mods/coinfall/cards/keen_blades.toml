@@ -1,0 +1,17 @@
+# Coinfall writ #96 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "keen_blades"
+number = 96
+name = "Keen Blades"
+tier = "gem"
+scope = "kingdom"
+banner = ["bastion", "bounty"]
+text = "Knights strike harder."
+set = "launch"
+
+[effect_1]
+verb = "field_add"
+class = "Knight"
+field = "_attackDamage"
+value = 1
+reapply = ["OnEnable", "Character.Promote"]

@@ -1,0 +1,21 @@
+# Coinfall writ #86 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "breakers_share"
+number = 86
+name = "Breaker's Share"
+tier = "copper"
+scope = "area"
+banner = "bounty"
+text = "When a portal crumbles, three coins fall at your feet."
+set = "launch"
+
+# Host only (HasWorldAuth); serpent portals too (AUG-HOOKS §15.1).
+[effect_1]
+verb = "on_event"
+event = "portal_crumble"
+action = "spawn_currency"
+currency = "coin"
+amount = 3
+cap = 6
+cap_per = "island"
+cap_per_player = true

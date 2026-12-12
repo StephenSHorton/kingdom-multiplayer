@@ -1,0 +1,25 @@
+# Coinfall writ #123 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "deep_hunger"
+number = 123
+name = "Deep Hunger"
+tier = "greedmark"
+scope = "kingdom"
+text = "Greed grows much hungrier for the rest of the island. Two gems for every monarch now."
+set = "launch"
+
+[effect_1]
+verb = "director_event"
+kind = "night_mult"
+mult = 1.15
+until = "island"
+
+[effect_2]
+verb = "on_event"
+event = "picked"
+action = "spawn_currency"
+currency = "gem"
+amount = 2
+cap = 2
+cap_per = "island"
+cap_per_player = true

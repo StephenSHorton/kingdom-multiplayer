@@ -1,0 +1,32 @@
+# Coinfall writ #83 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "royal_stable"
+number = 83
+name = "Royal Stable"
+tier = "crown"
+scope = "personal"
+banner = "saddle"
+text = "Your steed is fit for a king: it tires less, and its power returns sooner."
+set = "launch"
+gate = "personal:saddle>=3"
+
+[effect_1]
+verb = "field_mul"
+class = "Steed"
+field = "walkStaminaRate"
+value = 0.75
+reapply = "Player.Ride"
+
+[effect_2]
+verb = "field_mul"
+class = "Steed"
+field = "runStaminaRate"
+value = 0.75
+reapply = "Player.Ride"
+
+[effect_3]
+verb = "field_mul"
+class = "SteedAbility"
+field = "_cooldown"
+value = 0.75
+reapply = "Player.Ride"

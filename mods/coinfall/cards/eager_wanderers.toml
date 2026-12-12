@@ -1,0 +1,17 @@
+# Coinfall writ #103 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "eager_wanderers"
+number = 103
+name = "Eager Wanderers"
+tier = "copper"
+scope = "kingdom"
+banner = "camp"
+text = "Wanderers hurry to your coin."
+set = "launch"
+
+[effect_1]
+verb = "field_mul"
+class = "Beggar"
+field = "walkSpeed"
+value = 1.25
+reapply = ["OnEnable"]

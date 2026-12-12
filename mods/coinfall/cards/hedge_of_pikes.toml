@@ -1,0 +1,17 @@
+# Coinfall writ #21 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "hedge_of_pikes"
+number = 21
+name = "Hedge of Pikes"
+tier = "copper"
+scope = "kingdom"
+banner = "bastion"
+text = "Each wall holds one more pikeman."
+set = "launch"
+
+[effect_1]
+verb = "field_add"
+class = "Kingdom"
+field = "maxPikemenPerWall"
+value = 1
+reapply = []

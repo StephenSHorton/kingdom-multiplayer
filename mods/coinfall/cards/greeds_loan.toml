@@ -1,0 +1,24 @@
+# Coinfall writ #106 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "greeds_loan"
+number = 106
+name = "Greed's Loan"
+tier = "greedmark"
+scope = "kingdom"
+text = "A gem for every monarch now. Tonight Greed surges."
+set = "launch"
+
+[effect_1]
+verb = "director_event"
+kind = "forced_surge"
+nights = 1
+
+[effect_2]
+verb = "on_event"
+event = "picked"
+action = "spawn_currency"
+currency = "gem"
+amount = 1
+cap = 1
+cap_per = "island"
+cap_per_player = true

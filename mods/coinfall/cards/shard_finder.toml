@@ -1,0 +1,22 @@
+# Coinfall writ #114 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "shard_finder"
+number = 114
+name = "Shard Finder"
+tier = "gem"
+scope = "area"
+banner = "bounty"
+text = "When a portal crumbles, you may find a gem at your feet."
+set = "launch"
+
+# Host only (HasWorldAuth); serpent portals too (AUG-HOOKS §15.1).
+[effect_1]
+verb = "on_event"
+event = "portal_crumble"
+action = "spawn_currency"
+currency = "gem"
+amount = 1
+cap = 1
+cap_per = "island"
+chance = 0.5
+cap_per_player = true

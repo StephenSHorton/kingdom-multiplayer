@@ -1,0 +1,17 @@
+# Coinfall writ #112 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "deep_reserve"
+number = 112
+name = "Deep Reserve"
+tier = "copper"
+scope = "personal"
+banner = "saddle"
+text = "Your steed's reserve runs deeper."
+set = "launch"
+
+[effect_1]
+verb = "field_mul"
+class = "Steed"
+field = "reserveStamina"
+value = 1.5
+reapply = "Player.Ride"

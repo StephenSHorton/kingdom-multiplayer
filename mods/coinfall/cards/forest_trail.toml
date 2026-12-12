@@ -1,0 +1,17 @@
+# Coinfall writ #88 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "forest_trail"
+number = 88
+name = "Forest Trail"
+tier = "copper"
+scope = "personal"
+banner = "saddle"
+text = "The woods slow your steed less."
+set = "later"
+
+[effect_1]
+verb = "field_mul"
+class = "Steed"
+field = "forestSpeedMultiplier"
+value = 1.3
+reapply = "Player.Ride"

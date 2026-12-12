@@ -1,0 +1,48 @@
+# Coinfall writ #9 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "ashen_vigil"
+number = 9
+name = "Ashen Vigil"
+tier = "crown"
+scope = "kingdom"
+banner = "yew"
+tags = "night"
+text = "When the moon bleeds, the towers never break."
+set = "launch"
+gate = "yew>=3 or statue:archer"
+power_weight = 15
+excludes = ["red_sky_embers"]
+
+# During a blood moon every arrow burns and archers never flee.
+[effect_1]
+verb = "window"
+open = "red_moon_start"
+close = "red_moon_clear"
+
+[effect_1_inner]
+verb = "field_set"
+class = "Arrow"
+field = "isFireArrow"
+value = true
+reapply = "Arrow.OnEnable"
+
+[effect_1_inner_2]
+verb = "field_set"
+class = "Arrow"
+field = "damagePerTick"
+value = 1
+reapply = "Arrow.OnEnable"
+
+[effect_1_inner_3]
+verb = "field_set"
+class = "Arrow"
+field = "damageTicks"
+value = 3
+reapply = "Arrow.OnEnable"
+
+[effect_1_inner_4]
+verb = "field_set"
+class = "Archer"
+field = "fleeRange"
+value = 0
+reapply = ["OnEnable", "Character.Promote"]
