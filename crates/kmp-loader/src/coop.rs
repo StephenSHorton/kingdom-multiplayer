@@ -818,7 +818,7 @@ pub unsafe fn install(rt: &Runtime) -> Result<usize, String> {
             .and_then(|m| rt.method_pointer(m))
             .filter(|p| rt.in_module(*p))
             .ok_or_else(|| format!("{}.{}/{} not found", sp.class, sp.method, sp.argc))?;
-        let h = crate::detour::install_into(ptr, sp.hook, sp.slot).map_err(|e| format!("cannot hook {}.{}: {e}", sp.class, sp.method))?;
+        let h = crate::detour::hook(ptr, crate::mods::MULTIPLAYER, sp.hook, sp.slot).map_err(|e| format!("cannot hook {}.{}: {e}", sp.class, sp.method))?;
         let line = format!("{}.{} at GameAssembly+0x{:X} (stole {})", sp.class, sp.method, ptr - rt.base, h.stolen);
         info!("coop: hooked {line}");
         report.push(line);
@@ -836,17 +836,87 @@ pub unsafe fn install(rt: &Runtime) -> Result<usize, String> {
     report.push(install_shutdown_hook(rt));
     // M4: N-player host hooks (dispatch context, join scope, id remap, flag getters).
     report.extend(crate::nplayer::install(rt));
-    // M6: rules + difficulty (pass-through outside a hosted session).
-    if let Some(sh) = crate::shared() {
-        report.extend(crate::rules::install(rt, &sh.cfg.rules));
-    }
+    // M6 rules + difficulty and the loading-screen riders are their own mods now (coop-rules,
+    // riders; mods.rs), loaded right after this one.
     // M7: the player-facing Steam lobby flow + vanilla isolation.
     report.extend(crate::steam_session::install(rt));
     let _ = INSTALL_REPORT.set(report);
     INSTALLED.store(true, Ordering::Release);
-    register_commands();
-    crate::nplayer::register_commands();
     Ok(n)
+}
+
+// ------------------------------------------------------------------ the multiplayer mod
+
+/// `multiplayer` (ECOSYSTEM R4): the transport seam, N-player routing and the Steam lobby flow
+/// (coop.rs, nplayer.rs, steam_session.rs). Installed only on a build whose contract fully
+/// resolved, and with `coop_hooks` (always for an isolated launch); it registers itself as the
+/// players service's count source.
+pub struct MultiplayerMod;
+
+impl crate::mods::Mod for MultiplayerMod {
+    fn id(&self) -> &'static str {
+        crate::mods::MULTIPLAYER
+    }
+    unsafe fn on_load(&self, cx: &crate::mods::LoadCx) -> Result<crate::mods::Loaded, String> {
+        use crate::mods::Loaded;
+        let want = cx.test || cx.cfg.coop_hooks;
+        if cx.mp && want {
+            match install(cx.rt) {
+                Ok(n) => {
+                    info!("coop seam: {n} hooks installed (pass-through until host/join)");
+                    crate::players::players().set_source(crate::players::Source { owner: crate::mods::MULTIPLAYER, count: players_count, list: players_list });
+                    Ok(Loaded::On)
+                }
+                Err(e) => {
+                    error!("coop seam: install failed: {e}; host/join disabled");
+                    Err(e)
+                }
+            }
+        } else if cx.layout_ok && want {
+            error!("coop seam: not installed, required contract entries missing: {:?}", cx.missing_required);
+            Ok(Loaded::Off(format!("required contract entries missing: {:?}", cx.missing_required)))
+        } else if !cx.cfg.coop_hooks && !cx.test {
+            info!("coop seam: off (coop_hooks = false in kmp.toml); the game runs vanilla");
+            Ok(Loaded::Off("coop_hooks = false in kmp.toml".into()))
+        } else {
+            Ok(Loaded::Off("MethodInfo layout check failed".into()))
+        }
+    }
+    unsafe fn on_tick(&self, rt: &Runtime) {
+        tick(rt);
+    }
+    fn register_commands(&self) {
+        register_commands();
+        crate::nplayer::register_commands();
+    }
+}
+
+/// Players service count: a host with caught-up clients counts 1 + caught; anything else 1
+/// (clients and solo: the wave factor is the host's).
+fn players_count() -> usize {
+    let g = lock(&NET);
+    match g.as_ref() {
+        Some(n) if matches!(n.sess, Sess::Host(_)) && !n.np.caught.is_empty() => 1 + n.np.caught.len(),
+        _ => 1,
+    }
+}
+
+/// Players service list: slot 0 (this game's player one), then each caught-up client's slot
+/// with its monarch (P2 for slot 1, the extra monarch for slot 2+).
+unsafe fn players_list(rt: &Runtime) -> Vec<crate::players::PlayerSlot> {
+    use crate::players::PlayerSlot;
+    let mut slots: Vec<u8> = match lock(&NET).as_ref() {
+        Some(n) if matches!(n.sess, Sess::Host(_)) => n.np.caught.iter().filter_map(|p| n.np.slots.get(p).copied()).collect(),
+        _ => Vec::new(),
+    };
+    slots.sort_unstable();
+    let pks = crate::nplayer::pk_list();
+    let mut v = vec![PlayerSlot { slot: 0, monarch: player(rt, false).map(|p| p as usize) }];
+    for s in slots {
+        let m = if s == 1 { player(rt, true) } else { pks.iter().find(|x| x.0 == s).map(|x| x.1) };
+        v.push(PlayerSlot { slot: s, monarch: m.map(|p| p as usize) });
+    }
+    v
 }
 
 // ------------------------------------------------------------------ quit: Steam shutdown
@@ -864,7 +934,7 @@ unsafe fn install_shutdown_hook(rt: &Runtime) -> String {
         error!("coop: SteamAPI.Shutdown not found; a quit mid-session may crash on exit");
         return "SteamAPI.Shutdown: not found".into();
     };
-    match crate::detour::install_into(ptr, h_steam_shutdown as *const () as usize, &T_SHUTDOWN) {
+    match crate::detour::hook(ptr, crate::mods::MULTIPLAYER, h_steam_shutdown as *const () as usize, &T_SHUTDOWN) {
         Ok(h) => {
             let line = format!("SteamAPI.Shutdown at GameAssembly+0x{:X} (stole {})", ptr - rt.base, h.stolen);
             info!("coop: hooked {line}");

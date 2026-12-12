@@ -29,7 +29,7 @@ use crate::json::Json;
 use crate::win::tick_ms;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 // ------------------------------------------------------------------ config (pure)
@@ -133,6 +133,18 @@ impl RulesConfig {
         true
     }
 
+    /// The `[difficulty]` part, for the core players service.
+    pub fn difficulty_params(&self) -> crate::players::Difficulty {
+        crate::players::Difficulty {
+            enabled: self.difficulty,
+            baseline_players: self.baseline_players,
+            wave_per_extra_player: self.wave_per_extra_player,
+            boss_per_extra_player: self.boss_per_extra_player,
+            stealer_per_extra_player: self.stealer_per_extra_player,
+            max_multiplier: self.max_multiplier,
+        }
+    }
+
     pub fn json(&self) -> Json {
         Json::obj()
             .with("any_crown_loss", self.any_crown_loss)
@@ -149,57 +161,12 @@ impl RulesConfig {
 
 // ------------------------------------------------------------------ formulas (pure)
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cat {
-    Regular,
-    Boss,
-    Stealer,
-    /// Not scaled (`EnemyType.Object`, or a name we could not resolve).
-    Other,
-}
+pub use crate::players::{category_of_name, factor_for, Cat, Factors, BOSS_TYPES, REGULAR_TYPES, STEALER_TYPES};
 
-pub const REGULAR_TYPES: [&str; 8] = ["TrollWeak", "TrollMedium", "ToughTroll", "Ogre", "Squid", "Knight", "Archer", "Lurker"];
-pub const BOSS_TYPES: [&str; 4] = ["Boss", "KillerBoss", "GauntletBoss", "Crusher"];
-pub const STEALER_TYPES: [&str; 2] = ["Stealer", "BossWithStealer"];
-
-pub fn category_of_name(name: &str) -> Cat {
-    if REGULAR_TYPES.contains(&name) {
-        Cat::Regular
-    } else if BOSS_TYPES.contains(&name) {
-        Cat::Boss
-    } else if STEALER_TYPES.contains(&name) {
-        Cat::Stealer
-    } else {
-        Cat::Other
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Factors {
-    pub regular: f64,
-    pub boss: f64,
-    pub stealer: f64,
-}
-
-/// Wave factors for `players` (host included). Exactly 1.0 at or below the baseline or with
-/// difficulty off; `max_multiplier` caps every factor.
+/// Wave factors for `players` (host included): the core players service's maths
+/// (`players::factors`, moved there unchanged in R4a) on this config's `[difficulty]`.
 pub fn factors(c: &RulesConfig, players: i64) -> Factors {
-    let extra = (players - c.baseline_players).max(0) as f64;
-    if !c.difficulty || extra == 0.0 {
-        return Factors { regular: 1.0, boss: 1.0, stealer: 1.0 };
-    }
-    let cap = c.max_multiplier.clamp(1.0, 10.0);
-    let f = |per: f64| (1.0 + per.clamp(0.0, 5.0) * extra).min(cap);
-    Factors { regular: f(c.wave_per_extra_player), boss: f(c.boss_per_extra_player), stealer: f(c.stealer_per_extra_player) }
-}
-
-pub fn factor_for(f: &Factors, cat: Cat) -> f64 {
-    match cat {
-        Cat::Regular => f.regular,
-        Cat::Boss => f.boss,
-        Cat::Stealer => f.stealer,
-        Cat::Other => 1.0,
-    }
+    crate::players::factors(&c.difficulty_params(), players)
 }
 
 /// The any-crown rule's `GetCrownsLeft`: one entry per active monarch (true = wears its crown),
@@ -248,8 +215,6 @@ pub fn dog_allows(d: Dropper, extras_host_only: bool) -> bool {
 // ------------------------------------------------------------------ runtime state
 
 static CFG: Mutex<Option<RulesConfig>> = Mutex::new(None);
-/// Test override for the player count used by the wave factor (0 = live count).
-static FORCE_N: AtomicI64 = AtomicI64::new(0);
 /// ctl probes: call the original CanPay without the rule.
 static CANPAY_BYPASS: AtomicBool = AtomicBool::new(false);
 pub static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -286,13 +251,16 @@ fn session() -> Option<(i64, Vec<u8>)> {
     Some((1 + n.np.caught.len() as i64, slots))
 }
 
-/// Players counted for the wave factor: forced (tests), else the live session, else 1.
+/// Players counted for the wave factor: forced (tests), else the core players service's count
+/// (fed by the multiplayer mod: the live session, else 1).
 fn wave_players() -> i64 {
-    let f = FORCE_N.load(Ordering::Acquire);
-    if f > 0 {
-        return f;
-    }
-    session().map(|s| s.0).unwrap_or(1)
+    crate::players::players().wave_players()
+}
+
+/// Sets the runtime config and hands its `[difficulty]` to the players service.
+fn set_cfg(c: RulesConfig) {
+    crate::players::players().set_difficulty(c.difficulty_params());
+    *lock(&CFG) = Some(c);
 }
 
 fn cat_of(ty: i32) -> Cat {
@@ -608,9 +576,7 @@ unsafe extern "C-unwind" fn h_canpay(this: Ptr, p: Ptr, mi: *const c_void) -> u8
 
 unsafe extern "C-unwind" fn h_add(this: Ptr, ty: i32, curve: Ptr, day: i32, mult: f32, list: Ptr, log: *mut Ptr, mi: *const c_void) {
     let f = catch_unwind(|| {
-        let c = cfg();
-        let n = wave_players();
-        let f = factor_for(&factors(&c, n), cat_of(ty));
+        let f = crate::players::players().wave_factor(cat_of(ty));
         lock(&WAVE_ADDS).push((ty, mult, f));
         f
     })
@@ -652,7 +618,7 @@ unsafe extern "C-unwind" fn h_geten(this: Ptr, wave: Ptr, td: i32, md: i32, days
         let Some(s) = crate::shared() else { return };
         let rt = &s.rt;
         let n = wave_players();
-        let f = factors(&cfg(), n);
+        let f = crate::players::players().wave_factors();
         let adds = std::mem::take(&mut *lock(&WAVE_ADDS));
         let scaled: Vec<String> = adds.iter().filter(|a| a.2 != 1.0).map(|a| format!("{} {:.2}x{:.2}", type_name(a.0), a.1, a.2)).collect();
         let (count, per) = if r.is_null() { (0, vec![]) } else { blueprint_counts(rt, r) };
@@ -732,7 +698,7 @@ unsafe fn enum_values(rt: &Runtime, class: &str, names: &[&str]) -> Vec<(i32, St
 }
 
 pub unsafe fn install(rt: &Runtime, initial: &RulesConfig) -> Vec<String> {
-    *lock(&CFG) = Some(initial.clone());
+    set_cfg(initial.clone());
     let mut cats = Vec::new();
     for (names, cat) in [(&REGULAR_TYPES[..], Cat::Regular), (&BOSS_TYPES[..], Cat::Boss), (&STEALER_TYPES[..], Cat::Stealer)] {
         for (v, n) in enum_values(rt, "EnemyType", names) {
@@ -751,7 +717,7 @@ pub unsafe fn install(rt: &Runtime, initial: &RulesConfig) -> Vec<String> {
         let m = rt.class(ACS, "", cname).and_then(|k| rt.method(k, method, argc));
         let ptr = m.and_then(|m| rt.method_pointer(m)).filter(|p| rt.in_module(*p));
         match ptr {
-            Some(p) => match crate::detour::install_into(p, h, slot) {
+            Some(p) => match crate::detour::hook(p, crate::mods::COOP_RULES, h, slot) {
                 Ok(hk) => {
                     let line = format!("{cname}.{method} at GameAssembly+0x{:X} (stole {})", p - rt.base, hk.stolen);
                     info!("rules: hooked {line}");
@@ -771,8 +737,28 @@ pub unsafe fn install(rt: &Runtime, initial: &RulesConfig) -> Vec<String> {
     hook("Game", "SendLoseToClient", 0, h_lose_send as *const () as usize, &T_LOSE_SEND);
     hook("Game", "Recv_ClientsideLose", 0, h_lose_recv as *const () as usize, &T_LOSE_RECV);
     INSTALLED.store(true, Ordering::Release);
-    register_commands();
     report
+}
+
+/// `coop-rules` (ECOSYSTEM R4): the M6 host rules and the player-count wave factor applied to
+/// vanilla waves (pass-through outside a hosted session). Needs `multiplayer`.
+pub struct CoopRulesMod;
+
+impl crate::mods::Mod for CoopRulesMod {
+    fn id(&self) -> &'static str {
+        crate::mods::COOP_RULES
+    }
+    fn deps(&self) -> &'static [crate::mods::Dep] {
+        const D: [crate::mods::Dep; 1] = [crate::mods::Dep::on(crate::mods::MULTIPLAYER)];
+        &D
+    }
+    unsafe fn on_load(&self, cx: &crate::mods::LoadCx) -> Result<crate::mods::Loaded, String> {
+        install(cx.rt, &cx.cfg.rules);
+        Ok(crate::mods::Loaded::On)
+    }
+    fn register_commands(&self) {
+        register_commands();
+    }
 }
 
 // ------------------------------------------------------------------ ctl commands
@@ -817,10 +803,10 @@ fn cmd_rules(req: &Json) -> Json {
             changed.push(key);
         }
         info!("rules: runtime config set {changed:?} -> {:?}", c);
-        *lock(&CFG) = Some(c);
+        set_cfg(c);
     }
     if let Some(n) = req.num("force_n") {
-        FORCE_N.store(n.max(0.0) as i64, Ordering::Release);
+        crate::players::players().force_wave_count(n.max(0.0) as i64);
     }
     let c = cfg();
     let sess = session();
@@ -830,7 +816,7 @@ fn cmd_rules(req: &Json) -> Json {
     j.set("session_players", sess.as_ref().map(|s| s.0));
     j.set("client_slots", sess.as_ref().map(|s| s.1.iter().map(|x| Json::from(*x as i32)).collect::<Vec<_>>()));
     j.set("wave_players", n);
-    j.set("force_n", FORCE_N.load(Ordering::Relaxed));
+    j.set("force_n", crate::players::players().wave_override());
     j.set("factors", Json::obj().with("regular", f.regular).with("boss", f.boss).with("stealer", f.stealer));
     unsafe {
         j.set("has_lost", has_lost(rt));
@@ -913,10 +899,10 @@ fn cmd_wavecalc(req: &Json) -> Json {
     unsafe {
         let Some(em) = managers_field(rt, "enemies") else { return err("Managers.enemies is null") };
         let Some(wave) = pick_wave(rt, em, req.str("name")) else { return err("no wave found") };
-        let prev = FORCE_N.load(Ordering::Acquire);
+        let prev = crate::players::players().wave_override();
         let mut rows = Vec::new();
         for n in counts {
-            FORCE_N.store(n.max(1), Ordering::Release);
+            crate::players::players().force_wave_count(n.max(1));
             let mut logs = 0u8;
             let r = invoke_inst(rt, em, "GetEnemies", &mut [wave, &mut logs as *mut u8 as *mut c_void]);
             let f = factors(&cfg(), n.max(1));
@@ -936,7 +922,7 @@ fn cmd_wavecalc(req: &Json) -> Json {
                 Err(e) => rows.push(Json::obj().with("players", n).with("error", e)),
             }
         }
-        FORCE_N.store(prev, Ordering::Release);
+        crate::players::players().force_wave_count(prev);
         let day = managers_field(rt, "director").and_then(|d| invoke_inst(rt, d, "get_CurrentDayForSpawning", &mut []).ok()).and_then(|b| rt.unbox::<i32>(b));
         info!("rules: wavecalc wave '{}' day {day:?}: {}", wave_name(rt, wave), Json::Arr(rows.clone()).dump());
         Json::obj().with("wave", wave_name(rt, wave)).with("day_for_spawning", day).with("rows", rows)

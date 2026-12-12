@@ -1182,7 +1182,7 @@ pub unsafe fn install(rt: &Runtime) -> Vec<String> {
         let m = rt.method(class, method, argc);
         let ptr = m.and_then(|m| rt.method_pointer(m)).filter(|p| rt.in_module(*p));
         match (m, ptr) {
-            (Some(m), Some(p)) => match crate::detour::install_into(p, h, slot) {
+            (Some(m), Some(p)) => match crate::detour::hook(p, crate::mods::MULTIPLAYER, h, slot) {
                 Ok(hk) => {
                     if let Some(ms) = mi_slot {
                         ms.store(m as usize, Ordering::Release);
@@ -1228,7 +1228,7 @@ pub unsafe fn install(rt: &Runtime) -> Vec<String> {
         hook(c, "Game", "P2StateChanged", 1, h_p2state as *const () as usize, &T_P2STATE, None);
     }
     report.extend(install_m5(rt));
-    report.extend(crate::riders::install(rt));
+    // The loading-screen riders are their own mod (riders.rs, `riders`), loaded after this one.
     // All of them or none: a partial set would route traffic without the matching context.
     let all = ok && [&T_RECEIVE, &T_CATCHUP, &T_WSYNC, &T_CRPC, &T_PRESENT, &T_CAUGHT, &T_P2STATE].iter().all(|t| t.load(Ordering::Acquire) != 0);
     INSTALLED.store(all, Ordering::Release);
@@ -2508,7 +2508,7 @@ pub unsafe fn install_m5(rt: &Runtime) -> Vec<String> {
     let mut hook = |class: &str, method: &str, argc: i32, h: usize, slot: &'static AtomicUsize| {
         let ptr = rt.class(ACS, "", class).and_then(|k| rt.method(k, method, argc)).and_then(|m| rt.method_pointer(m)).filter(|p| rt.in_module(*p));
         match ptr {
-            Some(p) => match crate::detour::install_into(p, h, slot) {
+            Some(p) => match crate::detour::hook(p, crate::mods::MULTIPLAYER, h, slot) {
                 Ok(hk) => {
                     let line = format!("{class}.{method} at GameAssembly+0x{:X} (stole {})", p - rt.base, hk.stolen);
                     info!("np: hooked {line}");

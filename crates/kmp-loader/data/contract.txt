@@ -273,3 +273,81 @@ field  opt Assembly-CSharp.dll - Loader loaderPlayerP1
 field  opt Assembly-CSharp.dll - Loader loaderPlayerP2
 field  opt Assembly-CSharp.dll - Loader P1CoopXPos
 method opt Assembly-CSharp.dll - Loader get_isActive 0
+# --- villager counter (counter.rs; reads only)
+field  opt Assembly-CSharp.dll - Managers holder
+field  opt Assembly-CSharp.dll - Kingdom _archers
+field  opt Assembly-CSharp.dll - Kingdom _workers
+field  opt Assembly-CSharp.dll - Kingdom _farmers
+field  opt Assembly-CSharp.dll - Kingdom _knights
+field  opt Assembly-CSharp.dll - Kingdom _pikemen
+field  opt Assembly-CSharp.dll - Kingdom _javelinThrowers
+field  opt Assembly-CSharp.dll - Kingdom _berserkers
+field  opt Assembly-CSharp.dll - Kingdom _beggars
+field  opt Assembly-CSharp.dll - Kingdom _stableKeepers
+field  opt Assembly-CSharp.dll - Kingdom hermits
+method opt Assembly-CSharp.dll - Kingdom get_BeggarCamps 0
+method opt Assembly-CSharp.dll - Kingdom get_dogs 0
+method opt Assembly-CSharp.dll - Kingdom get_cats 0
+class  opt Assembly-CSharp.dll - Peasant
+class  opt Assembly-CSharp.dll - Ninja
+class  opt Assembly-CSharp.dll - Beggar
+field  opt Assembly-CSharp.dll - Holder charactersList
+method opt UnityEngine.CoreModule.dll UnityEngine GameObject get_tag 0
+method opt UnityEngine.CoreModule.dll UnityEngine Component CompareTag 1
+method opt UnityEngine.CoreModule.dll UnityEngine SpriteRenderer get_sprite 0
+# --- core overlay (overlay.rs): objects under the InterfaceCamera, copied from the coin purse
+method opt Assembly-CSharp.dll - CameraMarshaller GetInterfaceCam 0
+field  opt Assembly-CSharp.dll - InterfaceCamera InterfaceCam
+field  opt Assembly-CSharp.dll - InterfaceCamera _currrencyBagHandler
+method opt Assembly-CSharp.dll - InterfaceCamera GetCameraBound 1
+field  opt Assembly-CSharp.dll - CurrencyBagHandler _currentPlayerBags
+field  opt Assembly-CSharp.dll - CurrencyBagHandler _regularBags
+field  opt Assembly-CSharp.dll - CurrencyBag _front
+method opt Assembly-CSharp.dll - Game get_InPlayableState 0
+method opt Assembly-CSharp.dll - Game get_state 0
+method opt Assembly-CSharp.dll - Game get_interfaceOverlay 0
+field  opt Assembly-CSharp.dll - InterfaceOverlay textGlow
+field  opt Assembly-CSharp.dll - InterfaceOverlay textDark
+method opt UnityEngine.CoreModule.dll UnityEngine Camera get_orthographicSize 0
+method opt UnityEngine.CoreModule.dll UnityEngine Camera get_pixelWidth 0
+method opt UnityEngine.CoreModule.dll UnityEngine Camera get_pixelHeight 0
+method opt UnityEngine.CoreModule.dll UnityEngine Camera get_nearClipPlane 0
+method opt UnityEngine.CoreModule.dll UnityEngine GameObject AddComponent 1
+method opt UnityEngine.CoreModule.dll UnityEngine GameObject get_layer 0
+method opt UnityEngine.CoreModule.dll UnityEngine GameObject set_layer 1
+method opt UnityEngine.CoreModule.dll UnityEngine Transform SetParent 2
+method opt UnityEngine.CoreModule.dll UnityEngine Transform set_localPosition 1
+method opt UnityEngine.CoreModule.dll UnityEngine Transform set_localScale 1
+method opt UnityEngine.CoreModule.dll UnityEngine Transform InverseTransformPoint 1
+method opt UnityEngine.CoreModule.dll UnityEngine SpriteRenderer set_sprite 1
+method opt UnityEngine.CoreModule.dll UnityEngine Renderer get_sharedMaterial 0
+method opt UnityEngine.CoreModule.dll UnityEngine Renderer set_sharedMaterial 1
+method opt UnityEngine.CoreModule.dll UnityEngine Renderer get_sortingLayerID 0
+method opt UnityEngine.CoreModule.dll UnityEngine Renderer set_sortingLayerID 1
+method opt UnityEngine.CoreModule.dll UnityEngine Renderer get_sortingOrder 0
+method opt UnityEngine.CoreModule.dll UnityEngine Renderer set_sortingOrder 1
+method opt UnityEngine.CoreModule.dll UnityEngine Sprite get_bounds 0
+method opt UnityEngine.CoreModule.dll UnityEngine Sprite get_pixelsPerUnit 0
+method opt UnityEngine.CoreModule.dll UnityEngine Sprite Create 6
+method opt UnityEngine.CoreModule.dll UnityEngine Texture2D SetPixel 3
+method opt UnityEngine.CoreModule.dll UnityEngine Texture2D Apply 0
+method opt UnityEngine.CoreModule.dll UnityEngine Texture set_filterMode 1
+method opt UnityEngine.CoreModule.dll UnityEngine Texture set_wrapMode 1
+method opt UnityEngine.CoreModule.dll UnityEngine Object set_hideFlags 1
+
+method opt Assembly-CSharp.dll - CameraMarshaller GetCamera 1
+method opt Assembly-CSharp.dll - MainCamera get__camera 0
+method opt UnityEngine.CoreModule.dll UnityEngine Sprite get_textureRect 0
+method opt UnityEngine.CoreModule.dll UnityEngine Sprite get_texture 0
+method opt UnityEngine.CoreModule.dll UnityEngine Graphics CopyTexture 12
+method opt UnityEngine.CoreModule.dll UnityEngine Texture2D ReadPixels 3
+method opt UnityEngine.CoreModule.dll UnityEngine Texture2D GetPixelBilinear 2
+method opt UnityEngine.CoreModule.dll UnityEngine RenderTexture get_active 0
+method opt UnityEngine.CoreModule.dll UnityEngine RenderTexture set_active 1
+method opt UnityEngine.CoreModule.dll UnityEngine Sprite get_packingRotation 0
+method opt UnityEngine.CoreModule.dll UnityEngine Texture get_isReadable 0
+method opt UnityEngine.CoreModule.dll UnityEngine Transform get_lossyScale 0
+method opt UnityEngine.CoreModule.dll UnityEngine Transform get_position 0
+method opt UnityEngine.CoreModule.dll UnityEngine Sprite get_rect 0
+method opt UnityEngine.CoreModule.dll UnityEngine Camera get_targetTexture 0
+method opt UnityEngine.CoreModule.dll UnityEngine Resources Load 1

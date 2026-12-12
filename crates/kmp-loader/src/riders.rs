@@ -30,6 +30,9 @@ pub struct Entry {
 /// Client: the session's players besides the host, as the host last sent them.
 static ROSTER: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 static DIRTY: AtomicBool = AtomicBool::new(false);
+/// The `riders` mod is on (its hooks are in). Off: rosters are accepted and ignored, the host
+/// sends an empty one, and the loading screen stays the game's own two riders.
+static ON: AtomicBool = AtomicBool::new(false);
 /// The extra riders that exist: (slot, LoaderPlayer, GC handle).
 static EXTRAS: Mutex<Vec<(u8, usize, usize)>> = Mutex::new(Vec::new());
 /// What the game last put on its second rider: appearance, steed type, steed override.
@@ -68,6 +71,9 @@ fn parse_roster(b: &[u8]) -> Option<Vec<Entry>> {
 /// Client, network thread: the host's roster.
 pub(crate) fn on_roster(b: &[u8]) -> bool {
     let Some(r) = parse_roster(b) else { return false };
+    if !ON.load(Ordering::Acquire) {
+        return true;
+    }
     *lock(&ROSTER) = r;
     DIRTY.store(true, Ordering::Release);
     true
@@ -80,6 +86,9 @@ pub(crate) fn session_ended() {
 /// Host: every admitted player (slot >= 1). A player that has not picked a skin yet gets one of
 /// the four basic monarchs, so that nobody looks like a copy of somebody else.
 pub(crate) unsafe fn host_roster(rt: &Runtime) -> Vec<Entry> {
+    if !ON.load(Ordering::Acquire) {
+        return Vec::new();
+    }
     let mut slots = np::admitted_slots();
     slots.sort_unstable();
     let known: Vec<(u8, Option<i32>, i32)> = slots
@@ -442,13 +451,34 @@ pub unsafe fn install(rt: &Runtime) -> Vec<String> {
         ("Clean", 0, h_clean as *const () as usize, &T_CLEAN),
     ] {
         let ptr = rt.class(coop::ACS, "", "LoaderPlayer").and_then(|k| rt.method(k, method, argc)).and_then(|m| rt.method_pointer(m)).filter(|p| rt.in_module(*p));
-        match ptr.map(|p| (p, crate::detour::install_into(p, h, slot))) {
+        match ptr.map(|p| (p, crate::detour::hook(p, crate::mods::RIDERS, h, slot))) {
             Some((p, Ok(hk))) => report.push(format!("LoaderPlayer.{method} at GameAssembly+0x{:X} (stole {})", p - rt.base, hk.stolen)),
             Some((_, Err(e))) => error!("riders: cannot hook LoaderPlayer.{method}: {e}"),
             None => error!("riders: LoaderPlayer.{method}/{argc} not found"),
         }
     }
     report
+}
+
+/// `riders` (ECOSYSTEM R4): one loading-screen rider per extra player. Needs `multiplayer`.
+pub struct RidersMod;
+
+impl crate::mods::Mod for RidersMod {
+    fn id(&self) -> &'static str {
+        crate::mods::RIDERS
+    }
+    fn deps(&self) -> &'static [crate::mods::Dep] {
+        const D: [crate::mods::Dep; 1] = [crate::mods::Dep::on(crate::mods::MULTIPLAYER)];
+        &D
+    }
+    unsafe fn on_load(&self, cx: &crate::mods::LoadCx) -> Result<crate::mods::Loaded, String> {
+        let report = install(cx.rt);
+        if report.is_empty() {
+            return Err("no LoaderPlayer hook installed".into());
+        }
+        ON.store(true, Ordering::Release);
+        Ok(crate::mods::Loaded::On)
+    }
 }
 
 #[cfg(test)]

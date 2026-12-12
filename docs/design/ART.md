@@ -9,3 +9,35 @@ The rules are in `CLAUDE.md`. This file records what was measured in the game.
   ones alike (all edges of three riders fall on one 3-pixel grid, capture of 2026-12-11).
 - The mod's extra riders are clones of the game's second rider, at whole sprite pixels from the
   pair's centre (`riders.rs`, `layout`): one row for three, two rows from four.
+
+## In-game HUD (villager counter, core overlay; 2026-12-12, build 27314101)
+- Measured in a 960x540 rig window: one game pixel is **1 screen pixel** for the world (main
+  camera `CameraMarshaller.GetCamera(0)`, pixel height / (2 x ortho) / 32 ppu = 1), for the
+  coin purse (`coinbag_open`, 32 ppu on the `InterfaceCamera`) and for the `InterfaceCamera`
+  itself (960x540 render texture, ortho 8.4375, so 32 px per unit). The loading screen above is
+  a different camera (3 px).
+- The overlay (`overlay.rs`) parents its sprites to the `InterfaceCamera` at the purse's depth,
+  layer, sorting layer/order and material (`Pow-Unlit`), so it is drawn like the purse. Every
+  position is a whole number of game pixels from a screen corner; the scale is recomputed when
+  the window, camera size or ortho changes, and the overlay stays at an integer scale.
+- Icons: the game's own unit sprites, read at runtime from the character prefabs in
+  `Holder.charactersList` (tags `Archer`, `Worker`, `Farmer`, `Knight`, `Squire`, `Pikeman`,
+  `JavelinThrower`, `Beggar`, `Peasant`; other kinds fall back to a live object of the class).
+  Each sprite is cropped to its opaque texels (a sub-rect of the game's own atlas, so the same
+  texture, point filtered, no copy of the art) and drawn at the sprite's own 32 ppu: 1:1. Crops
+  seen: archer 13x22, builder 16x19, farmer 13x22, knight 22x28, squire 21x27, pikeman 51x20,
+  javelin thrower 20x35, vagrant 8x18, peasant 7x18.
+- Digits: the game font (`Fonts/Kingdom`, dynamic, size 16) has 0-9, but
+  `Font.GetCharacterInfo` and `Font.RequestCharactersInTexture` are stripped from this build,
+  so its glyphs cannot be read without uGUI. The counter uses its **own 3x5 pixel digits with a
+  1-pixel outline** (5x7 cell, 4 px advance, outlines shared between digits), built in a 50x7
+  point-filtered RGBA32 texture without mipmaps. Colours are the game's own
+  `InterfaceOverlay.textGlow` (1.0, 0.847, 0.449) fill and `textDark` (0.255, 0.176, 0.169)
+  outline, fully opaque. Each number sits on its icon's bottom line, 1 px after the icon.
+- Layout: one strip from the top-right corner (configurable), 4 px margin, 4 px between cells;
+  it wraps at half the screen width, or earlier so it never reaches a coin purse in its half of
+  the screen (purse at x 752-784, y 8-56 in a 960x540 co-op host window: rows of at most 168 px).
+  No panel.
+- Checked 1:1 and at 8-10x nearest-neighbour against the game's own sprites in rig shots
+  (run-1797059507 solo, run-1797060349 host): no smoothing, every icon and digit edge on the
+  1-px grid.
