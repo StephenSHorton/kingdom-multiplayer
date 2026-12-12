@@ -1,5 +1,11 @@
 //! Minimal JSON (RFC 8259 subset good enough for the control channel): parse + serialize.
 //! Objects keep insertion order. Numbers are f64.
+//!
+//! `mcp`: the MCP / JSON-RPC 2.0 envelope (rig stdio server, loader POST /mcp).
+//! `schema`: the JSON Schema subset the command argument schemas use.
+
+pub mod mcp;
+pub mod schema;
 
 use std::fmt::Write as _;
 
