@@ -217,10 +217,36 @@ const FN_SUCK: u8 = 13;
 const FN_MONARCH_POS: u8 = 20;
 /// Most messages held for one puppet (sucks are never thrown away, see [`suck_coin`]).
 const HOLD_MAX: usize = 512;
+/// A puppet that is not READY this long after its first held message is not coming: its held
+/// pickups become despawns. Longer than a join, during which the host is paused.
+const HOLD_EXPIRE_MS: u64 = 60_000;
+/// Most client-made spawns/despawns kept for a joiner.
+const GAP_MAX: usize = 1024;
+
+/// The pool id of a spawn (111) or despawn (112) message.
+fn pool_id(m: &[u8]) -> Option<i16> {
+    let off = match m.first()? {
+        111 => 3,
+        112 => 1,
+        _ => return None,
+    };
+    Some(i16::from_le_bytes([*m.get(off)?, *m.get(off + 1)?]))
+}
 
 /// The coin id of a wallet pickup CRPC `[100][id][fn 13][len 2][coin]`.
 fn suck_coin(m: &[u8]) -> Option<i16> {
     (m.len() >= 8 && m[0] == 100 && m[3] == FN_SUCK).then(|| i16::from_le_bytes([m[6], m[7]]))
+}
+
+/// Adds a rewritten message to a batch; [`NpNet::supersede`] may have put a 3-byte despawn in
+/// front of a spawn, and a batch counts messages.
+fn push_msg(batch: &mut Vec<Vec<u8>>, m: Vec<u8>) {
+    if m.len() > 3 && m[0] == 112 {
+        batch.push(m[..3].to_vec());
+        batch.push(m[3..].to_vec());
+    } else {
+        batch.push(m);
+    }
 }
 
 /// A pool despawn (code 112) of `id`.
@@ -275,6 +301,11 @@ pub struct NpNet {
     /// Host: messages about a monarch whose puppet the peer has not registered yet, as that peer
     /// must see them, by (peer, puppet wire id). Sent in order when the peer reports it READY.
     pub held: HashMap<(u16, i16), Vec<Vec<u8>>>,
+    /// When each `held` queue got its first message (ms).
+    held_since: HashMap<(u16, i16), u64>,
+    /// Pool spawns/despawns other clients made since the joiner's world sync: its snapshot may
+    /// predate them and broadcasts do not reach it yet. Sent when it is caught up.
+    join_gap: Vec<Vec<u8>>,
     /// Peers that have been sent their world sync (code 85); world traffic waits for it.
     pub wsync_sent: HashSet<u16>,
     /// Peers that left (kmp), for the main thread's per-peer teardown.
@@ -321,7 +352,7 @@ impl NpNet {
     fn rewrite_or_hold(&mut self, p: u16, m: &[u8]) -> Option<Vec<u8>> {
         let slot = self.slots.get(&p).copied().unwrap_or(1);
         if let Some(v) = rewrite_for(slot, self.ready.get(&p), m) {
-            return Some(v);
+            return Some(self.supersede(p, v));
         }
         self.st.relay_held += 1;
         let host = i16::from_le_bytes([m[1], m[2]]);
@@ -333,6 +364,7 @@ impl NpNet {
         let w = sigma(slot, host);
         let mut v = m.to_vec();
         v[1..3].copy_from_slice(&w.to_le_bytes());
+        self.held_since.entry((p, w)).or_insert_with(tick_ms);
         let q = self.held.entry((p, w)).or_default();
         if m.get(3) == Some(&FN_MONARCH_POS) {
             q.retain(|x| x[3] != FN_MONARCH_POS);
@@ -344,6 +376,68 @@ impl NpNet {
         }
         q.push(v);
         None
+    }
+
+    /// A spawn or despawn of coin N makes a held pickup of N stale: flushed later, it would
+    /// collect the new coin under that id. Before a spawn the peer's old copy goes first, so the
+    /// result may be two messages; [`push_msg`] splits them.
+    fn supersede(&mut self, p: u16, m: Vec<u8>) -> Vec<u8> {
+        let Some(id) = pool_id(&m) else { return m };
+        let mut hit = false;
+        for ((q, _), v) in self.held.iter_mut() {
+            if *q == p {
+                let n = v.len();
+                v.retain(|x| suck_coin(x) != Some(id));
+                hit |= v.len() != n;
+            }
+        }
+        if hit && m[0] == 111 {
+            let mut two = despawn_msg(id);
+            two.extend_from_slice(&m);
+            return two;
+        }
+        m
+    }
+
+    /// Held queues whose puppet never came: their pickups as despawns, (recipient, message).
+    fn expire_held(&mut self, now: u64) -> Vec<(u16, Vec<u8>)> {
+        let old: Vec<(u16, i16)> = self.held_since.iter().filter(|(_, t)| now.saturating_sub(**t) > HOLD_EXPIRE_MS).map(|(k, _)| *k).collect();
+        let mut out = Vec::new();
+        for k in old {
+            self.held_since.remove(&k);
+            let q = self.held.remove(&k).unwrap_or_default();
+            out.extend(q.iter().filter_map(|m| suck_coin(m)).map(|c| (k.0, despawn_msg(c))));
+        }
+        out
+    }
+
+    /// Host: `id` lies in the window of a connected client other than slot `slot`.
+    fn owned_by_other(&self, slot: u8, id: i16) -> bool {
+        let cap = self.cap_or_default();
+        id >= 16000
+            && self.slots.values().any(|&s| {
+                let (a, b) = id_window(s, cap);
+                s != slot && id >= a && id <= b
+            })
+    }
+
+    /// Takes the messages held for a puppet that is now READY.
+    fn take_held(&mut self, p: u16, w: i16) -> Vec<Vec<u8>> {
+        self.held_since.remove(&(p, w));
+        self.held.remove(&(p, w)).unwrap_or_default()
+    }
+
+    /// The joiner is caught up: the pool messages it missed. A replayed spawn follows a despawn
+    /// of its id, because the snapshot may already hold that object.
+    fn take_join_gap(&mut self) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        for m in std::mem::take(&mut self.join_gap) {
+            if let (111, Some(id)) = (m[0], pool_id(&m)) {
+                out.push(despawn_msg(id));
+            }
+            out.push(m);
+        }
+        out
     }
 
     /// The puppets of `slot` will never be READY for their peers (the player left): the coins it
@@ -359,6 +453,8 @@ impl NpNet {
             out.extend(q.iter().filter_map(|m| suck_coin(m)).map(|c| (*p, despawn_msg(c))));
             false
         });
+        let held = &self.held;
+        self.held_since.retain(|k, _| held.contains_key(k));
         out
     }
 
@@ -462,11 +558,15 @@ impl NpNet {
                 if m[0] == 111 {
                     note_client_drop(fslot, id);
                 }
-                for &p in self.caught.iter() {
+                for p in self.caught.iter().copied().collect::<Vec<_>>() {
                     if p != from {
-                        per.entry(p).or_default().push(m.to_vec());
+                        let v = self.supersede(p, m.to_vec());
+                        push_msg(per.entry(p).or_default(), v);
                         self.st.relayed_pool += 1;
                     }
+                }
+                if self.joining.is_some_and(|j| j != from && self.wsync_sent.contains(&j)) && self.join_gap.len() < GAP_MAX {
+                    self.join_gap.push(m.to_vec());
                 }
                 continue;
             }
@@ -484,7 +584,7 @@ impl NpNet {
                     continue;
                 }
                 if let Some(v) = self.rewrite_or_hold(p, &hm) {
-                    per.entry(p).or_default().push(v);
+                    push_msg(per.entry(p).or_default(), v);
                     self.st.relayed_msgs += 1;
                 }
             }
@@ -1211,7 +1311,7 @@ pub fn route_send(ch: i32, data: &[u8]) -> Option<bool> {
                     continue;
                 }
                 if let Some(v) = n.np.rewrite_or_hold(p, m) {
-                    per.entry(p).or_default().push(v);
+                    push_msg(per.entry(p).or_default(), v);
                 }
             }
         }
@@ -1291,7 +1391,7 @@ pub(crate) fn on_ctrl(n: &mut coop::Net, from: u16, b: &[u8]) {
                 n.np.wallet_resend.push_back(s);
             }
             // Under the same lock: everything routed from here on comes after these.
-            let held = n.np.held.remove(&(from, id)).unwrap_or_default();
+            let held = n.np.take_held(from, id);
             let sucks = held.iter().filter(|m| suck_coin(m).is_some()).count();
             send_game(n, from, &held, "held");
             coop::push_event(n, format!("peer {from}: puppet {id} ready ({} held message(s), {sucks} coin pickup(s))", held.len()));
@@ -1388,7 +1488,23 @@ unsafe fn on_caught_up(rt: &Runtime, k: u16) {
             return;
         }
         n.np.joining = None;
+        // First thing it gets as a caught-up peer, under the lock every other send takes.
+        let gap = n.np.take_join_gap();
+        if !gap.is_empty() {
+            coop::push_event(n, format!("peer {k}: {} pool message(s) from its join replayed", gap.len()));
+        }
+        send_game(n, k, &gap, "join gap");
         n.np.caught.insert(k);
+        // A READY from before the slot's last player left must not count for this one: the
+        // others answer the PUPPET sent below again.
+        let sk = n.np.slots.get(&k).copied().unwrap_or(1);
+        let slots = n.np.slots.clone();
+        for (p, set) in n.np.ready.iter_mut() {
+            let ps = slots.get(p).copied().unwrap_or(1);
+            if *p != k && ps != sk {
+                set.remove(&sigma(ps, monarch_id(sk)));
+            }
+        }
         if let Sess::Host(h) = &mut n.sess {
             let _ = h.set_caught_up(k, true);
         }
@@ -1560,6 +1676,14 @@ pub unsafe fn tick_host(rt: &Runtime) {
     resend_wallets(rt);
     if !ROUTING.load(Ordering::Acquire) {
         return;
+    }
+    if let Some(n) = lock(&NET).as_mut() {
+        if !n.np.held_since.is_empty() {
+            for (p, m) in n.np.expire_held(tick_ms()) {
+                coop::push_event(n, format!("peer {p}: a puppet never became ready; coin {:?} despawned there", pool_id(&m)));
+                send_game(n, p, &[m], "held coin, no puppet");
+            }
+        }
     }
     admit_next(rt);
     // Invariant: outside a dispatch, playerTwo is the real P2.
@@ -1939,9 +2063,11 @@ type PoolDespawnFn = unsafe extern "C-unwind" fn(Ptr, i16, *const c_void);
 /// Every client despawns its own copy of a host object (a coin that was picked up) and tells
 /// the host; with N clients the host got N-1 extra despawns of an object already back in its
 /// pool ("Trying to despawn ... already in pool"). A client's despawn of a host object
-/// (id < 15000) that is no longer active on the host is dropped.
+/// (id < 15000) that is no longer active on the host is dropped. So is its despawn of an object
+/// another connected client owns: the owner sends its own, and a late echo would take away the
+/// next coin the owner made under that id.
 unsafe extern "C-unwind" fn h_pool_despawn(this: Ptr, id: i16, mi: *const c_void) {
-    // 0 = pass through, 1 = no such object, 2 = stale host object.
+    // 0 = pass through, 1 = no such object, 2 = stale host object or another client's object.
     let verdict = catch_unwind(|| {
         if !coop::session_active() {
             return 0u8;
@@ -1949,6 +2075,11 @@ unsafe extern "C-unwind" fn h_pool_despawn(this: Ptr, id: i16, mi: *const c_void
         let Some(rt) = crate::shared().map(|s| &s.rt) else { return 0 };
         // Any side: with no object for the id the game calls Pool.Despawn(null), which throws an
         // ArgumentNullException inside Receive (live run 1: it ended the client's poll loop).
+        if let Some(c) = ctx_top() {
+            if lock(&NET).as_ref().is_some_and(|n| n.np.owned_by_other(c.slot, id)) {
+                return 2;
+            }
+        }
         let Some(go) = object_for_id(rt, id) else { return 1 };
         if id >= 15000 || ctx_top().is_none() {
             return 0;
@@ -2059,13 +2190,14 @@ impl Drop for SpawnWindow {
     }
 }
 
-/// `Pool.FastSpawn`: a client's own spawn (no net id given) takes any cached instance that does
+/// `Pool.FastSpawn`: a client's own spawn (not one the host asked for) takes any cached instance that does
 /// not carry a host id, and keeps that instance's id. With more clients the pool also holds
 /// coins other clients made: reusing one announced the new coin under their id, and the host
 /// dropped every later message about it as an echo, so nobody could ever pick it up (live
 /// 3-player run, campfire payment). See [`h_ishostid`].
 unsafe extern "C-unwind" fn h_fastspawn(this: Ptr, pos: *const c_void, rot: *const c_void, parent: Ptr, id: i16, receipt: u8, mi: *const c_void) -> Ptr {
-    let win = if id == -1 { catch_unwind(my_window).ok().flatten().map(|(_, a, b)| (a, b)) } else { None };
+    // `receipt`: the host asked for this spawn, and the game then never asks IsHostNetId.
+    let win = if receipt == 0 { catch_unwind(my_window).ok().flatten().map(|(_, a, b)| (a, b)) } else { None };
     let _scope = SpawnWindow(SPAWN_WINDOW.with(|w| w.replace(win)));
     tramp!(T_FASTSPAWN, FastSpawnFn)(this, pos, rot, parent, id, receipt, mi)
 }
@@ -2411,9 +2543,11 @@ unsafe fn process_leaves(rt: &Runtime) {
             n.np.ready.remove(&peer);
             n.np.wsync_sent.remove(&peer);
             n.np.held.retain(|(p, _), _| *p != peer);
+            n.np.held_since.retain(|(p, _), _| *p != peer);
             n.accepted.remove(&peer);
             if was_joining {
                 n.np.joining = None;
+                n.np.join_gap.clear();
             }
             // The others' puppets of this player are gone: hold traffic about its block for them
             // again until a rejoin's puppet is ready (else the new Pk's first CRPCs reach clients
@@ -3041,6 +3175,31 @@ mod tests {
         assert_eq!(free_id(a, a, b, |_| true), None);
     }
 
+    /// Coins a client drops while another one joins reach the joiner when it is caught up.
+    #[test]
+    fn client_coins_made_during_a_join_are_replayed() {
+        let mut np = NpNet { cap: 8, joining: Some(3), ..Default::default() };
+        for (p, s) in [(2u16, 1u8), (3, 2)] {
+            np.slots.insert(p, s);
+            np.admitted.insert(p);
+        }
+        np.caught.insert(2);
+        let mut spawn = vec![111, 10, 0];
+        spawn.extend_from_slice(&16004i16.to_le_bytes());
+        spawn.extend_from_slice(&[0; 7]);
+        np.relay(2, &assemble(&[spawn.clone()]));
+        assert!(np.join_gap.is_empty()); // before its world sync: the snapshot will have it
+        np.wsync_sent.insert(3);
+        assert!(np.relay(2, &assemble(&[spawn.clone(), despawn_msg(16005)])).is_empty());
+        assert_eq!(np.take_join_gap(), vec![despawn_msg(16004), spawn, despawn_msg(16005)]);
+        assert!(np.join_gap.is_empty());
+        // A despawn echo from the other client is not the owner's word.
+        assert!(np.owned_by_other(2, 16004) && !np.owned_by_other(1, 16004));
+        assert!(!np.owned_by_other(2, 1172));
+        np.slots.remove(&2);
+        assert!(!np.owned_by_other(2, 16004)); // the owner left
+    }
+
     /// Live 3-player run: slot 2 paid with a pooled coin that still carried slot 1's id 16001.
     #[test]
     fn local_spawns_leave_other_clients_instances_alone() {
@@ -3087,6 +3246,28 @@ mod tests {
         assert_eq!(np.drop_held_for(1), vec![(3, despawn_msg(1172))]);
         assert!(np.held.is_empty());
         assert_eq!(walk(&assemble(&[despawn_msg(1172)])), (vec![(2, 3)], true));
+        // The coin's id is reused, or the coin goes, before the puppet is there.
+        let spawn = |id: i16| {
+            let mut v = vec![111, 10, 0];
+            v.extend_from_slice(&id.to_le_bytes());
+            v.extend_from_slice(&[0; 7]);
+            v
+        };
+        for m in [spawn(1172), despawn_msg(1172)] {
+            np.rewrite_or_hold(3, &suck);
+            let mut batch = vec![];
+            push_msg(&mut batch, np.rewrite_or_hold(3, &m).unwrap());
+            assert_eq!(batch, if m[0] == 111 { vec![despawn_msg(1172), m.clone()] } else { vec![m.clone()] });
+            assert!(np.drop_held_for(1).is_empty(), "stale pickup kept");
+            assert!(np.held_since.is_empty());
+        }
+        assert_eq!(np.rewrite_or_hold(3, &spawn(1173)), Some(spawn(1173)));
+        // The puppet never comes.
+        np.rewrite_or_hold(3, &suck);
+        let t = np.held_since[&(3, 800)];
+        assert!(np.expire_held(t + HOLD_EXPIRE_MS).is_empty());
+        assert_eq!(np.expire_held(t + HOLD_EXPIRE_MS + 1), vec![(3, despawn_msg(1172))]);
+        assert!(np.held.is_empty() && np.held_since.is_empty());
         // Pickups survive a full queue.
         np.rewrite_or_hold(3, &suck);
         for _ in 0..HOLD_MAX + 10 {
