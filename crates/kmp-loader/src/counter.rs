@@ -319,6 +319,25 @@ pub struct CellPos {
     pub text: (i32, i32),
 }
 
+/// How wide a row may be: half the screen, and never as far as a coin purse in the strip's
+/// half of the screen (`purses` in game pixels from the top-left, `[x0, y0, x1, y1]`).
+pub fn row_width(anchor: Anchor, screen_w: i32, screen_h: i32, purses: &[[i32; 4]]) -> i32 {
+    let mut w = screen_w / 2;
+    for r in purses {
+        let same_half = if anchor.top() { r[1] < screen_h / 2 } else { r[3] > screen_h / 2 };
+        if !same_half {
+            continue;
+        }
+        // Space between the screen edge (after the margin) and the purse's near side.
+        let free = if anchor.right() { screen_w - MARGIN - r[2] - CELL_GAP } else { r[0] - MARGIN - CELL_GAP };
+        let reaches = if anchor.right() { r[2] > screen_w - MARGIN - w } else { r[0] < MARGIN + w };
+        if reaches {
+            w = w.min(free.max(1));
+        }
+    }
+    w
+}
+
 /// Lays cells (icon width, icon height, number width) out in rows along the anchor's edge, in
 /// reading order, each row at most `max_w` wide (one cell per row at least). Inside a cell the
 /// number follows the icon and sits on the icon's bottom line.
@@ -372,7 +391,10 @@ unsafe fn draw(rt: &Runtime, s: &Snapshot) {
         cells.push((iw, ih, overlay::text_width(&text)));
         parts.push((key, sprite, text));
     }
-    let max_w = overlay::screen_px(rt).map(|(w, _)| w / 2).unwrap_or(160);
+    let max_w = match overlay::screen_px(rt) {
+        Some((w, h)) => row_width(anchor, w, h, &overlay::purse_rects(rt)),
+        None => 160,
+    };
     let pos = layout(anchor, &cells, max_w, overlay::GLYPH_H);
     let mut keep: Vec<String> = Vec::new();
     for ((key, sprite, text), p) in parts.into_iter().zip(pos) {
@@ -480,6 +502,11 @@ fn cmd_state(req: &Json) -> Json {
         if req.get("probe").is_some() {
             j.set("probe", probe(rt));
         }
+        let purses = overlay::purse_rects(rt);
+        if let Some((w, h)) = overlay::screen_px(rt) {
+            j.set("row_width", row_width(cfg().position, w, h, &purses));
+        }
+        j.set("purses", purses.iter().map(|r| Json::from(r.iter().map(|v| Json::from(*v)).collect::<Vec<Json>>())).collect::<Vec<Json>>());
         j.set("overlay", overlay::state_json(rt, Some(ID)));
         j
     }
@@ -568,6 +595,19 @@ mod tests {
         // Bottom anchors put bottoms on the margin.
         let b = layout(Anchor::BottomLeft, &cells, 200, 7);
         assert_eq!((b[0].icon.1, b[0].text.1, b[1].icon.1), (4, 4, 4));
+    }
+
+    #[test]
+    fn rows_stop_short_of_a_purse_on_their_side() {
+        // 960x540: a purse at x 755..780 near the top limits a top-right row to 960-4-780-4.
+        let p = [[755, 10, 780, 50]];
+        assert_eq!(row_width(Anchor::TopRight, 960, 540, &p), 172);
+        // A bottom strip and a left strip are not limited by it; a purse at the far left is.
+        assert_eq!(row_width(Anchor::BottomRight, 960, 540, &p), 480);
+        assert_eq!(row_width(Anchor::TopLeft, 960, 540, &p), 480);
+        assert_eq!(row_width(Anchor::TopLeft, 960, 540, &[[100, 10, 125, 50]]), 92);
+        // No purse: half the screen.
+        assert_eq!(row_width(Anchor::TopRight, 960, 540, &[]), 480);
     }
 
     #[test]

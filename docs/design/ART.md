@@ -34,8 +34,10 @@ The rules are in `CLAUDE.md`. This file records what was measured in the game.
   point-filtered RGBA32 texture without mipmaps. Colours are the game's own
   `InterfaceOverlay.textGlow` (1.0, 0.847, 0.449) fill and `textDark` (0.255, 0.176, 0.169)
   outline, fully opaque. Each number sits on its icon's bottom line, 1 px after the icon.
-- Layout: one strip from the top-right corner (opposite the purse, configurable), 4 px margin,
-  4 px between cells; it wraps at half the screen width. No panel.
+- Layout: one strip from the top-right corner (configurable), 4 px margin, 4 px between cells;
+  it wraps at half the screen width, or earlier so it never reaches a coin purse in its half of
+  the screen (purse at x 752-784, y 8-56 in a 960x540 co-op host window: rows of at most 168 px).
+  No panel.
 - Checked 1:1 and at 8-10x nearest-neighbour against the game's own sprites in rig shots
   (run-1797059507 solo, run-1797060349 host): no smoothing, every icon and digit edge on the
   1-px grid.

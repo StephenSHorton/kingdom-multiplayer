@@ -434,6 +434,44 @@ pub fn screen_px(_rt: &Runtime) -> Option<(i32, i32)> {
     Some(((c.wu / c.g).round() as i32, (c.hu / c.g).round() as i32))
 }
 
+/// The game's coin purses on screen, in game pixels from the top-left: `[x0, y0, x1, y1]` per
+/// purse front (every player's bag, shown or not, so a layout does not jump when one opens).
+pub unsafe fn purse_rects(rt: &Runtime) -> Vec<[i32; 4]> {
+    let Some(c) = lock(&O).ctx else { return Vec::new() };
+    let cam = (rt.api.il2cpp_gchandle_get_target)(c.cam as _);
+    let Some((ic, _)) = interface_camera(rt) else { return Vec::new() };
+    let Some(cam_tr) = get_obj(rt, cam, "get_transform") else { return Vec::new() };
+    let Some(h) = rt.get_field::<Ptr>(ic, "_currrencyBagHandler").filter(|p| !p.is_null()) else { return Vec::new() };
+    let mut out = Vec::new();
+    for f in ["_currentPlayerBags", "_regularBags"] {
+        let Some(arr) = rt.get_field::<Ptr>(h, f).filter(|p| !p.is_null()) else { continue };
+        let n = (rt.api.il2cpp_array_length)(arr) as usize;
+        for i in 0..n.min(8) {
+            let bag = *((arr as usize + 0x20 + i * 8) as *const Ptr);
+            if bag.is_null() {
+                continue;
+            }
+            let Some(front) = rt.get_field::<Ptr>(bag, "_front").filter(|p| alive(rt, *p)) else { continue };
+            let Some(sprite) = get_obj(rt, front, "get_sprite").filter(|p| alive(rt, *p)) else { continue };
+            let Some(b) = bounds(rt, sprite) else { continue };
+            let Some(tr) = get_obj(rt, front, "get_transform") else { continue };
+            let Some(pos) = get::<[f32; 3]>(rt, tr, "get_position") else { continue };
+            let sc = get::<[f32; 3]>(rt, tr, "get_lossyScale").unwrap_or([1.0; 3]);
+            let mut corners = Vec::new();
+            for (dx, dy) in [(-1.0f32, -1.0f32), (1.0, 1.0)] {
+                let mut w = [pos[0] + (b[0] + dx * b[3]) * sc[0], pos[1] + (b[1] + dy * b[4]) * sc[1], pos[2]];
+                let l = invoke_inst(rt, cam_tr, "InverseTransformPoint", &mut [w.as_mut_ptr() as *mut c_void]).ok().and_then(|r| rt.unbox::<[f32; 3]>(r));
+                let Some(l) = l else { break };
+                corners.push((((l[0] + c.wu / 2.0) / c.g).round() as i32, ((c.hu / 2.0 - l[1]) / c.g).round() as i32));
+            }
+            if let [(ax, ay), (bx, by)] = corners[..] {
+                out.push([ax.min(bx), ay.min(by), ax.max(bx), ay.max(by)]);
+            }
+        }
+    }
+    out
+}
+
 /// None when the game is in a playable state; else why not (loading screen, menu, no game).
 pub unsafe fn not_playable_reason(rt: &Runtime) -> Option<String> {
     if let Some(l) = coop::singleton(rt, "Loader") {

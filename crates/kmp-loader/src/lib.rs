@@ -366,9 +366,10 @@ fn post_init(via: &str, ret: i32) {
     unsafe { mods::load_all(&cx) };
     let seam = mods::is_on(mods::MULTIPLAYER);
     // The main-thread pump drives co-op (admission, leaves, rules, Steam lobby flow) as well as
-    // the control channel: without it a normal launch could host but never admit anyone. A mod
-    // that only ticks (the villager counter) needs it too, also with `coop_hooks = false`.
-    let pump = pump_wanted(layout_ok, test, ctl_port, seam || mods::is_on(mods::COUNTER));
+    // the control channel: without it a normal launch could host but never admit anyone. The
+    // villager counter ticks on it too; with `coop_hooks = false` (game vanilla) and no ctl port
+    // there is no pump, so the counter stays off screen there.
+    let pump = pump_wanted(layout_ok, test, ctl_port, seam);
     // Self-test tick hooks only on a build whose contract fully resolved (co-op off = game untouched);
     // the test/ctl pump is separate.
     if layout_ok && ((cfg.tick_hooks && mp) || pump) {
@@ -420,10 +421,9 @@ fn post_init(via: &str, ret: i32) {
 
 /// Whether the main-thread pump (SteamManager/Game.Update hooks driving `ctl::drain` and
 /// `coop::tick`) runs: test profiles and the control channel need it, and so does every launch
-/// where the co-op seam is installed (normal players: `coop_hooks = true`, no ctl port) or a
-/// mod ticks (`mods_tick`: the seam or the counter is on).
-pub fn pump_wanted(layout_ok: bool, test: bool, ctl_port: u16, mods_tick: bool) -> bool {
-    layout_ok && (test || ctl_port != 0 || mods_tick)
+/// where the co-op seam is installed (normal players: `coop_hooks = true`, no ctl port).
+pub fn pump_wanted(layout_ok: bool, test: bool, ctl_port: u16, seam_installed: bool) -> bool {
+    layout_ok && (test || ctl_port != 0 || seam_installed)
 }
 
 #[cfg(test)]
