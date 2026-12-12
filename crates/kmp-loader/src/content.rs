@@ -777,8 +777,12 @@ pub fn adopt_legacy_ridden_in(root: &Path, legacy: &Path, key: &str, slot: i32) 
 /// What happened to the campaign slots since the old slot-keyed file was written (the core
 /// identity service reports it, sidecar.rs), so its not-yet-moved entries keep pointing at the
 /// campaign they were written for.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum LegacySlotChange {
+    /// The slots that hold a campaign in the save as loaded from disk (first sight in a launch):
+    /// entries of any other slot are stale (a new game in an empty slot does not call
+    /// `CreateNewCampaign`, so no `Replaced` would ever drop them; seen live).
+    Present(Vec<i32>),
     /// Slot `n` was deleted: its entries go, later slots move down one (`List.RemoveAt`).
     Deleted(i32),
     /// Slot `n` holds a new campaign (new game, restart): its old entries go.
@@ -791,6 +795,7 @@ pub enum LegacySlotChange {
 pub fn legacy_after(entries: &[(i32, i32, String)], change: LegacySlotChange) -> Vec<(i32, i32, String)> {
     match change {
         LegacySlotChange::Wiped => vec![],
+        LegacySlotChange::Present(live) => entries.iter().filter(|e| live.contains(&e.0)).cloned().collect(),
         LegacySlotChange::Replaced(n) => entries.iter().filter(|e| e.0 != n).cloned().collect(),
         LegacySlotChange::Deleted(n) => entries.iter().filter(|e| e.0 != n).map(|e| if e.0 > n { (e.0 - 1, e.1, e.2.clone()) } else { e.clone() }).collect(),
     }
@@ -803,7 +808,7 @@ pub fn legacy_slot_change(save_folder: &Path, change: LegacySlotChange) {
     let path = save_folder.join("kmp").join("content").join("ridden.toml");
     let Ok(text) = std::fs::read_to_string(&path) else { return };
     let before = sidecar_parse(&text);
-    let after = legacy_after(&before, change);
+    let after = legacy_after(&before, change.clone());
     if after == before {
         return;
     }
@@ -1652,6 +1657,7 @@ mod tests {
         assert_eq!(legacy_after(&e, LegacySlotChange::Deleted(1)), vec![(0, 0, "a/0".to_string()), (1, 0, "a/2".to_string()), (2, 1, "a/3".to_string())], "slot 1 goes, later slots move down");
         assert_eq!(legacy_after(&e, LegacySlotChange::Replaced(2)), vec![(0, 0, "a/0".to_string()), (1, 0, "a/1".to_string()), (3, 1, "a/3".to_string())], "a new campaign in slot 2 takes nothing");
         assert!(legacy_after(&e, LegacySlotChange::Wiped).is_empty());
+        assert_eq!(legacy_after(&e, LegacySlotChange::Present(vec![0, 1, 2])), e[..3].to_vec(), "slot 3 is empty in the loaded save: its entry is stale");
         let root = tmp("legacy-change");
         let file = root.join("kmp").join("content").join("ridden.toml");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();

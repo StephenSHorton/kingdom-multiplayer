@@ -559,6 +559,7 @@ pub unsafe fn campaign_now(rt: &Runtime, cs: Ptr) -> Option<CampaignNow> {
     let real = rt.get_field::<i32>(cs, "realStartDateTime").unwrap_or(0);
     let biome = rt.get_field::<i32>(cs, "biomeIndex").unwrap_or(0);
     let tag = save_tag(rt);
+    prune_legacy_once(rt);
     let name = slot_name(&tag, chal, slot);
     let root = root();
     Some(with_ident(|id| {
@@ -599,6 +600,33 @@ pub unsafe fn campaign_now(rt: &Runtime, cs: Ptr) -> Option<CampaignNow> {
         }
         CampaignNow { key, slot: name.clone(), id: rec.id, index: slot, challenge: chal }
     }))
+}
+
+static LEGACY_PRUNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Once per launch, against the save as loaded from disk (the core tick runs it at the title
+/// screen, before the player can start a game; `campaign_now` is the fallback): old slot-keyed
+/// entries of slots that hold no campaign go. A save with no campaign at all prunes nothing (a
+/// delete everything removes the file itself). A new game in an empty slot never calls
+/// `CreateNewCampaign` (seen live), so nothing else would stop its first sight from taking a
+/// stale entry of that slot. Solo/host only (a client's save is a dummy).
+unsafe fn prune_legacy_once(rt: &Runtime) {
+    if LEGACY_PRUNED.load(Ordering::Acquire) || crate::coop::is_client(rt) {
+        return;
+    }
+    let Some(gsd) = loaded_save(rt) else { return };
+    if gsd_bool(rt, gsd, "get_isClientDummy") != Some(false) {
+        return;
+    }
+    // The loaded save starts out empty during the splash, before the file is read (live: a
+    // tick 4 s into boot saw no campaigns in a profile with three): wait for a campaign.
+    let live: Vec<i32> = slot_ptrs(rt).iter().enumerate().filter(|(_, p)| **p != 0).map(|(i, _)| i as i32).collect();
+    if live.is_empty() || LEGACY_PRUNED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let _ = save_tag(rt);
+    info!("sidecar: campaign slots in the loaded save: {live:?}");
+    with_ident(|id| legacy_slot_change(id, crate::content::LegacySlotChange::Present(live)));
 }
 
 /// The game deleted or replaced this campaign in this launch (a mod must not write its file back).
@@ -1092,6 +1120,7 @@ pub unsafe fn tick(rt: &Runtime) {
     }
     NEXT_TICK.store(now + 1000, Ordering::Relaxed);
     let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        prune_legacy_once(rt);
         if crate::coop::kingdom(rt).is_none() || crate::coop::is_client(rt) {
             return;
         }
