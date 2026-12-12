@@ -313,3 +313,6 @@ field  opt Assembly-CSharp.dll - Wall level
 field  opt Assembly-CSharp.dll - Tower level
 field  opt Assembly-CSharp.dll - Castle level
 method opt Assembly-CSharp.dll - Director get_playing 0
+method opt Assembly-CSharp.dll - MainCamera SetTarget 4
+method opt Assembly-CSharp.dll - Kingdom get_Walls 0
+method opt Assembly-CSharp.dll - Kingdom get_Towers 0

@@ -431,8 +431,17 @@ fn cmd_world(_: &Json) -> Json {
             u.set(k, *v);
         }
         j.set("units", u);
-        j.set("walls", leveled_json(&leveled(rt, "Wall")));
-        j.set("towers", leveled_json(&leveled(rt, "Tower")));
+        // Every Wall / Tower object in the scene (FindObjectsOfType, with x and level), plus the
+        // kingdom's own registered sets (Kingdom.Walls / Kingdom.Towers).
+        let mut walls = leveled_json(&leveled(rt, "Wall"));
+        let mut towers = leveled_json(&leveled(rt, "Tower"));
+        if let Some(k) = kingdom(rt) {
+            let count = |g: &str| invoke_inst(rt, k, g, &mut []).ok().filter(|p| !p.is_null()).and_then(|c| call_i32(rt, c, "get_Count"));
+            walls.set("kingdom", count("get_Walls"));
+            towers.set("kingdom", count("get_Towers"));
+        }
+        j.set("walls", walls);
+        j.set("towers", towers);
         let castle = kingdom(rt).and_then(|k| invoke_inst(rt, k, "get_castle", &mut []).ok()).filter(|p| !p.is_null());
         j.set("castle", castle.map(|c| Json::obj().with("level", field_i32(rt, c, "level")).with("x", position(rt, c).map(|p| p[0] as f64))));
         if let Some(p) = local_monarch(rt) {
@@ -476,12 +485,34 @@ fn cmd_teleport(req: &Json) -> Json {
             let _ = invoke_inst(rt, mover, "SetGoalNoHaglet", &mut [&mut gx as *mut f32 as *mut c_void, &mut sp as *mut f32 as *mut c_void]);
         }
         let flash = invoke_inst(rt, p, "TeleportFlash", &mut []).is_ok();
+        // Snap the view to the monarch: the camera seeks slowly, and during the opening it
+        // holds a fixed target until the player's first real input.
+        let cam = snap_camera(rt, p);
         let to = position(rt, p);
         let steed_x = field_ptr(rt, p, "_steed").and_then(|st| position(rt, st)).map(|v| v[0] as f64);
         info!("debug: teleport local monarch {:.2} -> {x:.2} (now {:?})", from[0], to.map(|v| v[0]));
         push_event("teleport", "debug", Json::obj().with("from_x", from[0] as f64).with("x", x));
-        Json::obj().with("from_x", from[0] as f64).with("x", to.map(|v| v[0] as f64)).with("steed_x", steed_x).with("flash", flash)
+        Json::obj().with("from_x", from[0] as f64).with("x", to.map(|v| v[0] as f64)).with("steed_x", steed_x).with("flash", flash).with("camera_x", cam)
     }
+}
+
+/// Every game camera follows `target` again, snapped (`MainCamera.SetTarget(GameObject, snap,
+/// useLead, overwrite)`). Returns the first camera's x afterwards.
+unsafe fn snap_camera(rt: &Runtime, target: Ptr) -> Option<f64> {
+    let go = invoke_inst(rt, target, "get_gameObject", &mut []).ok().filter(|g| !g.is_null())?;
+    let k = rt.class(ACS, "", "MainCamera")?;
+    let m = rt.methods_named(k, "SetTarget", 4).into_iter().next()?;
+    let mut x = None;
+    for cam in crate::rules::find_objects(rt, "MainCamera") {
+        let (mut snap, mut lead, mut overwrite) = (1u8, 1u8, 1u8);
+        let r = rt.invoke(m, cam, &mut [go, &mut snap as *mut u8 as *mut c_void, &mut lead as *mut u8 as *mut c_void, &mut overwrite as *mut u8 as *mut c_void]);
+        if let Err(e) = r {
+            warn!("debug: MainCamera.SetTarget: {e}");
+            continue;
+        }
+        x = x.or_else(|| position(rt, cam).map(|v| v[0] as f64));
+    }
+    x
 }
 
 // ------------------------------------------------------------------ give
