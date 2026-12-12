@@ -52,6 +52,8 @@ pub const OP_LOSE: u8 = 6;
 /// game's own connect gives up 20 s after the lobby enter and a join queued behind another
 /// peer's catch-up can wait longer (protocol 2).
 pub const OP_GO: u8 = 7;
+/// Host -> client: every player past the host, for the loading screen (riders.rs).
+pub const OP_ROSTER: u8 = 8;
 
 /// P2's fixed CRPC ids (monarch, default horse, ruler abilities, items); NetworkPostbox constants.
 pub const P2_BLOCK: [i16; 9] = [901, 924, 955, 956, 957, 958, 967, 977, 979];
@@ -723,7 +725,7 @@ static PK: Mutex<Vec<(u8, usize, usize)>> = Mutex::new(Vec::new());
 /// Client: (global slot, wire id, Player component, GC handle).
 static PUPPETS: Mutex<Vec<(u8, i16, usize, usize)>> = Mutex::new(Vec::new());
 
-fn pk_of(slot: u8) -> Option<Ptr> {
+pub(crate) fn pk_of(slot: u8) -> Option<Ptr> {
     lock(&PK).iter().find(|x| x.0 == slot).map(|x| x.1 as Ptr)
 }
 
@@ -732,12 +734,12 @@ pub fn pk_list() -> Vec<(u8, Ptr)> {
     lock(&PK).iter().map(|x| (x.0, x.1 as Ptr)).collect()
 }
 
-unsafe fn unity_class(rt: &Runtime, name: &str) -> Option<Ptr> {
+pub(crate) unsafe fn unity_class(rt: &Runtime, name: &str) -> Option<Ptr> {
     rt.class("UnityEngine.CoreModule.dll", "UnityEngine", name)
 }
 
 /// `Object.Instantiate(Object)` (the non-generic overload).
-unsafe fn instantiate(rt: &Runtime, obj: Ptr) -> Result<Ptr, String> {
+pub(crate) unsafe fn instantiate(rt: &Runtime, obj: Ptr) -> Result<Ptr, String> {
     let k = unity_class(rt, "Object").ok_or("UnityEngine.Object not found")?;
     let m = rt
         .methods_named(k, "Instantiate", 1)
@@ -748,7 +750,7 @@ unsafe fn instantiate(rt: &Runtime, obj: Ptr) -> Result<Ptr, String> {
     (!r.is_null()).then_some(r).ok_or_else(|| "Instantiate returned null".into())
 }
 
-unsafe fn component(rt: &Runtime, go: Ptr, image: &str, ns: &str, class: &str, children: bool) -> Result<Ptr, String> {
+pub(crate) unsafe fn component(rt: &Runtime, go: Ptr, image: &str, ns: &str, class: &str, children: bool) -> Result<Ptr, String> {
     let k = rt.class(image, ns, class).ok_or_else(|| format!("{class} not found"))?;
     let t = rt.type_object(k).ok_or("type object")?;
     let r = if children {
@@ -760,7 +762,7 @@ unsafe fn component(rt: &Runtime, go: Ptr, image: &str, ns: &str, class: &str, c
     (!r.is_null()).then_some(r).ok_or_else(|| format!("{class} component missing"))
 }
 
-unsafe fn components_in_children(rt: &Runtime, go: Ptr, class: &str) -> Vec<Ptr> {
+pub(crate) unsafe fn components_in_children(rt: &Runtime, go: Ptr, class: &str) -> Vec<Ptr> {
     let Some(k) = rt.class(ACS, "", class) else { return vec![] };
     let Some(t) = rt.type_object(k) else { return vec![] };
     let mut inactive: u8 = 1;
@@ -1130,6 +1132,7 @@ fn check_window(slot: u8, id: i16) -> bool {
 pub(crate) fn session_ended() {
     ROUTING.store(false, Ordering::Release);
     ANY_CAUGHT.store(false, Ordering::Release);
+    crate::riders::session_ended();
 }
 
 fn getter_override() -> bool {
@@ -1225,6 +1228,7 @@ pub unsafe fn install(rt: &Runtime) -> Vec<String> {
         hook(c, "Game", "P2StateChanged", 1, h_p2state as *const () as usize, &T_P2STATE, None);
     }
     report.extend(install_m5(rt));
+    report.extend(crate::riders::install(rt));
     // All of them or none: a partial set would route traffic without the matching context.
     let all = ok && [&T_RECEIVE, &T_CATCHUP, &T_WSYNC, &T_CRPC, &T_PRESENT, &T_CAUGHT, &T_P2STATE].iter().all(|t| t.load(Ordering::Acquire) != 0);
     INSTALLED.store(all, Ordering::Release);
@@ -1422,6 +1426,11 @@ pub(crate) fn on_ctrl(n: &mut coop::Net, from: u16, b: &[u8]) {
                 coop::push_event(n, "host: your turn to join".to_string());
             }
         }
+        (Sess::Client(_), Some(&OP_ROSTER)) => {
+            if !crate::riders::on_roster(b) {
+                coop::push_event(n, "host: malformed roster".to_string());
+            }
+        }
         (Sess::Client(_), Some(&OP_LOSE)) => {
             n.np.lose_pending = true;
             coop::push_event(n, "host: game over".to_string());
@@ -1444,6 +1453,23 @@ pub(crate) fn on_ctrl(n: &mut coop::Net, from: u16, b: &[u8]) {
         }
         _ => coop::push_event(n, format!("peer {from}: unknown control message {:?}", b.first())),
     }
+}
+
+/// Host: global slots of every admitted player, the joiner included.
+pub(crate) fn admitted_slots() -> Vec<u8> {
+    lock(&NET).as_ref().map(|n| n.np.admitted.iter().filter_map(|p| n.np.slots.get(p).copied()).collect()).unwrap_or_default()
+}
+
+/// Client: this player's global slot.
+pub(crate) fn client_slot() -> Option<u8> {
+    lock(&NET).as_ref().and_then(|n| n.np.my_slot)
+}
+
+/// Host: the loading screen roster to every admitted peer.
+unsafe fn send_roster(rt: &Runtime) {
+    let msg = crate::riders::roster_msg(&crate::riders::host_roster(rt));
+    let peers: Vec<u16> = lock(&NET).as_ref().map(|n| n.np.admitted.iter().copied().collect()).unwrap_or_default();
+    ctrl_send(peers.into_iter().map(|p| (p, msg.clone())).collect());
 }
 
 /// Host: one control message to every caught-up peer. Returns how many it went to.
@@ -1548,6 +1574,7 @@ unsafe fn on_caught_up(rt: &Runtime, k: u16) {
     }
     info!("np: peer {k} slot {slot_k} caught up; sending {} control message(s)", sends.len());
     ctrl_send(sends);
+    send_roster(rt);
 }
 
 /// Host: admit the next queued peer through the game's own connect path. Slot >= 2 gets a
@@ -1630,6 +1657,7 @@ unsafe fn admit_next(rt: &Runtime) {
     // The slot first (the client sizes its id window from it before its world loads), then
     // AcceptP2PConnection's reply to the bare STEAM_CONNECT: a batch holding NullMessage code 20.
     send_hello(k, slot);
+    send_roster(rt);
     route_raw(k, &[1, 0, 20]);
     // Server_HandleOnConnect for the joiner: its "already connected" check reads the raw flag.
     // The raw caught-up flag still says "the previous joiner is caught up"; inside the join
@@ -1760,6 +1788,7 @@ pub unsafe fn tick_client(rt: &Runtime) {
         return;
     }
     tick_client_m5(rt);
+    crate::riders::tick(rt);
     let next = lock(&NET).as_mut().and_then(|n| n.np.puppet_queue.front().copied());
     let Some((slot, id, x)) = next else { return };
     let Some(src) = player(rt, true) else { return };
@@ -1822,7 +1851,7 @@ unsafe fn p2_selected_addr(rt: &Runtime) -> Option<usize> {
 }
 
 /// Host: the MonarchType of a slot's player as everyone should see it.
-unsafe fn skin_of(rt: &Runtime, slot: u8) -> Option<i32> {
+pub(crate) unsafe fn skin_of(rt: &Runtime, slot: u8) -> Option<i32> {
     match slot {
         0 => None,
         1 => p2_appearance_addr(rt).map(|a| *(a as *const i32)),
@@ -1838,7 +1867,7 @@ unsafe fn apply_model(rt: &Runtime, p: Ptr, mt: i32) -> Result<(), String> {
     invoke_inst(rt, p, "SetupPlayerModel", &mut []).map(|_| ())
 }
 
-unsafe fn model_of(rt: &Runtime, p: Ptr) -> Option<i32> {
+pub(crate) unsafe fn model_of(rt: &Runtime, p: Ptr) -> Option<i32> {
     field_addr(rt, p, "_model").map(|a| *(a as *const i32))
 }
 
@@ -2596,6 +2625,7 @@ unsafe fn process_leaves(rt: &Runtime) {
                 })
                 .collect();
             ctrl_send(gone);
+            send_roster(rt);
         }
         let router = router(rt);
         if remaining == 0 {

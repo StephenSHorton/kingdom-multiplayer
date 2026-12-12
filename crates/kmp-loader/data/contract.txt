@@ -259,3 +259,17 @@ field  req Assembly-CSharp.dll - SteamPlatformManager LobbyProcessing
 field  req Assembly-CSharp.dll - SteamPlatformManager inLobby
 method req Assembly-CSharp.dll - Menu SetRemoteUserPanel 2
 method req Assembly-CSharp.dll - Menu get_ShowGenericDialog 0
+# --- loading screen riders (riders.rs)
+method opt Assembly-CSharp.dll - LoaderPlayer SetAppearance 3
+method opt Assembly-CSharp.dll - LoaderPlayer FadeIn 0
+method opt Assembly-CSharp.dll - LoaderPlayer Gallop 0
+method opt Assembly-CSharp.dll - LoaderPlayer FadeOut 0
+method opt Assembly-CSharp.dll - LoaderPlayer Hide 0
+method opt Assembly-CSharp.dll - LoaderPlayer Clean 0
+field  opt Assembly-CSharp.dll - LoaderPlayer _playerSlot
+field  opt Assembly-CSharp.dll - LoaderPlayer _hidden
+field  opt Assembly-CSharp.dll - LoaderPlayer _steed
+field  opt Assembly-CSharp.dll - Loader loaderPlayerP1
+field  opt Assembly-CSharp.dll - Loader loaderPlayerP2
+field  opt Assembly-CSharp.dll - Loader P1CoopXPos
+method opt Assembly-CSharp.dll - Loader get_isActive 0

@@ -12,6 +12,16 @@ Read research/RESEARCH.md and memory note kingdom-multiplayer-project first.
 ## CORRECTION from Stephen (2026-12-11, supersedes any earlier dog/steed rule)
 Every player gets their OWN steed, exactly like vanilla 2-player mode: each player picks/rides steeds normally, special steeds included, for P3+ too. Only ONE player (the host) has the dog. Any code or doc saying 'only host gets special steed' / 'P3+ default mount only' is WRONG and must be changed.
 
+## Released: 0.1.3 (2026-12-11, branch `hotfix-deferred-join`, tag v0.1.3)
+- master stays 0.2.0 (two copies per PC, never run over Steam). Players use the GitHub release; every release is built with `tools/release.ps1` from the release branch, then merged here.
+- First 3-player Steam session (2026-12-11, 0.1.1) found three coin bugs, fixed in 0.1.2 and replayed on three rig copies:
+  - Slot 1 could not pay or drop coins: spawning another client's coin moves NextDynamicID past it, and `reseed_window` put it back on a taken id. It now goes to the next free id, and `h_fastspawn`/`h_ishostid` keep foreign ids from moving the counter.
+  - Frozen coins after a join: "coin picked up by puppet X" arrived before the puppet existed and was dropped. Such messages are held until OP_READY (`rewrite_or_hold`), and pool messages sent during a join are replayed to the joiner.
+  - Unpickable coins: a pooled coin kept the id of another client, so the host ignored its despawn.
+- 0.1.3: a loading screen rider for every player (`riders.rs`, OP_ROSTER; art numbers in `docs/design/ART.md`). Seen on the rig with 2, 3 and 4 copies, leave and rejoin included. OPEN: 5 or more riders never seen on screen; not run over Steam.
+- The one-frame white flash of the riders when a client's loading screen closes also hits the host's rider, which the mod never dresses: the game's own.
+- Open from the session: `UpdatePayState` null references on one client (cause unconfirmed); a client did not notice the host closing for at least 17 s; a coin stolen by a Greed stays on clients; island travel for 3+ players.
+
 ## Release candidate 0.1.0 (2026-12-11): see MORNING-REPORT.md
 - Release zip `dist/kingdom-multiplayer-0.1.0.zip` (version.dll 07a13d28...106e0f, not published) INSTALLED in the real game folder via tools/install.ps1 (install record written; Stephen's kmp.toml untouched, 2dd3bc78...).
 - Release-blocker fixed (4a8c660): without a test profile or ctl port the main-thread pump never ran, so coop::tick (admission, leaves, rules, Steam flow) never ran for a real player; and `coop_hooks` defaulted to false. Now `pump_wanted(...)` also runs the pump when the seam is installed, `coop_hooks` defaults true, `tick_hooks` false. Normal-launch path: unit-tested only, never run live (no agent launches against the real save).

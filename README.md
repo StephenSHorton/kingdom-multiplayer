@@ -8,7 +8,7 @@ It is a native `version.dll` proxy (Rust, no dependencies) that loads with the g
 classes and methods by name at runtime, and keeps the game's own replication. It adds its own
 transport, session and router layer underneath it so that more than one remote player can join.
 
-> **Status: 0.1.2, early testing.** N-player sessions, the rules below and the Steam lobby flow
+> **Status: 0.1.3, early testing.** N-player sessions, the rules below and the Steam lobby flow
 > are built and tested with several game copies on one PC (up to 12 players joined and walking,
 > gameplay up to 6). Two players on two PCs over Steam were tested on 2026-12-11 (join, play,
 > leave, rejoin), and three players on three PCs the same day; 0.1.2 fixes the coin bugs that
