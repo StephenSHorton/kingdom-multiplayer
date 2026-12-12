@@ -404,8 +404,10 @@ mod tests {
     static SH2: AtomicUsize = AtomicUsize::new(0);
     static SH3: AtomicUsize = AtomicUsize::new(0);
     static HITS: AtomicUsize = AtomicUsize::new(0);
+    static HEAD_HITS: AtomicUsize = AtomicUsize::new(0);
+    static TAIL_HITS: AtomicUsize = AtomicUsize::new(0);
     extern "C" fn p1(a: u64, b: u64) -> u64 {
-        HITS.fetch_add(1, Ordering::Relaxed);
+        HEAD_HITS.fetch_add(1, Ordering::Relaxed);
         next(&SH1)(a, b)
     }
     extern "C" fn p2(a: u64, b: u64) -> u64 {
@@ -413,7 +415,7 @@ mod tests {
         next(&SH2)(a, b)
     }
     extern "C" fn p3(a: u64, b: u64) -> u64 {
-        HITS.fetch_add(1, Ordering::Relaxed);
+        TAIL_HITS.fetch_add(1, Ordering::Relaxed);
         next(&SH3)(a, b)
     }
 
@@ -450,6 +452,14 @@ mod tests {
                 }
                 register(t, Link::wrap("head", -1, p1 as *const () as usize, &SH1)).unwrap();
                 register(t, Link::wrap("tail", 1, p3 as *const () as usize, &SH3)).unwrap();
+                // While linked, the callers must really go through head and tail as well.
+                if i % 20 == 0 {
+                    let (h0, t0) = (HEAD_HITS.load(Ordering::Relaxed), TAIL_HITS.load(Ordering::Relaxed));
+                    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                    while (HEAD_HITS.load(Ordering::Relaxed) < h0 + 50 || TAIL_HITS.load(Ordering::Relaxed) < t0 + 50) && std::time::Instant::now() < end {
+                        std::thread::yield_now();
+                    }
+                }
                 std::thread::yield_now();
                 unregister(t, "head").unwrap();
                 unregister(t, "tail").unwrap();
@@ -462,6 +472,13 @@ mod tests {
                 }
             }
             assert!(HITS.load(Ordering::Relaxed) > start + 1000, "callers ran while links changed");
+            assert!(HEAD_HITS.load(Ordering::Relaxed) >= 500, "the linked head ran: {}", HEAD_HITS.load(Ordering::Relaxed));
+            assert!(TAIL_HITS.load(Ordering::Relaxed) >= 500, "the linked tail ran: {}", TAIL_HITS.load(Ordering::Relaxed));
+            // Every link is off again: only the base handler runs.
+            let (h, tl) = (HEAD_HITS.load(Ordering::Relaxed), TAIL_HITS.load(Ordering::Relaxed));
+            let f: F = std::mem::transmute(t);
+            assert_eq!(f(2, 3), 5);
+            assert_eq!((HEAD_HITS.load(Ordering::Relaxed), TAIL_HITS.load(Ordering::Relaxed)), (h, tl));
         }
     }
 }

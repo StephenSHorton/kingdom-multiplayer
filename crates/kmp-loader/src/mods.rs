@@ -219,34 +219,39 @@ fn specs_of(mods: &[&'static dyn Mod]) -> Vec<Spec> {
 /// "Resolve, then `on_load` in order." A resolve error loads nothing (and is logged).
 pub unsafe fn load_all(cx: &LoadCx) {
     let mods = list();
-    let specs = specs_of(mods);
     for id in cx.cfg.mods.keys() {
-        if !specs.iter().any(|s| s.id == id) {
-            warn!("kmp.toml [mods]: unknown mod id '{id}' (known: {})", specs.iter().map(|s| s.id).collect::<Vec<_>>().join(", "));
+        if !mods.iter().any(|m| m.id() == id) {
+            warn!("kmp.toml [mods]: unknown mod id '{id}' (known: {})", mods.iter().map(|m| m.id()).collect::<Vec<_>>().join(", "));
         }
     }
-    let order = match resolve(&specs) {
-        Ok(o) => o,
+    let r = load_in_order(mods, |id| cx.cfg.mod_enabled(id), |m| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.on_load(cx))).unwrap_or_else(|_| Err("panicked in on_load".into())));
+    match r {
+        Ok(entries) => *LOADED.lock().unwrap_or_else(|p| p.into_inner()) = entries,
         Err(e) => {
             error!("mods: cannot resolve the mod list: {e}; no mod loaded");
             *RESOLVE_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = Some(e.to_string());
-            return;
         }
-    };
+    }
+}
+
+/// The body of [`load_all`] without a game: resolve `mods`, then for each in order decide
+/// disabled / skipped, else call `load` (the mod's `on_load`) and register its commands when it
+/// comes up on. Returns the mods in load order with their state.
+fn load_in_order(mods: &[&'static dyn Mod], enabled: impl Fn(&str) -> bool, mut load: impl FnMut(&'static dyn Mod) -> Result<Loaded, String>) -> Result<Vec<Entry>, ResolveError> {
+    let specs = specs_of(mods);
+    let order = resolve(&specs)?;
     info!("mods: load order {}", order.iter().map(|&i| specs[i].id).collect::<Vec<_>>().join(", "));
+    let mut done: Vec<Entry> = Vec::with_capacity(order.len());
     for i in order {
         let m = mods[i];
-        let state = {
-            let done = LOADED.lock().unwrap_or_else(|p| p.into_inner());
-            let loaded = |id: &str| match done.iter().find(|e| e.m.id() == id) {
-                Some(e) if e.state == State::On => None,
-                Some(e) => Some(e.state.label().to_string()),
-                None => Some("not loaded".into()),
-            };
-            skip_reason(&specs[i], cx.cfg.mod_enabled(m.id()), loaded)
+        let on = enabled(m.id());
+        let loaded = |id: &str| match done.iter().find(|e| e.m.id() == id) {
+            Some(e) if e.state == State::On => None,
+            Some(e) => Some(e.state.label().to_string()),
+            None => Some("not loaded".into()),
         };
-        let state = match state {
-            Some(r) if !cx.cfg.mod_enabled(m.id()) => {
+        let state = match skip_reason(&specs[i], on, loaded) {
+            Some(r) if !on => {
                 info!("mods: {} {} {r}", m.id(), m.version());
                 State::Disabled
             }
@@ -254,27 +259,25 @@ pub unsafe fn load_all(cx: &LoadCx) {
                 info!("mods: {} {} skipped: {r}", m.id(), m.version());
                 State::Skipped(r)
             }
-            None => {
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.on_load(cx))).unwrap_or_else(|_| Err("panicked in on_load".into()));
-                match r {
-                    Ok(Loaded::On) => {
-                        m.register_commands();
-                        info!("mods: {} {} on ({} hook targets)", m.id(), m.version(), crate::detour::chain::links_of(m.id()));
-                        State::On
-                    }
-                    Ok(Loaded::Off(why)) => {
-                        info!("mods: {} {} off: {why}", m.id(), m.version());
-                        State::Off(why)
-                    }
-                    Err(e) => {
-                        info!("mods: {} {} failed: {e}", m.id(), m.version());
-                        State::Failed(e)
-                    }
+            None => match load(m) {
+                Ok(Loaded::On) => {
+                    m.register_commands();
+                    info!("mods: {} {} on ({} hook targets)", m.id(), m.version(), crate::detour::chain::links_of(m.id()));
+                    State::On
                 }
-            }
+                Ok(Loaded::Off(why)) => {
+                    info!("mods: {} {} off: {why}", m.id(), m.version());
+                    State::Off(why)
+                }
+                Err(e) => {
+                    info!("mods: {} {} failed: {e}", m.id(), m.version());
+                    State::Failed(e)
+                }
+            },
         };
-        LOADED.lock().unwrap_or_else(|p| p.into_inner()).push(Entry { m, state });
+        done.push(Entry { m, state });
     }
+    Ok(done)
 }
 
 pub fn is_on(id: &str) -> bool {
@@ -380,6 +383,103 @@ mod tests {
         assert_eq!(skip_reason(&rules, true, mp_off).as_deref(), Some("needs multiplayer (off)"));
         let opt = spec("director", &[Dep::optional(MULTIPLAYER)]);
         assert_eq!(skip_reason(&opt, true, mp_off), None, "an optional dependency never skips");
+    }
+
+    // ------------------------------------------------------------ load_in_order with fake mods
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A fake mod: `on_load` is never called directly (the test's `load` closure stands in).
+    struct Fake {
+        id: &'static str,
+        deps: &'static [Dep],
+        cmds: &'static AtomicUsize,
+    }
+    impl Mod for Fake {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+        fn deps(&self) -> &'static [Dep] {
+            self.deps
+        }
+        unsafe fn on_load(&self, _: &LoadCx) -> Result<Loaded, String> {
+            unreachable!("load_in_order tests pass their own loader")
+        }
+        fn register_commands(&self) {
+            self.cmds.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    static C_BASE: AtomicUsize = AtomicUsize::new(0);
+    static C_OFF: AtomicUsize = AtomicUsize::new(0);
+    static C_FAIL: AtomicUsize = AtomicUsize::new(0);
+    static C_PANIC: AtomicUsize = AtomicUsize::new(0);
+    static C_NEEDS_OFF: AtomicUsize = AtomicUsize::new(0);
+    static C_NEEDS_FAIL: AtomicUsize = AtomicUsize::new(0);
+    static C_OPT: AtomicUsize = AtomicUsize::new(0);
+    static C_DISABLED: AtomicUsize = AtomicUsize::new(0);
+    static C_NEEDS_DISABLED: AtomicUsize = AtomicUsize::new(0);
+    static F_NEEDS_OFF: Fake = Fake { id: "needs-off", deps: &[Dep::on("gated")], cmds: &C_NEEDS_OFF };
+    static F_BASE: Fake = Fake { id: "base", deps: &[], cmds: &C_BASE };
+    static F_OFF: Fake = Fake { id: "gated", deps: &[Dep::on("base")], cmds: &C_OFF };
+    static F_FAIL: Fake = Fake { id: "broken", deps: &[], cmds: &C_FAIL };
+    static F_PANIC: Fake = Fake { id: "panics", deps: &[], cmds: &C_PANIC };
+    static F_NEEDS_FAIL: Fake = Fake { id: "needs-broken", deps: &[Dep::on("broken")], cmds: &C_NEEDS_FAIL };
+    static F_OPT: Fake = Fake { id: "optional-user", deps: &[Dep::optional("broken"), Dep::on("base")], cmds: &C_OPT };
+    static F_DISABLED: Fake = Fake { id: "turned-off", deps: &[], cmds: &C_DISABLED };
+    static F_NEEDS_DISABLED: Fake = Fake { id: "needs-turned-off", deps: &[Dep::on("turned-off")], cmds: &C_NEEDS_DISABLED };
+
+    #[test]
+    fn load_in_order_gives_every_state_and_registers_commands_only_when_on() {
+        let mods: [&'static dyn Mod; 9] = [&F_NEEDS_OFF, &F_BASE, &F_OFF, &F_FAIL, &F_PANIC, &F_NEEDS_FAIL, &F_OPT, &F_DISABLED, &F_NEEDS_DISABLED];
+        let mut calls: Vec<&str> = Vec::new();
+        let entries = load_in_order(
+            &mods,
+            |id| id != "turned-off",
+            |m| {
+                calls.push(m.id());
+                match m.id() {
+                    "gated" => Ok(Loaded::Off("a gate said no".into())),
+                    "broken" => Err("no hook installed".into()),
+                    // The same wrapper load_all uses: a panic becomes a failure.
+                    "panics" => std::panic::catch_unwind(|| -> Result<Loaded, String> { panic!("boom") }).unwrap_or_else(|_| Err("panicked in on_load".into())),
+                    _ => Ok(Loaded::On),
+                }
+            },
+        )
+        .unwrap();
+        let got: Vec<(&str, State)> = entries.iter().map(|e| (e.m.id(), e.state.clone())).collect();
+        assert_eq!(
+            got,
+            [
+                ("base", State::On),
+                ("gated", State::Off("a gate said no".into())),
+                ("needs-off", State::Skipped("needs gated (off)".into())),
+                ("broken", State::Failed("no hook installed".into())),
+                ("panics", State::Failed("panicked in on_load".into())),
+                ("needs-broken", State::Skipped("needs broken (failed)".into())),
+                ("optional-user", State::On),
+                ("turned-off", State::Disabled),
+                ("needs-turned-off", State::Skipped("needs turned-off (disabled)".into())),
+            ]
+        );
+        assert_eq!(calls, ["base", "gated", "broken", "panics", "optional-user"], "on_load only for mods that are on and whose required deps are on");
+        let cmds = [&C_BASE, &C_OFF, &C_NEEDS_OFF, &C_FAIL, &C_PANIC, &C_NEEDS_FAIL, &C_OPT, &C_DISABLED, &C_NEEDS_DISABLED].map(|c| c.load(Ordering::SeqCst));
+        assert_eq!(cmds, [1, 0, 0, 0, 0, 0, 1, 0, 0], "commands registered once, only by mods that came up on");
+    }
+
+    #[test]
+    fn load_in_order_loads_nothing_on_a_resolve_error() {
+        static C_A: AtomicUsize = AtomicUsize::new(0);
+        static A: Fake = Fake { id: "a", deps: &[Dep::on("missing")], cmds: &C_A };
+        let mods: [&'static dyn Mod; 1] = [&A];
+        let mut called = false;
+        let r = load_in_order(&mods, |_| true, |_| {
+            called = true;
+            Ok(Loaded::On)
+        });
+        assert_eq!(r.err(), Some(ResolveError::UnknownDep("a".into(), "missing".into())));
+        assert!(!called);
     }
 
     #[test]
