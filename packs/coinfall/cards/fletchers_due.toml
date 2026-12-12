@@ -1,0 +1,19 @@
+# Coinfall writ #1 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "fletchers_due"
+number = 1
+name = "Fletcher's Due"
+tier = "copper"
+scope = "kingdom"
+banner = "yew"
+text = "Archers draw faster."
+set = "launch"
+
+[effect_1]
+verb = "field_add"
+class = "Archer"
+field = "_cooldownReduction"
+value = 0.15
+cap = "archer_cooldown"
+reapply = ["OnEnable", "Character.Promote"]
+

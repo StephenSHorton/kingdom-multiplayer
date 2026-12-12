@@ -1,0 +1,30 @@
+# Coinfall writ #36 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "open_gates"
+number = 36
+name = "Open Gates"
+tier = "copper"
+scope = "kingdom"
+banner = "camp"
+text = "More wanderers seek your court."
+set = "launch"
+solo = "+1 per camp"
+
+[effect_1]
+verb = "field_add"
+class = "BeggarCamp"
+field = "maxBeggars"
+value = 1
+# +1 more per camp for each player beyond 2.
+per_player_over = 2
+per_player_add = 1
+reapply = "OnEnable"
+
+[effect_2]
+verb = "field_mul"
+class = "BeggarCamp"
+field = "spawnInterval"
+value = 0.75
+cap = "camp_spawn_interval"
+reapply = "OnEnable"
+

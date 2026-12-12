@@ -1,0 +1,39 @@
+# Coinfall writ #4 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "red_sky_embers"
+number = 4
+name = "Red Sky Embers"
+tier = "gem"
+scope = "kingdom"
+banner = "yew"
+text = "Under a blood moon, every arrow burns."
+set = "launch"
+tags = ["night"]
+# Never offered together with Ashen Vigil (#9, a later writ); the first held keeps the slot (AUGMENTS §2.5).
+excludes = ["ashen_vigil"]
+
+[effect_1]
+verb = "window"
+open = "red_moon_start"
+close = "red_moon_clear"
+
+[effect_1_inner_1]
+verb = "field_set"
+class = "Arrow"
+field = "isFireArrow"
+value = true
+reapply = "Arrow.OnEnable"
+
+[effect_1_inner_2]
+verb = "field_set"
+class = "Arrow"
+field = "damagePerTick"
+value = 1
+reapply = "Arrow.OnEnable"
+
+[effect_1_inner_3]
+verb = "field_set"
+class = "Arrow"
+field = "damageTicks"
+value = 3
+reapply = "Arrow.OnEnable"

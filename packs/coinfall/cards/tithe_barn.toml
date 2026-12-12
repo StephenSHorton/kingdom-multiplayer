@@ -1,0 +1,26 @@
+# Coinfall writ #14 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "tithe_barn"
+number = 14
+name = "Tithe Barn"
+tier = "crown"
+scope = "kingdom"
+banner = "sheaf"
+text = "Fields pay the crown at dawn."
+set = "launch"
+gate = "sheaf>=3 or statue:farmer"
+# Crown 10 + Tithe 5 (AUGMENTS §2.7).
+power_weight = 15
+
+# 1 coin by each monarch per 2 working fields, at most 6 a day per player.
+[effect_1]
+verb = "on_event"
+event = "day_start"
+action = "spawn_currency"
+currency = "coin"
+amount = 1
+per = "working_farmlands"
+per_divisor = 2
+cap = 6
+cap_per = "day"
+cap_per_player = true

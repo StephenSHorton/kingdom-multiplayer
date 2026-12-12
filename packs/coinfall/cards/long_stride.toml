@@ -1,0 +1,39 @@
+# Coinfall writ #28 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "long_stride"
+number = 28
+name = "Long Stride"
+tier = "copper"
+scope = "personal"
+banner = "saddle"
+text = "Your steed tires slower."
+set = "launch"
+
+[effect_1]
+verb = "field_mul"
+class = "Steed"
+field = "walkStaminaRate"
+value = 0.7
+reapply = "Player.Ride"
+
+[effect_2]
+verb = "field_mul"
+class = "Steed"
+field = "runStaminaRate"
+value = 0.7
+reapply = "Player.Ride"
+
+[effect_3]
+verb = "field_mul"
+class = "Steed"
+field = "glideStaminaRate"
+value = 0.7
+reapply = "Player.Ride"
+
+[effect_4]
+verb = "field_mul"
+class = "Steed"
+field = "standStaminaRate"
+value = 0.7
+reapply = "Player.Ride"
+

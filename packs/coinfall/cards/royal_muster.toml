@@ -1,0 +1,29 @@
+# Coinfall writ #67 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "royal_muster"
+number = 67
+name = "Royal Muster"
+tier = "crown"
+scope = "kingdom"
+banner = "camp"
+text = "The crown's call fills every camp."
+set = "launch"
+gate = "camp>=2"
+# Recruits it brings already count in the army measure (count once, AUGMENTS §2.7).
+power_weight = 5
+
+[effect_1]
+verb = "field_add"
+class = "BeggarCamp"
+field = "maxBeggars"
+value = 2
+reapply = "OnEnable"
+
+[effect_2]
+verb = "field_mul"
+class = "BeggarCamp"
+field = "spawnInterval"
+value = 0.6
+cap = "camp_spawn_interval"
+reapply = "OnEnable"
+

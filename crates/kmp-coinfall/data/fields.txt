@@ -1,0 +1,50 @@
+# Coinfall field list: every class.field a writ may write, by name only (no offsets, no code).
+# Checked against the local dump by the `fields_exist_in_dump` test when dump/ is reachable
+# (KMP_DUMP or ../../dump). Moves into the core contract groups (kmp-loader contract.txt) with C4.
+#
+# columns: class  field  type  side
+#   type = float | int | bool | ref (a prefab holder, used only as a prefab write target)
+#   side = host (the host applies it) | owner (the owning monarch's machine applies it)
+#
+# --- archers and arrows
+Archer _cooldownReduction float host
+Archer towerShootRange float host
+Archer shootRange float host
+Archer perfectArrowProbability float host
+Arrow canBounce bool host
+Arrow isFireArrow bool host
+Arrow damagePerTick int host
+Arrow damageTicks int host
+Arrow hitDamage int host
+# --- farms
+Farmland coinYield int host
+Farmhouse maxFarmlands int host
+Farmer _farmTime float host
+Farmer _forageTime float host
+# --- walls, builders, knights
+Wall bonusHitPointsMultiplier float host
+Wall repairRate int host
+Worker workSpeedMultiplier float host
+Knight _numAdditionalChargeFollowers int host
+Knight _maxArchers int host
+Knight _slashCooldown float host
+Knight _portalDamage int host
+# --- camps
+BeggarCamp maxBeggars int host
+BeggarCamp spawnInterval float host
+# --- portals
+Portal rebuildDays float host
+# --- monarch and steed (personal writs)
+Player timeBetweenCoins float owner
+Player timeBeforeTransaction float owner
+Steed walkStaminaRate float owner
+Steed runStaminaRate float owner
+Steed glideStaminaRate float owner
+Steed standStaminaRate float owner
+SteedAbility _cooldown float owner
+SteedAbility _staminaCost float owner
+DropCoinsSteedAbility _numCoinsDropped int owner
+# --- prefab holders (write targets only)
+Holder farmlandPrefab ref host
+Holder wallPrefabs ref host
+Holder hornWallPrefabs ref host

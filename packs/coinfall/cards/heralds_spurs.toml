@@ -1,0 +1,35 @@
+# Coinfall writ #30 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "heralds_spurs"
+number = 30
+name = "Herald's Spurs"
+tier = "gem"
+scope = "personal"
+banner = "saddle"
+text = "Your steed's power returns twice as fast and costs no stamina."
+set = "launch"
+excludes = ["fresh_legs"]
+
+[effect_1]
+verb = "field_mul"
+class = "SteedAbility"
+field = "_cooldown"
+value = 0.5
+reapply = "Player.Ride"
+
+[effect_2]
+verb = "field_set"
+class = "SteedAbility"
+field = "_staminaCost"
+value = 0
+reapply = "Player.Ride"
+
+[effect_3]
+verb = "field_add"
+class = "DropCoinsSteedAbility"
+field = "_numCoinsDropped"
+value = 0
+# A coin-dropping steed drops at most 3 coins per use.
+max = 3
+reapply = "Player.Ride"
+

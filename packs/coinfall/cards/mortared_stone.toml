@@ -1,0 +1,20 @@
+# Coinfall writ #17 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "mortared_stone"
+number = 17
+name = "Mortared Stone"
+tier = "copper"
+scope = "kingdom"
+banner = "bastion"
+text = "Walls are tougher."
+set = "launch"
+
+[effect_1]
+verb = "field_add"
+class = "Wall"
+field = "bonusHitPointsMultiplier"
+value = 0.25
+cap = "wall_bonus_hp"
+prefab = ["Holder.wallPrefabs", "Holder.hornWallPrefabs"]
+reapply = ["OnEnable", "PayableUpgrade.OnPayableUpgraded"]
+

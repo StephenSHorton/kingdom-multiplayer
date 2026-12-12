@@ -1,0 +1,1396 @@
+//! Writ schema and the per-file validator (AUGMENTS §5.3, build step C1).
+//!
+//! A writ file is a `[card]` section plus effect sections `[effect_N]`; a `window` effect's
+//! inner writes are `[effect_N_inner]` / `[effect_N_inner_M]`, a `deity` effect's fallback
+//! writes are `[effect_N_fallback]` / `[effect_N_fallback_M]`.
+
+use crate::toml::{self, Section, Value};
+use std::collections::BTreeMap;
+use std::fmt;
+
+// ---------------------------------------------------------------- enums
+
+macro_rules! named_enum {
+    ($(#[$m:meta])* $name:ident { $($var:ident = $s:literal),+ $(,)? }) => {
+        $(#[$m])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum $name { $($var),+ }
+        impl $name {
+            pub const ALL: &'static [$name] = &[$($name::$var),+];
+            pub fn name(self) -> &'static str { match self { $($name::$var => $s),+ } }
+            pub fn parse(s: &str) -> Option<$name> { match s { $($s => Some($name::$var),)+ _ => None } }
+            pub fn names() -> String { [$($s),+].join(", ") }
+        }
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(self.name()) }
+        }
+    };
+}
+
+named_enum!(
+    /// Copper (common), Gem (rare), Crown (gated top tier), Greedmark (trade-off extra card).
+    Tier { Copper = "copper", Gem = "gem", Crown = "crown", Greedmark = "greedmark" }
+);
+named_enum!(
+    /// P personal (owner's machine), A area (host), K kingdom (host), All (every peer).
+    Scope { Personal = "personal", Area = "area", Kingdom = "kingdom", All = "all" }
+);
+named_enum!(Banner { Yew = "yew", Sheaf = "sheaf", Bastion = "bastion", Saddle = "saddle", Camp = "camp", Bounty = "bounty" });
+named_enum!(Tag { Night = "night", Loud = "loud", Crew = "crew", Meta = "meta", Quest = "quest" });
+named_enum!(
+    /// The threat director's build axes (DIFFICULTY §3.4).
+    Axis { Archer = "archer", Wall = "wall", Tower = "tower", Economy = "economy", Army = "army", Monarch = "monarch", Steed = "steed" }
+);
+named_enum!(Deity { Archer = "archer", Worker = "worker", Knight = "knight", Farmer = "farmer", Time = "time", Pike = "pike", Javelin = "javelin" });
+named_enum!(SetKind { Launch = "launch", Later = "later" });
+named_enum!(FieldOp { Add = "field_add", Mul = "field_mul", Set = "field_set" });
+named_enum!(Currency { Coin = "coin", Gem = "gem" });
+named_enum!(CapPer { Day = "day", Night = "night", Island = "island" });
+named_enum!(Who { Picker = "picker", Crew = "crew", Everyone = "everyone" });
+named_enum!(Tool { Bow = "bow", Hammer = "hammer", Scythe = "scythe" });
+named_enum!(Condition { NoWallLost = "no_wall_lost" });
+named_enum!(FarmTarget { All = "all", Nearest = "nearest" });
+named_enum!(
+    /// Game events a writ can listen to (AUGMENTS §5.2). `picked` fires once, on the pick.
+    Event {
+        Picked = "picked",
+        DayStart = "day_start",
+        Dusk = "dusk",
+        RedMoonStart = "red_moon_start",
+        RedMoonClear = "red_moon_clear",
+        SeasonAutumn = "season_autumn",
+        SeasonWinter = "season_winter",
+        PortalCrumble = "portal_crumble",
+        Land = "land",
+        StatuePay = "statue_pay",
+        BeggarRecruited = "beggar_recruited",
+    }
+);
+named_enum!(
+    /// When a per-instance write is applied again (AUGMENTS §3 "Reapply", §5.2 reapply service).
+    Reapply {
+        OnEnable = "OnEnable",
+        Promote = "Character.Promote",
+        Upgraded = "PayableUpgrade.OnPayableUpgraded",
+        Ride = "Player.Ride",
+        ArrowEnable = "Arrow.OnEnable",
+    }
+);
+
+impl Banner {
+    /// Default threat tags per Banner (DIFFICULTY §3.4).
+    pub fn default_axes(self) -> &'static [Axis] {
+        match self {
+            Banner::Yew => &[Axis::Archer, Axis::Tower],
+            Banner::Sheaf => &[Axis::Economy],
+            Banner::Bastion => &[Axis::Wall],
+            Banner::Saddle => &[Axis::Monarch, Axis::Steed],
+            Banner::Camp | Banner::Bounty => &[Axis::Army],
+        }
+    }
+}
+
+impl Tier {
+    /// Default `power_weight` (AUGMENTS §2.7).
+    pub fn default_weight(self) -> u32 {
+        match self {
+            Tier::Copper => 3,
+            Tier::Gem => 6,
+            Tier::Crown => 10,
+            Tier::Greedmark => 0,
+        }
+    }
+}
+
+// ---------------------------------------------------------------- field and cap tables
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldType {
+    Float,
+    Int,
+    Bool,
+    Ref,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Host,
+    Owner,
+}
+
+#[derive(Clone, Debug)]
+pub struct FieldInfo {
+    pub ty: FieldType,
+    pub side: Side,
+}
+
+/// `class.field` -> type and side, from data/fields.txt.
+#[derive(Clone, Debug, Default)]
+pub struct FieldTable {
+    pub fields: BTreeMap<String, FieldInfo>,
+}
+
+pub const FIELDS_TXT: &str = include_str!("../data/fields.txt");
+
+impl FieldTable {
+    pub fn builtin() -> FieldTable {
+        FieldTable::parse(FIELDS_TXT).expect("data/fields.txt is valid")
+    }
+    pub fn parse(text: &str) -> Result<FieldTable, String> {
+        let mut t = FieldTable::default();
+        for (i, raw) in text.lines().enumerate() {
+            let line = raw.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            if cols.len() != 4 {
+                return Err(format!("fields.txt line {}: expected 4 columns", i + 1));
+            }
+            let ty = match cols[2] {
+                "float" => FieldType::Float,
+                "int" => FieldType::Int,
+                "bool" => FieldType::Bool,
+                "ref" => FieldType::Ref,
+                o => return Err(format!("fields.txt line {}: bad type {o}", i + 1)),
+            };
+            let side = match cols[3] {
+                "host" => Side::Host,
+                "owner" => Side::Owner,
+                o => return Err(format!("fields.txt line {}: bad side {o}", i + 1)),
+            };
+            let key = format!("{}.{}", cols[0], cols[1]);
+            if t.fields.insert(key.clone(), FieldInfo { ty, side }).is_some() {
+                return Err(format!("fields.txt line {}: duplicate {key}", i + 1));
+            }
+        }
+        Ok(t)
+    }
+    pub fn get(&self, class: &str, field: &str) -> Option<&FieldInfo> {
+        self.fields.get(&format!("{class}.{field}"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CapKind {
+    /// The sum of every writ's additions is at most this (e.g. archer cooldown reduction 35%).
+    SumMax(f64),
+    /// The final field value is at most this (e.g. perfect-arrow probability 0.6).
+    ValueMax(f64),
+    /// The product of every writ's multipliers is at least this (e.g. camp interval ×0.5).
+    MulFloor(f64),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CapGroup {
+    pub id: &'static str,
+    pub class: &'static str,
+    pub field: &'static str,
+    pub kind: CapKind,
+}
+
+/// Hard caps from all sources (AUGMENTS §2.5).
+pub const CAP_GROUPS: &[CapGroup] = &[
+    CapGroup { id: "archer_cooldown", class: "Archer", field: "_cooldownReduction", kind: CapKind::SumMax(0.35) },
+    CapGroup { id: "perfect_arrow", class: "Archer", field: "perfectArrowProbability", kind: CapKind::ValueMax(0.6) },
+    CapGroup { id: "camp_spawn_interval", class: "BeggarCamp", field: "spawnInterval", kind: CapKind::MulFloor(0.5) },
+    CapGroup { id: "wall_bonus_hp", class: "Wall", field: "bonusHitPointsMultiplier", kind: CapKind::SumMax(0.6) },
+];
+
+pub fn cap_group(id: &str) -> Option<&'static CapGroup> {
+    CAP_GROUPS.iter().find(|c| c.id == id)
+}
+
+// ---------------------------------------------------------------- card model
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum GateCond {
+    /// `yew>=3` (the screen owner's count) or `personal:saddle>=3` (personal writs only).
+    Banner { banner: Banner, min: u32, personal: bool },
+    /// `statue:archer`: that god's statue is active.
+    Statue(Deity),
+    /// `hermit_housed`
+    HermitHoused,
+    /// `portal_destroyed`: a portal destroyed on this island.
+    PortalDestroyed,
+}
+
+/// Any one condition opens the gate (`a or b`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gate {
+    pub any: Vec<GateCond>,
+}
+
+impl Gate {
+    pub fn parse(s: &str) -> Result<Gate, String> {
+        let mut any = Vec::new();
+        for part in s.split(" or ") {
+            let p = part.trim();
+            if p.is_empty() {
+                return Err(format!("empty condition in gate '{s}'"));
+            }
+            any.push(GateCond::parse(p)?);
+        }
+        Ok(Gate { any })
+    }
+}
+
+impl GateCond {
+    fn parse(p: &str) -> Result<GateCond, String> {
+        if p == "hermit_housed" {
+            return Ok(GateCond::HermitHoused);
+        }
+        if p == "portal_destroyed" {
+            return Ok(GateCond::PortalDestroyed);
+        }
+        if let Some(d) = p.strip_prefix("statue:") {
+            return Deity::parse(d)
+                .map(GateCond::Statue)
+                .ok_or_else(|| format!("unknown deity '{d}' (known: {})", Deity::names()));
+        }
+        let (personal, rest) = match p.strip_prefix("personal:") {
+            Some(r) => (true, r),
+            None => (false, p),
+        };
+        let (b, n) = rest.split_once(">=").ok_or_else(|| {
+            format!("bad gate condition '{p}' (use <banner>>=<n>, personal:<banner>>=<n>, statue:<deity>, hermit_housed, portal_destroyed)")
+        })?;
+        let banner = Banner::parse(b.trim()).ok_or_else(|| format!("unknown banner '{}' in gate", b.trim()))?;
+        let min: u32 = n.trim().parse().map_err(|_| format!("bad count '{}' in gate", n.trim()))?;
+        if min == 0 || min > 7 {
+            return Err(format!("gate count {min} must be 1..=7"));
+        }
+        Ok(GateCond::Banner { banner, min, personal })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FieldValue {
+    Num(f64),
+    Bool(bool),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldWrite {
+    pub op: FieldOp,
+    pub class: String,
+    pub field: String,
+    pub value: FieldValue,
+    pub cap: Option<String>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    /// With `per_player_add`: add this much more per player beyond `per_player_over`.
+    pub per_player_over: Option<u32>,
+    pub per_player_add: Option<f64>,
+    /// Prefab holders written too (`Holder.farmlandPrefab`), restored on campaign exit.
+    pub prefab: Vec<String>,
+    pub reapply: Vec<Reapply>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    SpawnCurrency {
+        currency: Currency,
+        amount: u32,
+        /// Multiply by a world count (`working_farmlands`), divided by `per_divisor`.
+        per: Option<String>,
+        per_divisor: u32,
+        cap: u32,
+        cap_per: CapPer,
+        cap_per_player: bool,
+        divide_by_players: bool,
+    },
+    Promote { tools: Vec<Tool>, cap: u32, cap_per: CapPer, divide_by_players: bool },
+    EmpowerFarmland { target: FarmTarget },
+    OpenScreen { tier: Tier, who: Who, waive_gates: bool },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct OnEvent {
+    pub event: Event,
+    pub condition: Option<Condition>,
+    pub chance: Option<f64>,
+    /// Fires once, at the first matching event after the pick.
+    pub once: bool,
+    pub action: Action,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DirectorEvent {
+    /// Tonight (and the next `nights - 1` nights) is a forced Surge.
+    ForcedSurge { nights: u32 },
+    /// The director's `m_night` multiplier, until the end of the island.
+    NightMult { mult: f64 },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    Field(FieldWrite),
+    Window { open: Event, close: Event, inner: Vec<FieldWrite> },
+    OnEvent(OnEvent),
+    Deity { deities: Vec<Deity>, statue_buff: bool, fallback: Vec<FieldWrite> },
+    Director(DirectorEvent),
+    DraftRule { free_rerolls: u32, screen_size: Option<u32> },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Card {
+    pub id: String,
+    /// Row number in AUGMENTS §3; 0 when the file gives none.
+    pub number: u32,
+    pub name: String,
+    pub tier: Tier,
+    pub scope: Scope,
+    pub banners: Vec<Banner>,
+    pub tags: Vec<Tag>,
+    pub text: String,
+    pub set: SetKind,
+    /// Resolved: the file's value, or the tier default.
+    pub power_weight: u32,
+    /// Resolved: the file's list, or the Banner defaults.
+    pub threat_tags: Vec<Axis>,
+    pub gate: Option<Gate>,
+    pub excludes: Vec<String>,
+    pub exclusive_group: Option<String>,
+    pub multiplayer_only: bool,
+    pub solo: Option<String>,
+    pub effects: Vec<Effect>,
+}
+
+impl Card {
+    pub fn has_tag(&self, t: Tag) -> bool {
+        self.tags.contains(&t)
+    }
+    pub fn has_banner(&self, b: Banner) -> bool {
+        self.banners.contains(&b)
+    }
+    /// Draft rule writs: extra free rerolls per draft.
+    pub fn free_rerolls(&self) -> u32 {
+        self.effects
+            .iter()
+            .map(|e| if let Effect::DraftRule { free_rerolls, .. } = e { *free_rerolls } else { 0 })
+            .sum()
+    }
+}
+
+// ---------------------------------------------------------------- validation
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Issue {
+    pub line: usize,
+    pub msg: String,
+}
+
+impl fmt::Display for Issue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "line {}: {}", self.line, self.msg)
+    }
+}
+
+struct Ctx<'a> {
+    issues: Vec<Issue>,
+    fields: &'a FieldTable,
+}
+
+impl<'a> Ctx<'a> {
+    fn err(&mut self, line: usize, msg: impl Into<String>) {
+        self.issues.push(Issue { line, msg: msg.into() });
+    }
+    fn check_keys(&mut self, sec: &Section, allowed: &[&str]) {
+        for e in &sec.entries {
+            if !allowed.contains(&e.key.as_str()) {
+                self.err(e.line, format!("[{}]: unknown key '{}' (allowed: {})", sec.name, e.key, allowed.join(", ")));
+            }
+        }
+    }
+    fn str_opt(&mut self, sec: &Section, key: &str) -> Option<String> {
+        match sec.get(key) {
+            None => None,
+            Some(Value::Str(s)) => Some(s.clone()),
+            Some(v) => {
+                self.err(sec.line_of(key), format!("[{}] {key}: expected a string, got {}", sec.name, v.kind()));
+                None
+            }
+        }
+    }
+    fn str_req(&mut self, sec: &Section, key: &str) -> Option<String> {
+        if sec.get(key).is_none() {
+            self.err(sec.line, format!("[{}]: missing '{key}'", sec.name));
+            return None;
+        }
+        self.str_opt(sec, key)
+    }
+    fn enum_opt<T>(&mut self, sec: &Section, key: &str, parse: fn(&str) -> Option<T>, names: String) -> Option<T> {
+        let s = self.str_opt(sec, key)?;
+        let v = parse(&s);
+        if v.is_none() {
+            self.err(sec.line_of(key), format!("[{}] {key}: unknown '{s}' (known: {names})", sec.name));
+        }
+        v
+    }
+    fn enum_req<T>(&mut self, sec: &Section, key: &str, parse: fn(&str) -> Option<T>, names: String) -> Option<T> {
+        if sec.get(key).is_none() {
+            self.err(sec.line, format!("[{}]: missing '{key}'", sec.name));
+            return None;
+        }
+        self.enum_opt(sec, key, parse, names)
+    }
+    /// A string or a list of strings.
+    fn str_list(&mut self, sec: &Section, key: &str) -> Vec<String> {
+        match sec.get(key) {
+            None => Vec::new(),
+            Some(Value::Str(s)) => vec![s.clone()],
+            Some(Value::List(l)) => {
+                let mut out = Vec::new();
+                for v in l {
+                    match v {
+                        Value::Str(s) => out.push(s.clone()),
+                        o => self.err(sec.line_of(key), format!("[{}] {key}: list items must be strings, got {}", sec.name, o.kind())),
+                    }
+                }
+                out
+            }
+            Some(v) => {
+                self.err(sec.line_of(key), format!("[{}] {key}: expected a string or list, got {}", sec.name, v.kind()));
+                Vec::new()
+            }
+        }
+    }
+    fn enum_list<T: PartialEq>(&mut self, sec: &Section, key: &str, parse: fn(&str) -> Option<T>, names: String) -> Vec<T> {
+        let mut out = Vec::new();
+        for s in self.str_list(sec, key) {
+            match parse(&s) {
+                Some(v) if out.contains(&v) => self.err(sec.line_of(key), format!("[{}] {key}: '{s}' listed twice", sec.name)),
+                Some(v) => out.push(v),
+                None => self.err(sec.line_of(key), format!("[{}] {key}: unknown '{s}' (known: {names})", sec.name)),
+            }
+        }
+        out
+    }
+    fn num_opt(&mut self, sec: &Section, key: &str) -> Option<f64> {
+        match sec.get(key) {
+            None => None,
+            Some(v) => match v.as_num() {
+                Some(n) => Some(n),
+                None => {
+                    self.err(sec.line_of(key), format!("[{}] {key}: expected a number, got {}", sec.name, v.kind()));
+                    None
+                }
+            },
+        }
+    }
+    fn uint_opt(&mut self, sec: &Section, key: &str) -> Option<u32> {
+        match sec.get(key) {
+            None => None,
+            Some(Value::Int(i)) if *i >= 0 && *i <= u32::MAX as i64 => Some(*i as u32),
+            Some(v) => {
+                self.err(sec.line_of(key), format!("[{}] {key}: expected a whole number >= 0, got {}", sec.name, v.kind()));
+                None
+            }
+        }
+    }
+    fn bool_opt(&mut self, sec: &Section, key: &str) -> Option<bool> {
+        match sec.get(key) {
+            None => None,
+            Some(Value::Bool(b)) => Some(*b),
+            Some(v) => {
+                self.err(sec.line_of(key), format!("[{}] {key}: expected true/false, got {}", sec.name, v.kind()));
+                None
+            }
+        }
+    }
+}
+
+const CARD_KEYS: &[&str] = &[
+    "id", "number", "name", "tier", "scope", "banner", "tags", "text", "set", "power_weight", "threat_tags", "gate",
+    "excludes", "exclusive_group", "multiplayer_only", "solo",
+];
+const FIELD_KEYS: &[&str] =
+    &["verb", "class", "field", "value", "cap", "min", "max", "per_player_over", "per_player_add", "prefab", "reapply"];
+
+fn is_snake_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && s.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+}
+
+/// Parses and validates one writ file. `Err` carries every problem found.
+pub fn parse_card(text: &str, fields: &FieldTable) -> Result<Card, Vec<Issue>> {
+    let doc = toml::parse(text).map_err(|e| vec![Issue { line: e.line, msg: e.msg }])?;
+    let mut cx = Ctx { issues: Vec::new(), fields };
+
+    let Some(cs) = doc.section("card") else {
+        return Err(vec![Issue { line: 1, msg: "missing [card] section".into() }]);
+    };
+    cx.check_keys(cs, CARD_KEYS);
+    let id = cx.str_req(cs, "id").unwrap_or_default();
+    if !id.is_empty() && !is_snake_id(&id) {
+        cx.err(cs.line_of("id"), format!("id '{id}' must be snake_case (a-z, 0-9, _)"));
+    }
+    let number = match cx.uint_opt(cs, "number") {
+        Some(n) if n >= 1 => n,
+        Some(_) => {
+            cx.err(cs.line_of("number"), "number must be >= 1");
+            0
+        }
+        None => 0,
+    };
+    let name = cx.str_req(cs, "name").unwrap_or_default();
+    if name.trim().is_empty() && cs.get("name").is_some() {
+        cx.err(cs.line_of("name"), "name is empty");
+    }
+    let text_s = cx.str_req(cs, "text").unwrap_or_default();
+    if text_s.trim().is_empty() && cs.get("text").is_some() {
+        cx.err(cs.line_of("text"), "text is empty");
+    }
+    let tier = cx.enum_req(cs, "tier", Tier::parse, Tier::names());
+    let scope = cx.enum_req(cs, "scope", Scope::parse, Scope::names());
+    let set = cx.enum_opt(cs, "set", SetKind::parse, SetKind::names());
+    let banners = cx.enum_list(cs, "banner", Banner::parse, Banner::names());
+    let tags = cx.enum_list(cs, "tags", Tag::parse, Tag::names());
+    let threat_file = cx.enum_list(cs, "threat_tags", Axis::parse, Axis::names());
+    let weight_file = cx.uint_opt(cs, "power_weight");
+    let gate = match cx.str_opt(cs, "gate") {
+        Some(g) => match Gate::parse(&g) {
+            Ok(g) => Some(g),
+            Err(e) => {
+                cx.err(cs.line_of("gate"), format!("gate: {e}"));
+                None
+            }
+        },
+        None => None,
+    };
+    let excludes = cx.str_list(cs, "excludes");
+    for x in &excludes {
+        if !is_snake_id(x) {
+            cx.err(cs.line_of("excludes"), format!("excludes: '{x}' is not a writ id"));
+        }
+        if *x == id {
+            cx.err(cs.line_of("excludes"), "a writ cannot exclude itself");
+        }
+    }
+    let exclusive_group = cx.str_opt(cs, "exclusive_group");
+    if let Some(g) = &exclusive_group {
+        if !is_snake_id(g) {
+            cx.err(cs.line_of("exclusive_group"), format!("exclusive_group '{g}' must be snake_case"));
+        }
+    }
+    let multiplayer_only = cx.bool_opt(cs, "multiplayer_only").unwrap_or(false);
+    let solo = cx.str_opt(cs, "solo");
+
+    // ---- effect sections
+    let mut tops: BTreeMap<u32, &Section> = BTreeMap::new();
+    let mut subs: BTreeMap<(u32, String), Vec<(u32, &Section)>> = BTreeMap::new();
+    for s in &doc.sections {
+        if s.name == "card" {
+            continue;
+        }
+        match split_effect_name(&s.name) {
+            Some((n, None)) => {
+                tops.insert(n, s);
+            }
+            Some((n, Some((role, m)))) => subs.entry((n, role)).or_default().push((m, s)),
+            None => cx.err(s.line, format!("unknown section [{}] (expected [card], [effect_N], [effect_N_inner], [effect_N_fallback])", s.name)),
+        }
+    }
+    if tops.is_empty() {
+        cx.err(cs.line, "a writ needs at least one [effect_N] section");
+    }
+    for (i, n) in tops.keys().enumerate() {
+        if *n != i as u32 + 1 {
+            cx.err(tops[n].line, format!("effect sections must be numbered 1, 2, 3...; found [effect_{n}]"));
+            break;
+        }
+    }
+    for ((n, role), list) in &subs {
+        if !tops.contains_key(n) {
+            cx.err(list[0].1.line, format!("[effect_{n}_{role}] has no [effect_{n}]"));
+        }
+    }
+    let mut effects = Vec::new();
+    for (n, sec) in &tops {
+        let take_sub = |role: &str| -> Vec<&Section> {
+            let mut v = subs.get(&(*n, role.to_string())).cloned().unwrap_or_default();
+            v.sort_by_key(|(m, _)| *m);
+            v.into_iter().map(|(_, s)| s).collect()
+        };
+        let inner = take_sub("inner");
+        let fallback = take_sub("fallback");
+        if let Some(e) = parse_effect(&mut cx, sec, &inner, &fallback) {
+            effects.push(e);
+        }
+    }
+
+    // ---- cross-field rules
+    let tier_v = tier.unwrap_or(Tier::Copper);
+    let scope_v = scope.unwrap_or(Scope::Kingdom);
+    if banners.len() > 2 {
+        cx.err(cs.line_of("banner"), "at most 2 banners (a bridge writ)");
+    }
+    let has_director = effects.iter().any(|e| matches!(e, Effect::Director(_)));
+    let has_draft_rule = effects.iter().any(|e| matches!(e, Effect::DraftRule { .. }));
+    if tier.is_some() {
+        match tier_v {
+            Tier::Greedmark => {
+                if !banners.is_empty() {
+                    cx.err(cs.line_of("banner"), "a Greedmark carries no banner");
+                }
+                if scope_v != Scope::Kingdom {
+                    cx.err(cs.line_of("scope"), "a Greedmark is kingdom scope");
+                }
+                if !has_director {
+                    cx.err(cs.line, "a Greedmark needs a director_event effect (its price)");
+                }
+                if weight_file.is_some_and(|w| w != 0) {
+                    cx.err(cs.line_of("power_weight"), "a Greedmark's power_weight is 0: its curse is a director event");
+                }
+            }
+            _ => {
+                if banners.is_empty() && !tags.iter().any(|t| matches!(t, Tag::Crew | Tag::Meta | Tag::Quest)) {
+                    cx.err(cs.line, "a writ needs a banner (only crew, meta and quest writs may have none)");
+                }
+                if has_director {
+                    cx.err(cs.line, "director_event is a Greedmark's price; only Greedmarks may use it");
+                }
+            }
+        }
+        if gate.is_some() && tier_v != Tier::Crown {
+            cx.err(cs.line_of("gate"), "only Crown writs carry a gate");
+        }
+    }
+    if has_draft_rule && !tags.contains(&Tag::Meta) {
+        cx.err(cs.line, "a draft_rule writ must be tagged meta");
+    }
+    if let Some(sc) = scope {
+        check_scope(&mut cx, cs.line, sc, &effects);
+    }
+    let power_weight = weight_file.unwrap_or(tier_v.default_weight());
+    let threat_tags = if cs.get("threat_tags").is_some() {
+        threat_file
+    } else {
+        let mut v: Vec<Axis> = Vec::new();
+        for b in &banners {
+            for a in b.default_axes() {
+                if !v.contains(a) {
+                    v.push(*a);
+                }
+            }
+        }
+        v
+    };
+
+    if !cx.issues.is_empty() {
+        cx.issues.sort_by_key(|i| i.line);
+        return Err(cx.issues);
+    }
+    Ok(Card {
+        id,
+        number,
+        name,
+        tier: tier_v,
+        scope: scope_v,
+        banners,
+        tags,
+        text: text_s,
+        set: set.unwrap_or(SetKind::Later),
+        power_weight,
+        threat_tags,
+        gate,
+        excludes,
+        exclusive_group,
+        multiplayer_only,
+        solo,
+        effects,
+    })
+}
+
+/// `effect_3` -> (3, None); `effect_3_inner` -> (3, Some(("inner", 1))); `effect_3_fallback_2` -> (3, Some(("fallback", 2))).
+fn split_effect_name(name: &str) -> Option<(u32, Option<(String, u32)>)> {
+    let rest = name.strip_prefix("effect_")?;
+    let mut parts = rest.split('_');
+    let n: u32 = parts.next()?.parse().ok()?;
+    if n == 0 {
+        return None;
+    }
+    let Some(role) = parts.next() else { return Some((n, None)) };
+    if role != "inner" && role != "fallback" {
+        return None;
+    }
+    let m = match parts.next() {
+        None => 1,
+        Some(m) => m.parse().ok().filter(|m| *m >= 1)?,
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((n, Some((role.to_string(), m))))
+}
+
+fn parse_effect(cx: &mut Ctx, sec: &Section, inner: &[&Section], fallback: &[&Section]) -> Option<Effect> {
+    let verb = cx.str_req(sec, "verb")?;
+    if verb != "window" && !inner.is_empty() {
+        cx.err(inner[0].line, format!("[{}] only a window effect has inner writes", inner[0].name));
+    }
+    if verb != "deity" && !fallback.is_empty() {
+        cx.err(fallback[0].line, format!("[{}] only a deity effect has fallback writes", fallback[0].name));
+    }
+    match verb.as_str() {
+        "field_add" | "field_mul" | "field_set" => parse_field(cx, sec).map(Effect::Field),
+        "window" => {
+            cx.check_keys(sec, &["verb", "open", "close"]);
+            let open = cx.enum_req(sec, "open", Event::parse, Event::names());
+            let close = cx.enum_req(sec, "close", Event::parse, Event::names());
+            if open.is_some() && open == close {
+                cx.err(sec.line, "window: open and close must differ");
+            }
+            if open == Some(Event::Picked) || close == Some(Event::Picked) {
+                cx.err(sec.line, "window: 'picked' cannot open or close a window");
+            }
+            if inner.is_empty() {
+                cx.err(sec.line, format!("window [{}] needs [{}_inner] writes", sec.name, sec.name));
+            }
+            let writes: Vec<FieldWrite> = inner.iter().filter_map(|s| parse_inner_write(cx, s)).collect();
+            Some(Effect::Window { open: open?, close: close?, inner: writes })
+        }
+        "on_event" => parse_on_event(cx, sec).map(Effect::OnEvent),
+        "deity" => {
+            cx.check_keys(sec, &["verb", "deities", "statue_buff"]);
+            let deities = cx.enum_list(sec, "deities", Deity::parse, Deity::names());
+            if deities.is_empty() {
+                cx.err(sec.line, "deity: list at least one deity in 'deities'");
+            }
+            let statue_buff = cx.bool_opt(sec, "statue_buff").unwrap_or(false);
+            if fallback.is_empty() {
+                cx.err(sec.line, format!("deity [{}] needs a [{}_fallback] write (a bonus is never dead)", sec.name, sec.name));
+            }
+            let writes: Vec<FieldWrite> = fallback.iter().filter_map(|s| parse_inner_write(cx, s)).collect();
+            Some(Effect::Deity { deities, statue_buff, fallback: writes })
+        }
+        "director_event" => {
+            let kind = cx.str_req(sec, "kind")?;
+            match kind.as_str() {
+                "forced_surge" => {
+                    cx.check_keys(sec, &["verb", "kind", "nights"]);
+                    let nights = cx.uint_opt(sec, "nights").unwrap_or(1);
+                    if !(1..=5).contains(&nights) {
+                        cx.err(sec.line_of("nights"), "forced_surge: nights must be 1..=5");
+                    }
+                    Some(Effect::Director(DirectorEvent::ForcedSurge { nights }))
+                }
+                "night_mult" => {
+                    cx.check_keys(sec, &["verb", "kind", "mult", "until"]);
+                    let mult = cx.num_opt(sec, "mult");
+                    match mult {
+                        Some(m) if m > 1.0 && m <= 2.0 => {}
+                        Some(_) => cx.err(sec.line_of("mult"), "night_mult: mult must be > 1.0 and <= 2.0"),
+                        None => cx.err(sec.line, "night_mult: missing 'mult'"),
+                    }
+                    match cx.str_opt(sec, "until").as_deref() {
+                        Some("island") => {}
+                        _ => cx.err(sec.line_of("until"), "night_mult: until = \"island\" is required"),
+                    }
+                    Some(Effect::Director(DirectorEvent::NightMult { mult: mult? }))
+                }
+                o => {
+                    cx.err(sec.line_of("kind"), format!("director_event: unknown kind '{o}' (known: forced_surge, night_mult)"));
+                    None
+                }
+            }
+        }
+        "draft_rule" => {
+            cx.check_keys(sec, &["verb", "free_rerolls", "screen_size"]);
+            let free_rerolls = cx.uint_opt(sec, "free_rerolls").unwrap_or(0);
+            let screen_size = cx.uint_opt(sec, "screen_size");
+            if free_rerolls > 2 {
+                cx.err(sec.line_of("free_rerolls"), "draft_rule: free_rerolls must be 0..=2");
+            }
+            if screen_size.is_some_and(|s| !(3..=5).contains(&s)) {
+                cx.err(sec.line_of("screen_size"), "draft_rule: screen_size must be 3..=5");
+            }
+            if free_rerolls == 0 && screen_size.is_none() {
+                cx.err(sec.line, "draft_rule: set free_rerolls or screen_size");
+            }
+            Some(Effect::DraftRule { free_rerolls, screen_size })
+        }
+        o => {
+            cx.err(
+                sec.line_of("verb"),
+                format!("unknown verb '{o}' (known: field_add, field_mul, field_set, window, on_event, deity, director_event, draft_rule)"),
+            );
+            None
+        }
+    }
+}
+
+fn parse_inner_write(cx: &mut Ctx, sec: &Section) -> Option<FieldWrite> {
+    match cx.str_req(sec, "verb").as_deref() {
+        Some("field_add" | "field_mul" | "field_set") => parse_field(cx, sec),
+        Some(o) => {
+            cx.err(sec.line_of("verb"), format!("[{}]: inner and fallback sections take field_add/mul/set only, not '{o}'", sec.name));
+            None
+        }
+        None => None,
+    }
+}
+
+fn parse_field(cx: &mut Ctx, sec: &Section) -> Option<FieldWrite> {
+    cx.check_keys(sec, FIELD_KEYS);
+    let op = FieldOp::parse(&cx.str_req(sec, "verb")?)?;
+    let class = cx.str_req(sec, "class");
+    let field = cx.str_req(sec, "field");
+    let (class, field) = (class?, field?);
+    let info = cx.fields.get(&class, &field).cloned();
+    let Some(info) = info else {
+        cx.err(sec.line_of("field"), format!("{class}.{field} is not in the Coinfall field list (data/fields.txt)"));
+        return None;
+    };
+    if info.ty == FieldType::Ref {
+        cx.err(sec.line_of("field"), format!("{class}.{field} is a prefab holder; use it in 'prefab', not as a write"));
+        return None;
+    }
+    let value = match sec.get("value") {
+        None => {
+            cx.err(sec.line, format!("[{}]: missing 'value'", sec.name));
+            return None;
+        }
+        Some(Value::Bool(b)) => FieldValue::Bool(*b),
+        Some(v) => match v.as_num() {
+            Some(n) => FieldValue::Num(n),
+            None => {
+                cx.err(sec.line_of("value"), format!("value: expected a number or bool, got {}", v.kind()));
+                return None;
+            }
+        },
+    };
+    let vline = sec.line_of("value");
+    match (&value, info.ty) {
+        (FieldValue::Bool(_), FieldType::Bool) => {
+            if op != FieldOp::Set {
+                cx.err(vline, format!("{class}.{field} is a bool: only field_set"));
+            }
+        }
+        (FieldValue::Bool(_), _) => cx.err(vline, format!("{class}.{field} is a number; value must be a number")),
+        (FieldValue::Num(_), FieldType::Bool) => cx.err(vline, format!("{class}.{field} is a bool; value must be true/false")),
+        (FieldValue::Num(n), ty) => {
+            if op == FieldOp::Mul && !(*n > 0.0 && *n <= 4.0) {
+                cx.err(vline, "field_mul: value must be > 0 and <= 4");
+            }
+            if ty == FieldType::Int && op != FieldOp::Mul && n.fract() != 0.0 {
+                cx.err(vline, format!("{class}.{field} is an int: {} needs a whole value", op.name()));
+            }
+        }
+    }
+    let cap = cx.str_opt(sec, "cap");
+    if let Some(c) = &cap {
+        match cap_group(c) {
+            None => cx.err(
+                sec.line_of("cap"),
+                format!("unknown cap group '{c}' (known: {})", CAP_GROUPS.iter().map(|g| g.id).collect::<Vec<_>>().join(", ")),
+            ),
+            Some(g) => {
+                if g.class != class || g.field != field {
+                    cx.err(sec.line_of("cap"), format!("cap group '{c}' covers {}.{}, not {class}.{field}", g.class, g.field));
+                }
+                let ok = match g.kind {
+                    CapKind::SumMax(_) | CapKind::ValueMax(_) => op == FieldOp::Add,
+                    CapKind::MulFloor(_) => op == FieldOp::Mul,
+                };
+                if !ok {
+                    cx.err(sec.line_of("cap"), format!("cap group '{c}' does not fit {}", op.name()));
+                }
+            }
+        }
+    } else if let Some(g) = CAP_GROUPS.iter().find(|g| g.class == class && g.field == field) {
+        cx.err(sec.line, format!("{class}.{field} is capped from all sources: add cap = \"{}\"", g.id));
+    }
+    let min = cx.num_opt(sec, "min");
+    let max = cx.num_opt(sec, "max");
+    if let (Some(a), Some(b)) = (min, max) {
+        if a > b {
+            cx.err(sec.line_of("min"), "min is above max");
+        }
+    }
+    if op == FieldOp::Set && (min.is_some() || max.is_some()) {
+        cx.err(sec.line, "field_set takes no min/max");
+    }
+    let per_player_over = cx.uint_opt(sec, "per_player_over");
+    let per_player_add = cx.num_opt(sec, "per_player_add");
+    if per_player_over.is_some() != per_player_add.is_some() {
+        cx.err(sec.line, "per_player_over and per_player_add go together");
+    }
+    if per_player_add.is_some() && op != FieldOp::Add {
+        cx.err(sec.line_of("per_player_add"), "per_player_add needs field_add");
+    }
+    if per_player_over.is_some_and(|o| o < 1) {
+        cx.err(sec.line_of("per_player_over"), "per_player_over must be >= 1");
+    }
+    let prefab = cx.str_list(sec, "prefab");
+    for p in &prefab {
+        let ok = p
+            .split_once('.')
+            .and_then(|(c, f)| cx.fields.get(c, f))
+            .is_some_and(|i| i.ty == FieldType::Ref);
+        if !ok {
+            cx.err(sec.line_of("prefab"), format!("prefab target '{p}' is not a prefab holder in data/fields.txt"));
+        }
+    }
+    let reapply = cx.enum_list(sec, "reapply", Reapply::parse, Reapply::names());
+    Some(FieldWrite { op, class, field, value, cap, min, max, per_player_over, per_player_add, prefab, reapply })
+}
+
+fn parse_on_event(cx: &mut Ctx, sec: &Section) -> Option<OnEvent> {
+    let event = cx.enum_req(sec, "event", Event::parse, Event::names());
+    let condition = cx.enum_opt(sec, "condition", Condition::parse, Condition::names());
+    let chance = cx.num_opt(sec, "chance");
+    if chance.is_some_and(|c| !(c > 0.0 && c <= 1.0)) {
+        cx.err(sec.line_of("chance"), "chance must be > 0 and <= 1");
+    }
+    let once = cx.bool_opt(sec, "once").unwrap_or(false);
+    let action = cx.str_req(sec, "action")?;
+    let common = ["verb", "event", "condition", "chance", "once", "action"];
+    let keys = |extra: &[&'static str]| -> Vec<&'static str> { common.iter().chain(extra.iter()).copied().collect() };
+    let action = match action.as_str() {
+        "spawn_currency" => {
+            let k = keys(&["currency", "amount", "per", "per_divisor", "cap", "cap_per", "cap_per_player", "divide_by_players"]);
+            cx.check_keys(sec, &k);
+            let currency = cx.enum_req(sec, "currency", Currency::parse, Currency::names());
+            let amount = cx.uint_opt(sec, "amount").unwrap_or(0);
+            if amount == 0 {
+                cx.err(sec.line_of("amount"), "spawn_currency: amount must be >= 1");
+            }
+            let per = cx.str_opt(sec, "per");
+            if let Some(p) = &per {
+                if p != "working_farmlands" {
+                    cx.err(sec.line_of("per"), format!("spawn_currency: unknown per '{p}' (known: working_farmlands)"));
+                }
+            }
+            let per_divisor = cx.uint_opt(sec, "per_divisor").unwrap_or(1);
+            if per_divisor == 0 {
+                cx.err(sec.line_of("per_divisor"), "per_divisor must be >= 1");
+            }
+            let cap = cx.uint_opt(sec, "cap").unwrap_or(0);
+            if cap == 0 {
+                cx.err(sec.line, "spawn_currency: every generator needs a cap >= 1 (AUGMENTS §2.5)");
+            }
+            let cap_per = cx.enum_req(sec, "cap_per", CapPer::parse, CapPer::names());
+            let cap_per_player = cx.bool_opt(sec, "cap_per_player").unwrap_or(false);
+            let divide_by_players = cx.bool_opt(sec, "divide_by_players").unwrap_or(false);
+            if cap_per_player && divide_by_players {
+                cx.err(sec.line, "spawn_currency: cap_per_player and divide_by_players exclude each other");
+            }
+            Action::SpawnCurrency {
+                currency: currency?,
+                amount,
+                per,
+                per_divisor,
+                cap,
+                cap_per: cap_per?,
+                cap_per_player,
+                divide_by_players,
+            }
+        }
+        "promote" => {
+            cx.check_keys(sec, &keys(&["tools", "cap", "cap_per", "divide_by_players"]));
+            let tools = cx.enum_list(sec, "tools", Tool::parse, Tool::names());
+            if tools.is_empty() {
+                cx.err(sec.line, "promote: list at least one tool");
+            }
+            let cap = cx.uint_opt(sec, "cap").unwrap_or(0);
+            if cap == 0 {
+                cx.err(sec.line, "promote: needs a cap >= 1");
+            }
+            let cap_per = cx.enum_req(sec, "cap_per", CapPer::parse, CapPer::names());
+            let divide_by_players = cx.bool_opt(sec, "divide_by_players").unwrap_or(false);
+            Action::Promote { tools, cap, cap_per: cap_per?, divide_by_players }
+        }
+        "empower_farmland" => {
+            cx.check_keys(sec, &keys(&["target"]));
+            let target = cx.enum_req(sec, "target", FarmTarget::parse, FarmTarget::names())?;
+            Action::EmpowerFarmland { target }
+        }
+        "open_screen" => {
+            cx.check_keys(sec, &keys(&["tier", "who", "waive_gates"]));
+            let tier = cx.enum_req(sec, "tier", Tier::parse, Tier::names());
+            if tier.is_some_and(|t| t != Tier::Crown) {
+                cx.err(sec.line_of("tier"), "open_screen: bonus screens are Crown screens");
+            }
+            let who = cx.enum_req(sec, "who", Who::parse, Who::names());
+            let waive_gates = cx.bool_opt(sec, "waive_gates").unwrap_or(false);
+            Action::OpenScreen { tier: tier?, who: who?, waive_gates }
+        }
+        o => {
+            cx.err(
+                sec.line_of("action"),
+                format!("on_event: unknown action '{o}' (known: spawn_currency, promote, empower_farmland, open_screen)"),
+            );
+            return None;
+        }
+    };
+    let event = event?;
+    if event == Event::Picked && once {
+        cx.err(sec.line_of("once"), "'picked' already fires once");
+    }
+    // The draft engine opens a later bonus screen once, at the first matching event after the
+    // pick; say so in the file rather than leave `once` meaning nothing.
+    if matches!(action, Action::OpenScreen { .. }) && event != Event::Picked && !once {
+        cx.err(sec.line, "open_screen on a later event fires once: set once = true");
+    }
+    if condition.is_some() && event != Event::DayStart {
+        cx.err(sec.line_of("condition"), "condition no_wall_lost is read at day_start only");
+    }
+    Some(OnEvent { event, condition, chance, once, action })
+}
+
+/// Scope must match the side each verb runs on (AUGMENTS §5.3).
+fn check_scope(cx: &mut Ctx, line: usize, scope: Scope, effects: &[Effect]) {
+    let mut writes: Vec<&FieldWrite> = Vec::new();
+    for e in effects {
+        match e {
+            Effect::Field(w) => writes.push(w),
+            Effect::Window { inner, .. } => writes.extend(inner.iter()),
+            Effect::Deity { fallback, .. } => {
+                writes.extend(fallback.iter());
+                if scope != Scope::All {
+                    cx.err(line, "a deity effect changes what every peer reads: scope must be all");
+                }
+            }
+            Effect::OnEvent(o) => {
+                let host_action = matches!(o.action, Action::SpawnCurrency { .. } | Action::Promote { .. } | Action::EmpowerFarmland { .. });
+                if host_action && scope == Scope::Personal {
+                    cx.err(line, "spawn_currency / promote / empower_farmland run on the host: not in a personal writ");
+                }
+                if let Action::SpawnCurrency { cap_per_player, divide_by_players, .. } = o.action {
+                    if matches!(scope, Scope::Kingdom | Scope::All) && !cap_per_player && !divide_by_players {
+                        cx.err(line, "a kingdom-wide generator's cap must be divided by the player count (divide_by_players = true) or be per player (cap_per_player = true)");
+                    }
+                }
+            }
+            Effect::Director(_) | Effect::DraftRule { .. } => {}
+        }
+    }
+    for w in writes {
+        let side = cx.fields.get(&w.class, &w.field).map(|i| i.side);
+        match (scope, side) {
+            (Scope::Personal, Some(Side::Host)) => {
+                cx.err(line, format!("{}.{} is applied on the host; a personal writ writes owner-side fields only", w.class, w.field))
+            }
+            (Scope::Kingdom | Scope::Area, Some(Side::Owner)) => cx.err(
+                line,
+                format!("{}.{} belongs to a monarch's machine; a kingdom or area writ cannot write it", w.class, w.field),
+            ),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ft() -> FieldTable {
+        FieldTable::builtin()
+    }
+
+    const GOOD: &str = r#"
+[card]
+id = "test_writ"
+number = 900
+name = "Test Writ"
+tier = "gem"
+scope = "kingdom"
+banner = "yew"
+tags = ["night"]
+text = "Under a red sky, arrows burn."
+set = "later"
+
+[effect_1]
+verb = "window"
+open = "red_moon_start"
+close = "red_moon_clear"
+
+[effect_1_inner]
+verb = "field_set"
+class = "Arrow"
+field = "isFireArrow"
+value = true
+reapply = "Arrow.OnEnable"
+
+[effect_1_inner_2]
+verb = "field_set"
+class = "Arrow"
+field = "damageTicks"
+value = 3
+"#;
+
+    #[test]
+    fn good_card_parses_with_defaults() {
+        let c = parse_card(GOOD, &ft()).unwrap();
+        assert_eq!(c.tier, Tier::Gem);
+        assert_eq!(c.power_weight, 6);
+        assert_eq!(c.threat_tags, vec![Axis::Archer, Axis::Tower]);
+        let Effect::Window { inner, .. } = &c.effects[0] else { panic!() };
+        assert_eq!(inner.len(), 2);
+        assert_eq!(inner[0].reapply, vec![Reapply::ArrowEnable]);
+    }
+
+    fn expect_err(src: &str, needle: &str) {
+        match parse_card(src, &ft()) {
+            Ok(_) => panic!("expected an error containing '{needle}'"),
+            Err(issues) => assert!(
+                issues.iter().any(|i| i.msg.contains(needle)),
+                "no issue contains '{needle}': {issues:?}"
+            ),
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_verb_field_and_key() {
+        expect_err(&GOOD.replace("verb = \"window\"", "verb = \"summon\""), "unknown verb 'summon'");
+        expect_err(&GOOD.replace("isFireArrow", "isLaser"), "Arrow.isLaser is not in the Coinfall field list");
+        expect_err(&GOOD.replace("set = \"later\"", "set = \"later\"\ncolour = \"red\""), "unknown key 'colour'");
+        expect_err(&GOOD.replace("[effect_1_inner_2]", "[effect_1_extra]"), "unknown section [effect_1_extra]");
+        expect_err(&GOOD.replace("tier = \"gem\"", "tier = \"prismatic\""), "unknown 'prismatic'");
+    }
+
+    #[test]
+    fn rejects_wrong_value_types() {
+        expect_err(&GOOD.replace("value = true", "value = 2"), "is a bool; value must be true/false");
+        expect_err(&GOOD.replace("value = 3", "value = 2.5"), "is an int");
+        expect_err(&GOOD.replace("verb = \"field_set\"\nclass = \"Arrow\"\nfield = \"isFireArrow\"", "verb = \"field_mul\"\nclass = \"Arrow\"\nfield = \"isFireArrow\""), "only field_set");
+    }
+
+    const FIELD: &str = r#"
+[card]
+id = "t"
+number = 901
+name = "T"
+tier = "copper"
+scope = "kingdom"
+banner = "yew"
+text = "x"
+set = "later"
+
+[effect_1]
+verb = "field_add"
+class = "Archer"
+field = "_cooldownReduction"
+value = 0.15
+cap = "archer_cooldown"
+"#;
+
+    #[test]
+    fn caps_are_checked() {
+        assert!(parse_card(FIELD, &ft()).is_ok());
+        expect_err(&FIELD.replace("cap = \"archer_cooldown\"\n", ""), "capped from all sources");
+        expect_err(&FIELD.replace("archer_cooldown", "nope"), "unknown cap group 'nope'");
+        expect_err(&FIELD.replace("cap = \"archer_cooldown\"", "cap = \"perfect_arrow\""), "covers Archer.perfectArrowProbability");
+        expect_err(&FIELD.replace("field_add", "field_mul").replace("0.15", "1.2"), "does not fit field_mul");
+    }
+
+    #[test]
+    fn scope_sides_are_checked() {
+        expect_err(&FIELD.replace("scope = \"kingdom\"", "scope = \"personal\""), "a personal writ writes owner-side fields only");
+        let p = FIELD
+            .replace("class = \"Archer\"", "class = \"Player\"")
+            .replace("_cooldownReduction", "timeBetweenCoins")
+            .replace("cap = \"archer_cooldown\"\n", "");
+        expect_err(&p, "a kingdom or area writ cannot write it");
+        assert!(parse_card(&p.replace("scope = \"kingdom\"", "scope = \"personal\""), &ft()).is_ok());
+    }
+
+    #[test]
+    fn gates_are_checked() {
+        let crown = FIELD.replace("tier = \"copper\"", "tier = \"crown\"\ngate = \"yew>=3 or statue:archer\"");
+        let c = parse_card(&crown, &ft()).unwrap();
+        assert_eq!(
+            c.gate.unwrap().any,
+            vec![GateCond::Banner { banner: Banner::Yew, min: 3, personal: false }, GateCond::Statue(Deity::Archer)]
+        );
+        assert_eq!(c.power_weight, 10);
+        expect_err(&FIELD.replace("tier = \"copper\"", "tier = \"copper\"\ngate = \"yew>=3\""), "only Crown writs carry a gate");
+        expect_err(&crown.replace("statue:archer", "statue:dragon"), "unknown deity 'dragon'");
+        expect_err(&crown.replace("yew>=3", "yew>3"), "bad gate condition");
+        expect_err(&crown.replace("yew>=3", "yew>=0"), "must be 1..=7");
+        assert_eq!(
+            Gate::parse("personal:saddle>=3").unwrap().any,
+            vec![GateCond::Banner { banner: Banner::Saddle, min: 3, personal: true }]
+        );
+        assert!(Gate::parse("hermit_housed or portal_destroyed").is_ok());
+        assert!(Gate::parse("yew>=3 or ").is_err());
+    }
+
+    #[test]
+    fn greedmark_rules() {
+        let g = r#"
+[card]
+id = "g"
+number = 902
+name = "G"
+tier = "greedmark"
+scope = "kingdom"
+text = "x"
+set = "later"
+
+[effect_1]
+verb = "director_event"
+kind = "forced_surge"
+nights = 2
+"#;
+        let c = parse_card(g, &ft()).unwrap();
+        assert_eq!(c.power_weight, 0);
+        assert_eq!(c.effects, vec![Effect::Director(DirectorEvent::ForcedSurge { nights: 2 })]);
+        expect_err(&g.replace("scope = \"kingdom\"", "scope = \"kingdom\"\nbanner = \"yew\""), "carries no banner");
+        expect_err(&g.replace("scope = \"kingdom\"", "scope = \"kingdom\"\npower_weight = 4"), "power_weight is 0");
+        expect_err(&g.replace("tier = \"greedmark\"", "tier = \"gem\"\nbanner = \"yew\""), "only Greedmarks may use it");
+        expect_err(&FIELD.replace("tier = \"copper\"", "tier = \"greedmark\"").replace("banner = \"yew\"\n", ""), "needs a director_event");
+        expect_err(&g.replace("forced_surge", "flood"), "unknown kind 'flood'");
+    }
+
+    #[test]
+    fn generators_need_caps_and_player_division() {
+        let src = r#"
+[card]
+id = "gen"
+number = 903
+name = "Gen"
+tier = "copper"
+scope = "kingdom"
+banner = "bounty"
+text = "x"
+set = "later"
+
+[effect_1]
+verb = "on_event"
+event = "day_start"
+action = "spawn_currency"
+currency = "coin"
+amount = 1
+cap = 6
+cap_per = "day"
+divide_by_players = true
+"#;
+        assert!(parse_card(src, &ft()).is_ok());
+        expect_err(&src.replace("divide_by_players = true\n", ""), "divided by the player count");
+        expect_err(&src.replace("cap = 6\n", ""), "needs a cap");
+        expect_err(&src.replace("scope = \"kingdom\"", "scope = \"personal\""), "run on the host");
+        expect_err(&src.replace("event = \"day_start\"", "event = \"picked\"\ncondition = \"no_wall_lost\""), "read at day_start only");
+        let later_screen = src.replace(
+            "action = \"spawn_currency\"\ncurrency = \"coin\"\namount = 1\ncap = 6\ncap_per = \"day\"\ndivide_by_players = true\n",
+            "action = \"open_screen\"\ntier = \"crown\"\nwho = \"crew\"\n",
+        );
+        expect_err(&later_screen, "set once = true");
+        assert!(parse_card(&later_screen.replace("who = \"crew\"", "who = \"crew\"\nonce = true"), &ft()).is_ok());
+    }
+
+    #[test]
+    fn effect_numbering_and_window_rules() {
+        expect_err(&FIELD.replace("[effect_1]", "[effect_2]"), "numbered 1, 2, 3");
+        expect_err(&GOOD.replace("[effect_1_inner]", "[effect_1_fallback]"), "only a deity effect has fallback writes");
+        let no_inner = GOOD.split("[effect_1_inner]").next().unwrap().to_string();
+        expect_err(&no_inner, "needs [effect_1_inner] writes");
+    }
+
+    #[test]
+    fn deity_needs_all_scope_and_fallback() {
+        let src = r#"
+[card]
+id = "d"
+number = 904
+name = "D"
+tier = "crown"
+scope = "all"
+banner = "bastion"
+text = "x"
+set = "later"
+
+[effect_1]
+verb = "deity"
+deities = ["knight", "pike"]
+statue_buff = true
+
+[effect_1_fallback]
+verb = "field_mul"
+class = "Knight"
+field = "_slashCooldown"
+value = 0.8
+"#;
+        assert!(parse_card(src, &ft()).is_ok());
+        expect_err(&src.replace("scope = \"all\"", "scope = \"kingdom\""), "scope must be all");
+        expect_err(src.split("[effect_1_fallback]").next().unwrap(), "needs a [effect_1_fallback] write");
+    }
+
+    /// The writ example in AUGMENTS §5.3 validates as written.
+    #[test]
+    fn augments_example_validates() {
+        let doc = include_str!("../../../docs/design/AUGMENTS.md").replace("\r\n", "\n");
+        let start = doc.find("```toml\n[card]").expect("AUGMENTS §5.3 has a ```toml writ example") + "```toml\n".len();
+        let len = doc[start..].find("```").unwrap();
+        let c = parse_card(&doc[start..start + len], &ft()).expect("the AUGMENTS example validates");
+        assert_eq!((c.id.as_str(), c.number, c.set, c.power_weight), ("red_sky_embers", 0, SetKind::Later, 6));
+    }
+
+    #[test]
+    fn effect_name_split() {
+        assert_eq!(split_effect_name("effect_3"), Some((3, None)));
+        assert_eq!(split_effect_name("effect_3_inner"), Some((3, Some(("inner".into(), 1)))));
+        assert_eq!(split_effect_name("effect_3_fallback_2"), Some((3, Some(("fallback".into(), 2)))));
+        assert_eq!(split_effect_name("effect_0"), None);
+        assert_eq!(split_effect_name("effect_1_inner_0"), None);
+        assert_eq!(split_effect_name("effects"), None);
+    }
+
+    #[test]
+    fn builtin_field_table_loads() {
+        let t = ft();
+        assert!(t.get("Archer", "_cooldownReduction").is_some());
+        assert_eq!(t.get("Player", "timeBetweenCoins").unwrap().side, Side::Owner);
+        for g in CAP_GROUPS {
+            assert!(t.get(g.class, g.field).is_some(), "cap group {} names a field we do not list", g.id);
+        }
+        assert!(FieldTable::parse("A b float host\nA b int host\n").is_err());
+        assert!(FieldTable::parse("A b vec host\n").is_err());
+    }
+
+    /// Every listed class.field exists in the game's own dump with the listed type (names and
+    /// types only), when the dump is reachable: KMP_DUMP, or a dump/ folder in this checkout or
+    /// any folder above it (an agent worktree sits inside the main checkout, which has dump/).
+    #[test]
+    fn fields_exist_in_dump() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let sub = "cpp2il-diffable-cs/DiffableCs/Assembly-CSharp";
+        let dir = match std::env::var_os("KMP_DUMP") {
+            Some(d) => std::path::PathBuf::from(d).join(sub),
+            None => root
+                .canonicalize()
+                .unwrap_or(root.clone())
+                .ancestors()
+                .map(|a| a.join("dump").join(sub))
+                .find(|d| d.is_dir())
+                .unwrap_or_else(|| root.join("dump").join(sub)),
+        };
+        if !dir.is_dir() {
+            eprintln!("fields_exist_in_dump: no dump at {} (set KMP_DUMP); skipped", dir.display());
+            return;
+        }
+        let mut missing = Vec::new();
+        for (key, info) in &ft().fields {
+            let (class, field) = key.split_once('.').unwrap();
+            let text = std::fs::read_to_string(dir.join(format!("{class}.cs"))).unwrap_or_default();
+            let needle = format!(" {field}; //Field offset");
+            let Some(line) = text.lines().find(|l| l.contains(&needle)) else {
+                missing.push(key.clone());
+                continue;
+            };
+            let ty_ok = match info.ty {
+                FieldType::Float => line.contains(&format!(" float {field};")),
+                FieldType::Int => line.contains(&format!(" int {field};")),
+                FieldType::Bool => line.contains(&format!(" bool {field};")),
+                FieldType::Ref => true,
+            };
+            if !ty_ok {
+                missing.push(format!("{key} (type differs from fields.txt: {})", line.trim()));
+            }
+        }
+        assert!(missing.is_empty(), "not in the dump: {missing:?}");
+    }
+}
