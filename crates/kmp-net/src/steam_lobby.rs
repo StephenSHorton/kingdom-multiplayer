@@ -210,10 +210,13 @@ pub const PRODUCT: &str = "Crownkit";
 
 /// One line for a joiner whose loader build differs from the host's (both the full versions of
 /// the handshake / `kmp_ver` tag, e.g. `0.2.0-3da26f97`). Peers must run the exact same build.
-/// Within [`MODS_MESSAGE_MAX`]; versions too long to fit are left out.
+/// Within [`MODS_MESSAGE_MAX`]; versions too long to fit are left out, and so are versions with
+/// anything but printable ASCII (both strings come from the peer: a lobby tag or a reject detail,
+/// and the game's pixel font has no other glyphs).
 pub fn version_message(host: &str, mine: &str) -> String {
+    let shown = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic());
     let full = format!("Can't join: host runs {PRODUCT} {host}, you run {mine}.");
-    if full.len() <= MODS_MESSAGE_MAX && !host.is_empty() && !mine.is_empty() {
+    if full.len() <= MODS_MESSAGE_MAX && shown(host) && shown(mine) {
         return full;
     }
     format!("Can't join: host runs another {PRODUCT} version.")
@@ -695,6 +698,9 @@ mod tests {
         let m = rejection_message(&r, None);
         assert!(m.len() <= MODS_MESSAGE_MAX, "{m}");
         assert_eq!(m, "Can't join: host runs another Crownkit version.");
+        // Peer-supplied text that is not printable ASCII (newlines, other scripts) is not shown.
+        assert_eq!(version_message("0.2.0\nOK", "0.2.0-f00e4ded"), "Can't join: host runs another Crownkit version.");
+        assert_eq!(version_message("0.2.0-3da26f97", "0.2.0 é"), "Can't join: host runs another Crownkit version.");
         // An older host's free-text detail.
         let old = crate::wire::Reject { reason: crate::RejectReason::ModVersion, detail: "mod 0.1.3 != 0.2.0".into() };
         assert_eq!(rejection_message(&old, None), "Can't join: host runs another Crownkit version");
