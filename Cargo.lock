@@ -3,11 +3,11 @@
 version = 4
 
 [[package]]
-<<<<<<< HEAD
-name = "kmp-director"
-=======
 name = "kmp-coinfall"
->>>>>>> worktree-wf_1d8460eb-79f-3
+version = "0.1.0"
+
+[[package]]
+name = "kmp-director"
 version = "0.1.0"
 
 [[package]]
