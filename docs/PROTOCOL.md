@@ -84,11 +84,12 @@ client                                   host
   |<-- PEER_JOINED / PEER_LEFT ... --------|  (to everyone else when someone joins or leaves)
 ```
 
-- **HELLO** payload: `proto u16 | game_build_hash [32] | mod_version str | name str`. `str` = `len u8 | utf8`. Max 546 bytes.
-  - `proto`: `wire::PROTO` (currently 2: the forward frame of docs/design/TWO-COPIES-PER-PC.md and the OP_GO join turn). Bump it on any wire change.
+- **HELLO** payload: `proto u16 | game_build_hash [32] | mod_version str | name str | mods`. `str` = `len u8 | utf8`. Max `MAX_HELLO` = 546 + `MAX_MODLIST` (16417) bytes.
+  - `proto`: `wire::PROTO` (currently 3: the mods list in HELLO/WELCOME and the mod channel kinds; 2 was the forward frame of docs/design/TWO-COPIES-PER-PC.md and the OP_GO join turn). Bump it on any wire change.
+  - `mods` (PROTO 3): `hash [32] | count u8 | (id str | version str) * count`, at most `MAX_MODS` (32) entries. The sender builds it (kmp-loader: every mod that is on and in the handshake, sorted by id; hash = sha256 over `id \0 version \n` per mod). kmp-net only carries it: **a different list never refuses a join** (the mismatch policy is open); the host logs it and `mods` / `status` show it.
   - `game_build_hash`: the build gate hash (TARGET.md).
   - `name`: for display only. It is never used for identity.
-- **WELCOME** payload: `peer u16 | session u64 | max_peers u16 | count u16 | (peer u16 | name str) * count`.
+- **WELCOME** payload: `peer u16 | session u64 | max_peers u16 | count u16 | (peer u16 | name str) * count | host mods` (the host's `mods`, same layout as in HELLO).
   - The list holds everyone already in the session, the host included.
   - The envelope's `session` field must equal the payload's `session`, and it must not be 0.
 - **REJECT** payload: `reason u8 | detail str`.
@@ -96,7 +97,7 @@ client                                   host
   - A REJECT after WELCOME is a kick.
 - **The host checks, in this order:**
   1. The frame: HELLO, on CONTROL, reliable, session 0, seq 0, size within the cap.
-  2. `proto`.
+  2. `proto`, read from the first two payload bytes before the rest is decoded: a peer on another protocol may lay HELLO out differently (PROTO 1 and 2 have no mods list), and it must hear `Protocol`, not `Malformed`. A PROTO 3 client meeting an older host gets that host's `Malformed` (the old host cannot read the longer HELLO); either way nothing is misread.
   3. `game_build_hash`.
   4. `mod_version`, which must match exactly.
   5. Whether it is accepting joins (`set_accepting(false)` during transitions).
@@ -123,6 +124,10 @@ Whitelist (`validate::Rules::default`). Each kind is bound to one channel, one r
 | GAME | 32 | GAME | both | max | 4000, 8000; 8 MB/s |
 | BULK | 33 | BULK | both | max | 500, 1000; 128 MB/s |
 | STATE | 34 | STATE (unrel) | both | 1184 | 500, 1000 |
+| MOD_RELIABLE | 35 | BULK | both | max | 500, 1000; 16 MB/s |
+| MOD_STATE | 36 | STATE (unrel) | h->c | 1180 | 200, 400 |
+
+- **Mod channel kinds (PROTO 3):** payload `mod id str | body`. The mod id is a string, not ECOSYSTEM 2.5's index into a sorted channel list, because peers with different mod lists may share a session and indices would misroute. `MOD_STATE` is latest-value state from the host; its cap (1180) leaves room for the 16-byte envelope and the 4-byte mux forward header, so a message to a second copy forwarded through another client still fits one datagram. kmp-net delivers both kinds as application messages; the loader (modnet.rs) drops and counts a message for a mod that is not on, and never treats it as a violation.
 
 - Kinds below 32 are session-internal and fixed. Application kinds (32 and up) can be added or tuned with `Rules::set`.
 - The defaults are generous on purpose: real rates are unknown until the M3 traffic capture, and a world sync must never trip a limit.
@@ -187,6 +192,7 @@ Both return the number of peers the message went to. Every target is attempted. 
   - a connection that never sends HELLO is dropped; garbage before HELLO is rejected.
   - GAME, BULK and STATE sent to a peer in the same tick it joins (20 seeds, jitter 40 ms) never break the join;
   - a fan-out where one peer's backend send fails still reaches the others, and drops that peer.
+- **`tests/mods_channel.rs`** (PROTO 3): mods lists in PeerJoined / PeerInfo / Welcomed, a different list still joins; MOD_STATE host -> client only (a client send is NotAllowed) with its size cap; MOD_RELIABLE in order both ways; PROTO 1 and 2 HELLO layouts refused as Protocol.
 - **`tests/udp_localhost.rs`** (real sockets on 127.0.0.1, real clock):
   - a full 524288-byte message, a zero-length message, and the size and channel caps, with 5% emulated loss (resends checked);
   - a connect to a dead port fails;

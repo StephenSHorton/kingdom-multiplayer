@@ -111,6 +111,23 @@ struct LaunchOpts {
     /// `local_port` per instance (kmp.toml); instances past the list get 0 (off), so rig runs
     /// never use the players' default port.
     local_ports: Vec<u16>,
+    /// `[mods] <id> = false` per instance (`--mods-off 1:riders,2:counter`): peers with different
+    /// mod lists, for the handshake's mods log (R7).
+    mods_off: Vec<(usize, String)>,
+}
+
+fn parse_mods_off(v: Option<&str>) -> Result<Vec<(usize, String)>, String> {
+    let mut out = Vec::new();
+    for e in v.unwrap_or("").split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let (i, id) = e.split_once(':').ok_or_else(|| format!("bad --mods-off entry '{e}' (want <instance>:<mod id>)"))?;
+        let i = i.trim().parse::<usize>().map_err(|_| format!("bad --mods-off instance in '{e}'"))?;
+        let id = id.trim();
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return Err(format!("bad --mods-off mod id in '{e}'"));
+        }
+        out.push((i, id.to_string()));
+    }
+    Ok(out)
 }
 
 fn parse_list<T: std::str::FromStr>(v: Option<&str>, name: &str) -> Result<Vec<T>, String> {
@@ -134,6 +151,7 @@ fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
         profile_prefix: opt(args, "--profile-prefix").unwrap_or("rig").to_string(),
         second_copy: parse_list(opt(args, "--second-copy"), "--second-copy")?,
         local_ports: parse_list(opt(args, "--local-ports"), "--local-ports")?,
+        mods_off: parse_mods_off(opt(args, "--mods-off"))?,
         dll: match opt(args, "--dll") {
             Some(p) => {
                 let p = std::fs::canonicalize(p).map_err(|e| format!("--dll {p}: {e}"))?;
@@ -160,6 +178,9 @@ fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
     }
     if o.local_ports.len() > o.count {
         return Err("--local-ports: more entries than instances".into());
+    }
+    if let Some((i, _)) = o.mods_off.iter().find(|(i, _)| *i >= o.count) {
+        return Err(format!("--mods-off {i}: no such instance (count {})", o.count));
     }
     Ok(o)
 }
@@ -195,6 +216,10 @@ fn launch_args(o: &LaunchOpts, run: &Path) -> Vec<String> {
     if !o.local_ports.is_empty() {
         v.push("--local-ports".into());
         v.push(o.local_ports.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(","));
+    }
+    if !o.mods_off.is_empty() {
+        v.push("--mods-off".into());
+        v.push(o.mods_off.iter().map(|(i, id)| format!("{i}:{id}")).collect::<Vec<_>>().join(","));
     }
     if let Some(d) = &o.dll {
         v.push("--dll".into());
@@ -544,6 +569,13 @@ fn supervise(o: &LaunchOpts, run: &Path) -> i32 {
             toml.push_str(&format!("max_players = {}\n", o.max_players));
         }
         toml.push_str(&format!("local_port = {}\n", o.local_ports.get(k).copied().unwrap_or(0)));
+        let off: Vec<&str> = o.mods_off.iter().filter(|(i, _)| *i == k).map(|(_, id)| id.as_str()).collect();
+        if !off.is_empty() {
+            toml.push_str("[mods]\n");
+            for id in &off {
+                toml.push_str(&format!("{id} = false\n"));
+            }
+        }
         let second = o.second_copy.contains(&k);
         let _ = std::fs::write(home.join("kmp.toml"), toml);
         let port = o.base_port + k as u16;
@@ -964,5 +996,17 @@ mod tests {
         assert!(parse_launch(&args("--count 2 --second-copy 2")).is_err());
         assert!(parse_launch(&args("--count 2 --local-ports 1,2,3")).is_err());
         assert!(parse_launch(&args("--count 2 --local-ports 1,x")).is_err());
+    }
+
+    #[test]
+    fn mods_off_parses_and_round_trips_to_the_supervisor() {
+        let o = parse_launch(&args("--count 3 --mods-off 1:riders,2:counter,2:coop-rules")).unwrap();
+        assert_eq!(o.mods_off, vec![(1, "riders".to_string()), (2, "counter".to_string()), (2, "coop-rules".to_string())]);
+        let back = parse_launch(&launch_args(&o, Path::new("x"))[1..]).unwrap();
+        assert_eq!(back.mods_off, o.mods_off);
+        assert!(parse_launch(&args("--count 2")).unwrap().mods_off.is_empty());
+        assert!(parse_launch(&args("--count 2 --mods-off 2:riders")).is_err());
+        assert!(parse_launch(&args("--count 2 --mods-off riders")).is_err());
+        assert!(parse_launch(&args("--count 2 --mods-off 1:a=b")).is_err());
     }
 }

@@ -25,8 +25,17 @@ The rules are in `CLAUDE.md`. This file records what was measured in the game.
   `JavelinThrower`, `Beggar`, `Peasant`; other kinds fall back to a live object of the class).
   Each sprite is cropped to its opaque texels (a sub-rect of the game's own atlas, so the same
   texture, point filtered, no copy of the art) and drawn at the sprite's own 32 ppu: 1:1. Crops
-  seen: archer 13x22, builder 16x19, farmer 13x22, knight 22x28, squire 21x27, pikeman 51x20,
-  javelin thrower 20x35, vagrant 8x18, peasant 7x18.
+  seen: archer 13x22, builder 16x19, farmer 13x22, vagrant 8x18, peasant 7x18.
+- Idle frames (2026-12-12): the knight and squire prefabs carry `slash_2` and the pikeman prefab
+  `defence_16` (pike levelled, 51x20), so those kinds and the javelin thrower use the first frame
+  of their base stand clip instead: `knight_idle_0`, `squire_idle_0`, `pikeman_idle_0`,
+  `Javeliner_Male_Idle_Defend_Up_Egypt_0` (clip keys read from the asset census). They are found
+  by name among the loaded sprites (one scan, 42310 sprites, 31 ms; the `SpriteAtlas` lookup is
+  stripped); `squire_idle_0` exists twice and the smaller crop (the base squire) wins.
+- Height cap: every icon is at most **25 game pixels** tall (the knight's idle frame, the tallest
+  standing body), keeping its bottom rows. The pike (idle frame 50 tall) and the raised javelin
+  (33) are cut above the head, so the row is a line of standing units on one bottom line. Live
+  crops (alpha >= 0.5): knight 14x24, squire 10x21, pikeman 11x25, javelin thrower 18x25.
 - Digits: the game font (`Fonts/Kingdom`, dynamic, size 16) has 0-9, but
   `Font.GetCharacterInfo` and `Font.RequestCharactersInTexture` are stripped from this build,
   so its glyphs cannot be read without uGUI. The counter uses its **own 3x5 pixel digits with a
