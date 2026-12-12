@@ -953,8 +953,8 @@ fn cmd_grant_steed(req: &Json) -> Json {
             return e;
         }
         // In a kmp session the host's steed table (steeds.rs) takes the swap to every game. It
-        // runs whenever a pack entry is usable; without one nothing would carry it.
-        if crate::coop::session_active() && crate::content::packs_live() {
+        // runs whenever a shared pack entry is usable; without one nothing would carry it.
+        if crate::coop::session_active() && crate::content::shared_live() {
             return match crate::steeds::grant(rt, slot as u8, ty) {
                 Ok(after) => {
                     push_event("grant_steed", "debug", Json::obj().with("type", ty).with("slot", slot).with("after", after));

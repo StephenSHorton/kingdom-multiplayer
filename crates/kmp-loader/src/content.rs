@@ -940,6 +940,13 @@ pub fn ridden_set(entries: &[(i32, String)], player: i32, id: Option<&str>) -> V
     v
 }
 
+/// The entries the campaign's next save will hold: what the players seen now ride, over the entries
+/// already waiting for that save, else over the last save's. Player 2 may leave before the game
+/// saves: its steed is then known from the waiting entries only, and the campaign still holds it.
+pub fn ridden_now(saved: &[(i32, String)], pending: Option<&[(i32, String)]>, seen: &[(i32, Option<String>)]) -> Vec<(i32, String)> {
+    seen.iter().fold(pending.unwrap_or(saved).to_vec(), |e, (p, id)| ridden_set(&e, *p, id.as_deref()))
+}
+
 /// The old slot-keyed entries of campaign slot `slot`, and the rest.
 pub fn legacy_take(entries: &[(i32, i32, String)], slot: i32) -> (Vec<(i32, String)>, Vec<(i32, i32, String)>) {
     let taken: Vec<(i32, String)> = entries.iter().filter(|e| e.0 == slot).map(|e| (e.1, e.2.clone())).collect();
@@ -1114,6 +1121,12 @@ pub fn layer_id_of_type(ty: i32) -> Option<String> {
 /// The usable entries that may be in a session (their net id blocks are scanned by steeds.rs).
 pub fn shared_defs() -> Vec<SteedDef> {
     lock(&REG).active().iter().filter(|d| d.skipped.is_none() && d.shared).cloned().collect()
+}
+
+/// Whether a steed every peer of a session has is usable: without one no table is sent, and the
+/// other games would not read it (the hooks stay in once installed, whatever the packs are now).
+pub fn shared_live() -> bool {
+    packs_live() && lock(&REG).active().iter().any(|d| d.skipped.is_none() && d.shared)
 }
 
 /// Base type of a mod type (unchanged for any other value).
@@ -1394,6 +1407,7 @@ type PathFn = unsafe extern "C-unwind" fn(i32, *const c_void) -> Ptr;
 type RetrieveFn = unsafe extern "C-unwind" fn(Ptr, *const c_void) -> Ptr;
 type ApplyDataFn = unsafe extern "C-unwind" fn(Ptr, Ptr, *const c_void);
 type CreateFn = unsafe extern "C-unwind" fn(Ptr, *const c_void) -> Ptr;
+type VoidFn = unsafe extern "C-unwind" fn(Ptr, *const c_void);
 type ApplyAppFn = unsafe extern "C-unwind" fn(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, *const c_void);
 
 static T_GETSTEED: AtomicUsize = AtomicUsize::new(0);
@@ -1408,6 +1422,7 @@ static T_RETRIEVE: AtomicUsize = AtomicUsize::new(0);
 static T_APPLYDATA: AtomicUsize = AtomicUsize::new(0);
 static T_CREATE: AtomicUsize = AtomicUsize::new(0);
 static T_APPLYAPP: AtomicUsize = AtomicUsize::new(0);
+static T_LOCALMODEL: AtomicUsize = AtomicUsize::new(0);
 
 /// Base type for a campaign-array index, counted when it changed.
 fn mapped(ty: i32) -> i32 {
@@ -1616,6 +1631,19 @@ impl Drop for RideScope {
     }
 }
 
+/// `Player.UpdateLocalPlayerModel()`: the host sends a player's look (a new ruler, crown or coat)
+/// with the id of the steed it rides, found by type. For a pack steed that must be the id the
+/// steed has: a joined game makes a second steed for an id it does not know.
+unsafe extern "C-unwind" fn h_localmodel(this: Ptr, mi: *const c_void) {
+    let _ride = catch_unwind(AssertUnwindSafe(|| {
+        let rt = &crate::shared()?.rt;
+        RideScope::enter(rt, crate::nplayer::rider_slot(rt, this), field_ptr(rt, this, "_steed")?)
+    }))
+    .ok()
+    .flatten();
+    tramp!(T_LOCALMODEL, VoidFn)(this, mi)
+}
+
 /// The net id for a steed of `d`: the one it has; its rider's slot id; else the first free one of
 /// the steed's twelve (`taken` is asked once per id).
 pub fn pick_net_id(d: &SteedDef, ride: Option<(i32, i16)>, taken: impl Fn(i16) -> bool) -> i16 {
@@ -1753,6 +1781,7 @@ unsafe fn install_hooks(rt: &Runtime) -> usize {
     hook("Steed", "RetrieveData", 0, h_retrieve as *const () as usize, &T_RETRIEVE);
     hook("Steed", "ApplyData", 1, h_applydata as *const () as usize, &T_APPLYDATA);
     hook("IslandSaveData", "TryCreateOrFind", 1, h_create as *const () as usize, &T_CREATE);
+    hook("Player", "UpdateLocalPlayerModel", 0, h_localmodel as *const () as usize, &T_LOCALMODEL);
     n
 }
 
@@ -1836,10 +1865,10 @@ unsafe fn tick_sidecar(rt: &Runtime) {
         return;
     }
     let saved = ensure_sidecar(rt, &now);
-    let want = seen.iter().fold(saved.clone(), |e, (p, id)| ridden_set(&e, *p, id.as_deref()));
     let c = now.key.clone();
     let pending = {
         let mut r = lock(&REG);
+        let want = ridden_now(&saved, r.side_pending.as_ref().filter(|p| p.0 == c).map(|p| p.1.as_slice()), &seen);
         // A change pending for another campaign (switched or deleted before the game saved) is
         // dropped: that campaign's last save never held it.
         let same = matches!(&r.side_pending, Some((pc, pw, _)) if *pc == c && *pw == want);
@@ -2051,6 +2080,17 @@ mod tests {
         assert_eq!(pick_net_id(&d, Some((3, 924)), free), 115, "an id outside its block is not its own");
         assert_eq!(pick_net_id(&d, Some((3, -1)), |i| i == 115 || i == 112), 113, "the slot's id is taken: the first free one");
         assert_eq!(pick_net_id(&d, Some((40, -1)), free), 112);
+    }
+
+    #[test]
+    fn a_player_who_leaves_before_the_save_keeps_their_entry() {
+        let e = |p: i32, s: &str| (p, s.to_string());
+        let on = |p: i32, s: &str| (p, Some(s.to_string()));
+        let both = ridden_now(&[], None, &[on(0, "p/grey"), on(1, "p/gun")]);
+        assert_eq!(both, vec![e(0, "p/grey"), e(1, "p/gun")]);
+        assert_eq!(ridden_now(&[], Some(&both), &[on(0, "p/grey")]), both, "player 2 left");
+        assert_eq!(ridden_now(&[], Some(&both), &[on(0, "p/grey"), (1, None)]), vec![e(0, "p/grey")], "player 2 changed to a vanilla steed");
+        assert_eq!(ridden_now(&both, None, &[(0, None)]), vec![e(1, "p/gun")], "nothing waiting: over the last save");
     }
 
     #[test]

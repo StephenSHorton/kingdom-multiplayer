@@ -111,7 +111,8 @@ pub fn decode(b: &[u8]) -> Option<(Vec<Row>, Vec<Free>)> {
 }
 
 fn pack_net(id: i16) -> bool {
-    (content::NET_ID_BASE..content::NET_ID_END).contains(&(id as i32))}
+    (content::NET_ID_BASE..content::NET_ID_END).contains(&(id as i32))
+}
 
 /// What a monarch shows now: its steed's type and, for a pack steed, its `pack/key`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,7 +218,7 @@ pub unsafe fn ridden(rt: &Runtime) -> Vec<(Ptr, bool)> {
 
 pub unsafe fn tick(rt: &Runtime) {
     let now = crate::win::tick_ms();
-    if !content::packs_live() {
+    if !content::shared_live() {
         return;
     }
     let due = with(|s| {
@@ -239,13 +240,25 @@ pub unsafe fn tick(rt: &Runtime) {
 
 // ------------------------------------------------------------------ host
 
+/// What the others can show of a steed: one from a pack only this host runs (it was ridden before
+/// the session began) is its base steed there.
+fn for_peers(s: Shown, d: Option<content::SteedDef>) -> Shown {
+    match d {
+        Some(d) if !d.shared => Shown { ty: d.base_type, id: None },
+        _ => s,
+    }
+}
+
 unsafe fn tick_host(rt: &Runtime, now: u64) {
     let names = np::slot_names();
     let seen = np::seen_monarchs(rt);
     let mut rows = Vec::new();
     let mut riders = BTreeMap::new();
     for m in &seen {
-        let Some((st, s)) = shown(rt, m.monarch as Ptr) else { continue };
+        let Some((st, s)) = shown(rt, m.monarch as Ptr).map(|(st, s)| {
+            let d = content::def_of_type(s.ty);
+            (st, for_peers(s, d))
+        }) else { continue };
         if s.id.is_some() {
             with(|x| x.enforce.insert(m.slot));
         }
@@ -329,7 +342,7 @@ unsafe fn steed_under(rt: &Runtime, net: i16) -> Option<Ptr> {
 /// Host: a monarch for `slot` (Pk) was just cloned from P2 and its player is about to join. It
 /// gets the steed that player left on, or the default horse if it copied P2's pack steed.
 pub unsafe fn on_new_monarch(rt: &Runtime, slot: u8, monarch: Ptr) {
-    if !content::packs_live() || content::part(rt) != Part::Host {
+    if !content::shared_live() || content::part(rt) != Part::Host {
         return;
     }
     let Some((_, s)) = shown(rt, monarch) else { return };
@@ -433,8 +446,7 @@ unsafe fn make_missing(rt: &Runtime, now: u64) {
             let mut v = rt.unbox::<[f32; 3]>(invoke_inst(rt, tr, "get_position", &mut [])?).ok_or("position")?;
             v[0] = f.x;
             invoke_inst(rt, tr, "set_position", &mut [v.as_mut_ptr() as *mut c_void])?;
-            take_id(rt, f.net, st)?;
-            np::register(rt, st, f.net)
+            take_id(rt, f.net, st).and_then(|_| np::register(rt, st, f.net)).inspect_err(|_| discard(rt, st))
         })();
         match r {
             Ok(()) => info!("steeds: free {} made at x {:.1}, net id {}, as on the host", f.id, f.x, f.net),
@@ -465,6 +477,13 @@ unsafe fn take_id(rt: &Runtime, net: i16, keep: Ptr) -> Result<(), String> {
     np::deregister(rt, tr).map(|_| ()).ok_or_else(|| format!("net id {net} is taken"))
 }
 
+/// Takes a steed this mod just made out of the world again.
+unsafe fn discard(rt: &Runtime, steed: Ptr) {
+    if let Some(go) = get_obj(rt, steed, "get_gameObject") {
+        crate::overlay::destroy(rt, go);
+    }
+}
+
 /// Puts `monarch` on a new steed of `ty`. `net` (clients): the id the host has it under; on the
 /// host `Player.Ride` registers it (content.rs `h_code`, nplayer.rs `h_steedcode`).
 unsafe fn give(rt: &Runtime, slot: u8, monarch: Ptr, ty: i32, net: Option<i16>) -> Result<i32, String> {
@@ -475,7 +494,7 @@ unsafe fn give(rt: &Runtime, slot: u8, monarch: Ptr, ty: i32, net: Option<i16>) 
     if got != ty {
         return Err(format!("this biome has no steed of type {ty} (the game offers type {got} instead)"));
     }
-    let client = net.is_some();
+    let client = content::part(rt) == Part::Client;
     let clone = np::is_clone(monarch);
     let old = steed_of(rt, monarch);
     let pos = get_obj(rt, monarch, "get_transform").and_then(|t| invoke_inst(rt, t, "get_position", &mut []).ok()).and_then(|b| rt.unbox::<[f32; 3]>(b));
@@ -515,8 +534,11 @@ unsafe fn give(rt: &Runtime, slot: u8, monarch: Ptr, ty: i32, net: Option<i16>) 
         }
     }
     if let (Some(n), None) = (net, there) {
-        take_id(rt, n, new)?;
-        np::register(rt, new, n)?;
+        if let Err(e) = take_id(rt, n, new).and_then(|_| np::register(rt, new, n)) {
+            // Tried again later: this one must not stay in the world.
+            discard(rt, new);
+            return Err(e);
+        }
     }
     let mut replace: u8 = !frees_old as u8;
     // The campaign keeps one ridden steed each for P1 and P2, and only on the host.
@@ -593,6 +615,18 @@ mod tests {
         assert_eq!(decode(&[vec![9], b[1..].to_vec()].concat()), None, "other version");
         assert_eq!(decode(&encode(&[row(1, "", 9, false), row(1, "a/b", -1, true)], &[])), None, "a slot twice");
         assert_eq!(decode(&encode(&[row(12, "", 9, false)], &[])), None, "no such slot");
+    }
+
+    #[test]
+    fn a_steed_of_a_pack_only_the_host_has_is_its_base_to_the_others() {
+        let toml = "[entry]\nkey = \"grey\"\ntype = \"steed\"\n[base]\nprefab = \"P1Warhorse\"\n[look]\nbody = \"P1Warhorse\"\n";
+        let mut d = content::parse_steed("p", "grey", toml).unwrap().unwrap();
+        (d.base_type, d.mod_type) = (7, 100);
+        let s = Shown { ty: 100, id: Some("p/grey".into()) };
+        assert_eq!(for_peers(s.clone(), Some(d.clone())), Shown { ty: 7, id: None });
+        d.shared = true;
+        assert_eq!(for_peers(s.clone(), Some(d)), s);
+        assert_eq!(for_peers(Shown { ty: 9, id: None }, None), Shown { ty: 9, id: None });
     }
 
     #[test]

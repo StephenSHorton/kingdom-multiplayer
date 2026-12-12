@@ -780,6 +780,12 @@ pub(crate) fn is_clone(p: Ptr) -> bool {
     lock(&PK).iter().any(|x| x.1 == p as usize) || lock(&PUPPETS).iter().any(|x| x.2 == p as usize)
 }
 
+/// The global slot of a monarch on the host: a clone's own, else the game's player number.
+pub(crate) unsafe fn rider_slot(rt: &Runtime, p: Ptr) -> i32 {
+    let pk = lock(&PK).iter().find(|x| x.1 == p as usize).map(|x| x.0 as i32);
+    pk.or_else(|| rt.get_field::<i32>(p, "playerId")).unwrap_or(0)
+}
+
 /// Host: global slot -> player name, of every peer that has a slot.
 pub(crate) fn slot_names() -> std::collections::BTreeMap<u8, String> {
     let names = crate::modnet::peer_names();
@@ -2484,8 +2490,7 @@ unsafe extern "C-unwind" fn h_ride(this: Ptr, steed: Ptr, replace: u8, apply: u8
     // A content-pack steed keeps its net id, or gets its rider's (content.rs `h_code`).
     let _pack = catch_unwind(AssertUnwindSafe(|| {
         let rt = &crate::shared()?.rt;
-        let slot = lock(&PK).iter().find(|x| x.1 == this as usize).map(|x| x.0 as i32).or_else(|| rt.get_field::<i32>(this, "playerId")).unwrap_or(0);
-        crate::content::RideScope::enter(rt, slot, steed)
+        crate::content::RideScope::enter(rt, rider_slot(rt, this), steed)
     }))
     .ok()
     .flatten();
