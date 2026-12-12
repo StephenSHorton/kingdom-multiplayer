@@ -774,9 +774,15 @@ pub fn mod_type_by_name(name: &str) -> Option<i32> {
     name.parse::<i32>().ok().filter(|n| live.iter().any(|d| d.mod_type == *n))
 }
 
-/// Content may be created only in single player: no session, not a client.
+/// Content may be created only in single player: no kmp session, not a client, and not online
+/// (`NetworkBigBoss.IsOnline` also covers the game's own Steam co-op, which runs without a kmp
+/// session; the counter mod uses the same test for its "solo" role).
 unsafe fn solo(rt: &Runtime) -> bool {
-    !crate::coop::session_active() && !crate::coop::is_client(rt)
+    if crate::coop::session_active() || crate::coop::is_client(rt) {
+        return false;
+    }
+    let online = rt.call_static(ACS, "", "NetworkBigBoss", "get_IsOnline", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)) == Some(1);
+    !online
 }
 
 /// Whether `debug.grant_steed` may place a mod steed now.

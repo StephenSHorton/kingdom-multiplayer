@@ -217,6 +217,14 @@ See STATUS.md, M2 notes, for the measured figures.
 
 Test-only ctl added in the gaps pass: `coins` (every DroppableCurrency: x, fake, policy, dropper), `invoke {class, find: true, method, args}` (`find` = first live object of a non-singleton class; args also take `{"ni": n}` / `{"null": 1}` for `int?`). Example, a boat on the host before the joins: pay the wreck, then `invoke Wharf find CatchupBoat [{null},{ni:30}]`, 30x `PlacePart`, `LaunchBoat`. That boat does not reach clients that are already joined, and its sail never reaches the next island (see STATUS "Gameplay gaps pass").
 
+## Content packs (ECOSYSTEM mod 3c)
+
+- The content mod reads packs from `%KMP_PACKS%` (one folder of packs), then `<mod home>/packs`, then `<dll folder>/kmp-packs`. `kmp-rig` passes its own environment to the game, so for a rig run set `KMP_PACKS` to the worktree's `packs` folder in the shell that runs `kmp-rig launch` (in Git Bash: `export KMP_PACKS=<worktree>/packs`). `content.packs` shows the folders searched, the packs and every steed entry with its SteedType, net id, colours, stats, skip reason and the ridden-steed sidecar.
+- Content is single player only: on a host or client the mod creates nothing, and `debug.grant_steed` refuses a pack steed.
+- Recipe (solo, seeded): copy `profiles-seed/rig0-Release-global-v35/global-v35` to `profiles/<prefix>0/Release/global-v35`, launch one instance with `--profile-prefix <prefix>`. The seeded campaign boots into play (a fresh campaign stays in the intro and never saves). Stay inside the walls (x -15..15): at night greed takes the crown of a monarch outside them. Then `debug.grant_steed {"type":"steeds-extra/grey_warhorse"}`, `debug.teleport` (snaps the camera), `kmp-rig shot 0`; save with `debug.invoke {"class":"Managers","field":"game","method":"TriggerSave"}`; the sidecar (`<profile>/kmp/content/ridden.toml`) is written on the next tick after the save file changes. Kill, relaunch with the same prefix (no re-seed) to check the reload; relaunch without `KMP_PACKS` to check that the base steed loads.
+- Shots are named by the second: wait a second between two `kmp-rig shot` calls, or the second overwrites the first.
+- `content.probe_steeds`, `content.probe_recolor` (read-only) and `content.recolor_test` (cheat) are the 3c probes (results in research/STEED-PREFABS.md section 9).
+
 ## Steam lobby flow on the rig (M7)
 
 The design is in docs/design/STEAM-SESSION.md. With a test profile, the rig hosts a **real**
