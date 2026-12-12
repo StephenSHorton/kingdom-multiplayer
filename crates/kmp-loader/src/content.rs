@@ -464,7 +464,7 @@ pub fn register_commands() {
         Command { name: "probe_steeds", main_thread: true, handler: cmd_probe_steeds, help: "{type?}: read-only: every steed prefab (Resources, SteedX.GetPrefabPath) with its abilities (GetComponentsInChildren), look fields and material; plus the current biome's steed list" },
         Command { name: "probe_recolor", main_thread: true, handler: cmd_probe_recolor, help: "read-only: the ridden steed's recolour state (look fields, SpriteRendererFX colours, materials) and the raw colours of its current sprite" },
         Command { name: "packs", main_thread: true, handler: cmd_packs, help: "content packs: folders searched, packs, steed entries with their SteedType, net id, colours, stats, template and skip reason; the ridden-steed sidecar" },
-        Command { name: "pack_tamper", main_thread: false, handler: crate::packnet::cmd_tamper, help: "{mode: off|flip|oversize|badfile|escape}: test profile only: corrupt the content packs this game offers when it next hosts (flip a byte on the wire, add a 5 MiB file, a program file or a ../ path), to prove a joiner refuses them" },
+        Command { name: "pack_tamper", main_thread: false, handler: crate::packnet::cmd_tamper, help: "{mode: off|flip|oversize|badfile|escape}: test profile only: corrupt the content packs this game offers to joiners from now on (a live host session too) (flip a byte on the wire, add a 5 MiB file, a program file or a ../ path), to prove a joiner refuses them" },
         Command { name: "recolor_test", main_thread: true, handler: cmd_recolor_test, help: "{channel: a|b|c, color: #rrggbb}: set one recolour channel on the ridden steed's renderer (key-rule probe)" },
     ] {
         ctl::register(c);

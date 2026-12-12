@@ -258,6 +258,8 @@ struct HostPeer {
 }
 
 pub struct HostSync {
+    /// The packs as loaded (tamper modes rebuild `offers` from these).
+    orig: Vec<Offer>,
     offers: Vec<Offer>,
     tamper: Tamper,
     peers: BTreeMap<PeerId, HostPeer>,
@@ -274,6 +276,15 @@ fn with_extra(data: &[u8], path: &str, bytes: Vec<u8>) -> Arc<Vec<u8>> {
 impl HostSync {
     pub fn new(mut offers: Vec<Offer>, tamper: Tamper) -> HostSync {
         offers.truncate(MAX_OFFERS);
+        let mut h = HostSync { orig: offers, offers: vec![], tamper, peers: BTreeMap::new() };
+        h.set_tamper(tamper);
+        h
+    }
+
+    /// Test only: what joiners from now on are offered (peers already syncing keep theirs).
+    pub fn set_tamper(&mut self, tamper: Tamper) {
+        self.tamper = tamper;
+        let mut offers = self.orig.clone();
         for o in offers.iter_mut() {
             let extra = match tamper {
                 Tamper::Oversize => Some(("sprites/zz-pad.png", vec![0u8; 5 << 20])),
@@ -286,7 +297,7 @@ impl HostSync {
                 *o = Offer::new(o.entry.id.clone(), o.entry.version.clone(), crate::packfiles::hash(&d), d);
             }
         }
-        HostSync { offers, tamper, peers: BTreeMap::new() }
+        self.offers = offers;
     }
 
     pub fn offers(&self) -> &[Offer] {
@@ -789,8 +800,13 @@ pub fn cmd_tamper(req: &Json) -> Json {
         return Json::obj().with("ok", false).with("error", "mode: off|flip|oversize|badfile|escape").with("code", "bad_args");
     };
     TAMPER.store(i as u8, Ordering::Release);
-    info!("packnet: TEST tamper mode {mode} (applies to the next hosted session)");
-    Json::obj().with("tamper", mode)
+    let mut live = false;
+    if let Some(Side::Host(h)) = crate::coop::lock(&crate::coop::NET).as_mut().map(|n| &mut n.packs) {
+        h.set_tamper(Tamper::ALL[i].1);
+        live = true;
+    }
+    info!("packnet: TEST tamper mode {mode} (for joiners from now on{})", if live { ", live host session too" } else { "" });
+    Json::obj().with("tamper", mode).with("live_session", live)
 }
 
 #[cfg(test)]

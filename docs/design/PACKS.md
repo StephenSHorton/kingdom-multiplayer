@@ -192,7 +192,7 @@ Stephen 2026-12-12 (ECOSYSTEM §5 Q3): a joiner gets the host's `client_required
 
 **Loaded for the session, inert.** The received (or matched) packs are parsed and given ids from the host's set (`content.packs` `session_packs`, `status.coop.packs`), and stay inert like all content in a session. Making a pack steed work in co-op is not built: see section 9.
 
-**Test knobs.** `kmp-rig launch --packs <i>:<pack folder>` copies a pack into one instance's `home/packs` before it boots. ctl `content.pack_tamper {mode}` (test profile only, before `host`): `flip` (one byte flipped on the wire), `oversize` (a 5 MiB file added, offer consistent), `badfile` (`evil.dll` added), `escape` (`../evil.toml` added).
+**Test knobs.** `kmp-rig launch --packs <i>:<pack folder>` copies a pack into one instance's `home/packs` before it boots. ctl `content.pack_tamper {mode}` (test profile only; for joiners from then on, also in a running host session): `flip` (one byte flipped on the wire), `oversize` (a 5 MiB file added, offer consistent), `badfile` (`evil.dll` added), `escape` (`../evil.toml` added).
 
 ## 9. Open
 - **Co-op activation of a session pack (follow-up, not built).** The joiner has the host's pack parsed with the host's ids; what is missing is turning content on in a session: the host creating the template and spawning the steed as a synced object (net id 100 + index * 12 + slot), the client building the same template from its session pack before the object arrives, and the safety mappings (`SteedTypeToCode` etc.) installed when packs arrive after boot (today hooks go in only when a pack loaded at boot).
