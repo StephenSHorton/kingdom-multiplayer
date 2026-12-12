@@ -266,3 +266,4 @@ Game colours read from other steed prefabs (a palette for packs; CONFIRMED live)
 - The warhorse's `BuffUnitsSteedAbility`: cooldown 20 s, stamina cost 0, duration 0.
 - `Rigidbody2D.collisionDetectionMode` has no setter left in this build (stripped).
 - A round that meets the kingdom's own intact wall stops there (the game's arrow rule; archers lob over it). 40 rounds into a level 5 wall took none of its 520 hit points.
+- A pool made by `PoolManager.CreatePoolFor` is not in the manager's own list (no update, no reset, no status to joiners), and it reuses a cached object only when that object has a network header: an unsynced pool clones every time, so the spent objects must be destroyed (`gun.rs` does).
