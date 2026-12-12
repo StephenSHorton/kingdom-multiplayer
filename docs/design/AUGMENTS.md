@@ -1,6 +1,6 @@
 # AUGMENTS: Coinfall, a draft-a-card mode for Kingdom Two Crowns
 
-Status: design, 2026-12-11; content pass 2026-12-12; seals pass 2026-12-12 (writs kept for the whole reign, §2.5). C1 and C2 are built (no game hooks): `crates/kmp-coinfall` holds the writ schema, validator and draft engine, `mods/coinfall/cards/` 95 writs (86 launch, 9 later; §3.10; seals §3.12), and `coinfall-sim` prints offer distributions and the power curve per island. The engine's choices where this doc is silent are listed at the top of `crates/kmp-coinfall/src/engine.rs`; the decisions taken since are in §2.9.
+Status: design, 2026-12-11; content pass 2026-12-12; seals pass 2026-12-12 (writs kept for the whole reign, §2.5); spill pass 2026-12-12 (unbounded power: Spill and Might, §2.5). C1 and C2 are built (no game hooks): `crates/kmp-coinfall` holds the writ schema, validator and draft engine, `mods/coinfall/cards/` 100 writs (91 launch, 9 later; §3.10; seals §3.12), and `coinfall-sim` prints offer distributions and the power curve per island. The engine's choices where this doc is silent are listed at the top of `crates/kmp-coinfall/src/engine.rs`; the decisions taken since are in §2.9.
 
 Sources:
 - `research/AUG-MECHANICS.md` (genre mechanics, and the list of Riot things we must not copy);
@@ -106,7 +106,7 @@ The tier is rolled **per screen**, and the crew shares one tier roll per draft, 
 |---|---|---|---|
 | **Unique** (default) | no mark | cannot be drawn again: no duplicates for the whole crew (Borrowed Writ stays the one exception) | once taken |
 | **Sealed**, `seals = N` (2-12) | N empty seal marks | adds a seal to the holder's copy. With `s` seals the writ gives `s` times its printed effect: additions add, multipliers compound | at its last seal, or earlier once its cap groups are full |
-| **Standing**, `seals = "endless"` | a seal mark with no number | adds a seal with no limit. Seal `k` adds `fade^(k-1)` of the printed effect (`fade` 0.3-0.9, default 0.6), so the effect climbs toward `1 / (1 - fade)` times the printed one and never quite gets there | never |
+| **Standing**, `seals = "endless"` | a seal mark with no number | adds a seal with no limit. Seal `k` adds `fade^(k-1)` of the printed effect to the writ's fields (`fade` 0.3-0.9, default 0.6), so the field effect climbs toward `1 / (1 - fade)` times the printed one; the rest of every seal spills into the writ's Banner Might (below), so each seal is still one full printed effect | never |
 
 - **Who holds the copy.** Personal and area writs are each monarch's own: two players can both hold Short Rein and seal it separately. Kingdom and all-scope writs have one copy, the kingdom's. Unique writs stay crew-wide.
   - This answers §7 Q19: there is no full hand any more, and sealed personal writs no longer drain the pool faster at higher player counts.
@@ -122,14 +122,20 @@ The tier is rolled **per screen**, and the crew shares one tier roll per draft, 
   - Crowns (they are the capstones);
   - Greedmarks, which repeat by their own rule (below).
 - **Greedmarks repeat once per island.** Their reward is one-shot and their weight is 0 (§2.9), so taking one again is safe. Each Greedmark may be taken at most once per island, and it returns on the next island. Greed's deals never run out over an endless reign.
-- **Never a dead seal.** The engine offers a seal only while its last seal is not reached and at least one of its cap groups still has room for the holder. A group's total is the kingdom's writs plus, for a personal group, that monarch's own. A kingdom or all-scope seal on a personal group (Smooth Roads on steed stamina) stays live while any one monarch's total still has room.
+- **Never a dead seal.** The engine offers a sealed writ's seal only while its last seal is not reached and at least one of its cap groups still has room for the holder. A standing writ's seal is always offered (Spill and Might, below). A group's total is the kingdom's writs plus, for a personal group, that monarch's own. A kingdom or all-scope seal on a personal group (Smooth Roads on steed stamina) stays live while any one monarch's total still has room.
+- **Spill and Might: power with no ceiling** (Stephen, 2026-12-12: "infinite scaling across the entire game play"; §7 Q20 answered, spill pass). Every field a writ writes stops at a cap group, and the real game stops speeds, cooldowns, chances and unit counts too, so fields alone saturate: under the old fade a pick added 0.02 of a writ by island 30 while its bill stayed. The rule now:
+  - **Every seal of a writ is worth one printed effect.** Its fields take what they can: a standing seal's `fade^(k-1)` share, and for any writ only what its cap groups still let through. **The rest spills into the writ's Banner Might**, held by the same holder (the kingdom for kingdom and all-scope writs, each monarch for their own personal and area writs; a bridge writ shares it between its Banners).
+  - **Might** is counted in power points: the spilled share times the writ's weight (a Copper seal that spills whole adds 3, a Gem 6). It is a pure function of the seals held (`Reign::might`), so the sidecar (§5.5) and CONFIRM (§5.4) carry nothing new.
+  - **Banner ranks past Full.** Every 6 Might (`rank_might`) is one rank of that Banner, with no last rank. Ranks do not need the Banner to be Full; the tracker shows them after Raised and Full. Each rank is one step of the Banner's **uncapped bonus** (§3.11), on an axis the game does not cap and Greed's growing waves keep useful: arrow damage, wall hit points, knight damage. Where a Banner's own bonus meets a real game cap (a full purse at 1000 coins, no vagrant left to recruit), that rank's step goes to the **Crown's Edge** instead: every archer's, knight's and pikeman's damage. The Edge has no cap.
+  - **The bill follows.** Each seal books the writ's full weight (§2.7), so threat grows in step with power for the whole reign.
+  - Hard and soft caps: speeds, cooldown floors, chances, unit counts and the 1000-coin purse are the game's own limits (hard); damage, wall hit points and yields bounds in `CAP_GROUPS` are balance guesses (soft). Rank bonuses use only soft axes, and whole steps where the field is an integer (damage), as a chance for the fraction.
 - **Never an empty screen** (by rule, not by pool size):
-  - a standing writ's cap groups must never bind: the pack validator checks that every writ on such a group, each at its top seal (a standing writ at its limit), fits the bound together;
+  - a standing writ is always offerable: when its cap groups are full, its seals spill whole into Might (the old rule that its groups may never bind is gone);
   - a standing writ has no exclusions, no Loud tag, no multiplayer-only flag, and cannot be banished; no other writ may exclude it (pack check);
-  - the drafted set holds at least 3 Copper or Gem standing writs for the personal screens and 3 for the crew screen.
-  - So once the unique and sealed pool is spent, every slot still fills, and a Crown screen's Gem/Copper fill fills too. The launch set has 8 standing personal and area writs and 10 standing kingdom writs.
+  - the drafted set holds, per tier, at least 4 Copper and 4 Gem standing writs for the personal screens (Wide Table makes them 4 wide) and 3 Copper and 3 Gem for the crew screen (`standing_supply_issues`), so a late Gem screen still shows Gems.
+  - So once the unique and sealed pool is spent, every slot still fills with its own tier, and a Crown screen's Gem fill fills too. The launch set has 11 standing personal writs (6 Copper, 5 Gem) and 13 standing kingdom writs (9 Copper, 4 Gem).
 - **Kingdom writs have no slot cap.** Their full Tithe counts instead (section 2.7), every seal included.
-- **Banner thresholds: 3 = Raised, 5 = Full.**
+- **Banner thresholds: 3 = Raised, 5 = Full, then a rank per 6 Might** (Spill and Might, above).
   - Your count is the kingdom writs of that Banner plus your own personal ones.
   - Kingdom-wide threshold bonuses use the kingdom count plus the personal count of the player who holds most of that Banner. Two players holding 2 each do not make 4.
   - Kingdom writs come at one per draft whatever the crew size, so more players do not reach thresholds faster.
@@ -187,21 +193,20 @@ This is how the mode meets Stephen's requirement: it must stay hard, with tiered
 - **Count once.** The weight covers only the part of a writ's effect the director can't already see in units, walls and steeds (DIFFICULTY §3.3). A writ that hands out archers is not weighted for them.
 - **Kingdom and personal.** Kingdom writs count in full. Personal writs count for their holder, clipped by the carry guard (1.5× the crew's mean personal weight). Headcount is handled once, by the director's `e_N`, so there is no crew-average division.
 - **Timing.** A writ works the moment it is picked. It enters the power measure at the next dawn, smoothed (`P_lag`, EMA α 0.5), so the reward is felt before the bill arrives. Writs never leave the measure (nothing retires, §2.5).
-- **Seals.** Every seal adds weight. A sealed writ's seal carries the writ's full weight, because its effect grows linearly. A standing writ's seal `k` carries `round(power_weight × fade^(k-1))`, at least 1, so the weight fades with the effect but every pick still raises `P_card`. A Copper standing writ at fade 0.5 books 3, 2, 1, 1, 1 and so on. Late in a reign standing seals give much less power than the threat they add (next bullet).
-- **Endless play and the director (2026-12-12).** With writs kept and sealed for ever, the **bill** (`P_card`, Tithe) keeps rising for the whole reign, but the **effect** does not. Standing writs converge (2× or 2.5× the printed effect), and sealed and unique writs are finite, so total power is bounded. `coinfall-sim` (Dusk, whole pack, 150 reigns of 30 islands) shows the effect a writ pick adds, in printed effects (1 = a new writ or a capped seal), against the weight it adds:
+- **Seals.** Every seal carries the writ's full weight: every seal is one printed effect, in its fields or as Might (§2.5). A Copper standing writ books 3 on every seal. (Until the spill pass a standing seal booked a fading weight, at least 1, for an effect that faded to nothing.)
+- **Endless play and the director (2026-12-12, spill pass).** With writs kept, sealed and spilling for ever, power and the bill both grow for the whole reign. `coinfall-sim` (Dusk, whole pack, 200 reigns of 30 islands; "field" is what fields really carry after fade and cap groups, "Might" the spill):
 
   | island | 1 | 3 | 5 | 8 | 12 | 15 | 20 | 25 | 30 |
   |---|---|---|---|---|---|---|---|---|---|
-  | effect per pick, 1 player | 0.99 | 0.94 | 0.76 | 0.60 | 0.48 | 0.40 | 0.18 | 0.06 | 0.02 |
-  | effect per pick, 4 players | 0.98 | 0.77 | 0.61 | 0.51 | 0.39 | 0.30 | 0.13 | 0.04 | 0.01 |
-  | weight per pick, 1 player | 4.9 | 5.7 | 3.9 | 2.3 | 1.9 | 1.7 | 1.3 | 1.1 | 1.0 |
-  | `P_card`, 1 / 4 players | 69 / 172 | 227 / 474 | 339 / 645 | 435 / 832 | 530 / 1050 | 591 / 1191 | 671 / 1383 | 736 / 1547 | 794 / 1699 |
+  | power per pick, any crew (field + Might) | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+  | of it field, 1 player | 0.98 | 0.91 | 0.75 | 0.46 | 0.28 | 0.22 | 0.18 | 0.16 | 0.14 |
+  | of it field, 4 players | 0.99 | 0.81 | 0.59 | 0.38 | 0.25 | 0.22 | 0.17 | 0.14 | 0.10 |
+  | weight per pick, 1 player (was) | 4.9 (4.9) | 6.1 (5.8) | 5.4 (3.9) | 5.2 (2.3) | 5.1 (1.9) | 5.2 (1.7) | 5.2 (1.2) | 5.2 (1.1) | 5.1 (1.0) |
+  | `P_card`, 1 / 4 players | 68 / 176 | 231 / 529 | 367 / 824 | 543 / 1249 | 769 / 1814 | 938 / 2238 | 1221 / 2944 | 1505 / 3648 | 1787 / 4351 |
+  | Might, 1 / 4 players | 1 / 2 | 10 / 45 | 36 / 159 | 122 / 430 | 291 / 886 | 436 / 1254 | 686 / 1882 | 942 / 2522 | 1202 / 3175 |
 
-  - Power keeps growing in a real way through about island 15, where a pick still adds 0.3-0.4 of a writ. By island 20 it is nearly flat, and past island 25 a pick is almost all bill: about 1 weight for 2-6% of a writ's effect.
-  - Late in a reign the 3-coin skip (Dusk) beats most offers. The sim's policy never skips a non-empty screen, so it does not show this.
-  - This is the open design question §7 Q20. The engine keeps the floor-1 weight until Stephen decides.
-  - Each seal reaches threat through `follow`, at `k_up` in the band and `k_tail` (0.25) past the knee. `follow` stops at `ceil_hard` (2.0) times expected power, so a crew whose `P_card` outruns the reference crew's `E_ref` that far gets later seals free of threat.
-  - The lever is in DIFFICULTY, not here. Refit `E_ref` to the no-cap curve: DIFFICULTY-SIM §4 "Hand" and `tools/sim/director_sim.py` both still assume a 7-writ hand. Until then the director reads every long reign as a high roll.
+  - Before the spill pass the effect a pick added fell to 0.46 of a writ by island 12 and 0.01 by island 30 (after cap groups, solo), while each pick still booked at least 1 weight. Now a pick is always one printed effect, and its weight stays at the tier's (about 5 a pick, Crowns and Gems included).
+  - Power is linear in picks with no ceiling; the bill is too. The director's `E_ref` is refit to this curve (DIFFICULTY-SIM "long reigns"): over 30 islands the Dusk reference crew of 2-4 sits at about 1.5 on normal nights and below 1.95 on Surges, never past the knee.
   - Coinfall adds no factor of its own.
 
 **What the card face shows.** Tithe pips = `round_half_up(k_now × power_weight / 1.5)`: the part of its weight the director passes through to threat right now, shown before the pick. `k_now` is the slope of the director's rubber band where the crew stood at the last dawn (DIFFICULTY §3.3-3.4): `k_up[step]` in the normal band, less below expectation or past the knee. In the band at Dusk that is Copper 1, Gem 2, Crown 3 (a Tithe +5 Crown shows 5). At Last Light it is 2, 3 and 5. Next to the pips sits the silhouette of the enemy kind the writ's Banner makes likelier: the first kind eligible tonight for its first tag, in DIFFICULTY §3.5 table order (below). Greedmarks show their event glyph (a Surge mark) instead of pips.
@@ -273,8 +278,22 @@ Higher steps also print more Tithe pips per writ, because `k_up` rises.
 
   - Before, `P_card` stopped at island 7, when every writ had been taken. After, it climbs for the whole reign. That is the Tithe; the effect per pick falls to 0.4-0.5 of a writ by island 12 and near 0 by island 25 (§2.7 table).
   - In a 30-island run, 0 screens of any kind were empty on any island. By island 12, 77-88% of picks seal a held writ again and 61-67% are standing writs; by island 30 it is 99-100% and 90%. `P_card` after island 30: 795 / 1092 / 1394 / 1700 at 1-4 players. The launch set alone (`--set launch`) also has 0 empty screens of every kind at 1-4 players over 12 islands.
-  - Personal screens average 3.2-3.3 cards (Wide Table). 47% of personal screens carry a fallback-tier card late in a reign, because only 2 of the 8 standing personal writs are Gems.
+  - Personal screens average 3.2-3.3 cards (Wide Table). 47% of personal screens carry a fallback-tier card late in a reign, because only 2 of the 8 standing personal writs are Gems. (Fixed in the spill pass: 5 of 11 are Gems now, and 0% carry one.)
   - Banner thresholds: every Banner is Full by the end of a 12-island reign at every crew size.
+- **Spill pass (2026-12-12): before and after.** `coinfall-sim`, Dusk, whole pack, 200 reigns of 30 islands. "Before" is the engine at f5c2de1 with the new realized-effect columns; "after" has Spill and Might, full weight per seal, Crown-paying Greedmarks leaving the pool (Q23) and the 6 Gem standing writs.
+
+  | | 1p before | 1p after | 2p before | 2p after | 3p before | 3p after | 4p before | 4p after |
+  |---|---|---|---|---|---|---|---|---|
+  | power per pick, island 12 / 30 (before: field only, after cap groups; after: field + Might) | 0.46 / 0.01 | 1.00 / 1.00 | 0.42 / 0.01 | 1.00 / 1.00 | 0.39 / 0.01 | 1.00 / 1.00 | 0.37 / 0.01 | 1.00 / 1.00 |
+  | of it field, island 12 / 30 | | 0.28 / 0.14 | | 0.25 / 0.11 | | 0.25 / 0.11 | | 0.25 / 0.10 |
+  | weight per pick, island 12 / 30 | 1.90 / 1.01 | 5.14 / 5.13 | 1.81 / 1.01 | 5.18 / 5.18 | 1.74 / 1.01 | 5.19 / 5.19 | 1.70 / 1.01 | 5.13 / 5.17 |
+  | `P_card` after island 30 | 790 | 1787 | 1089 | 2633 | 1392 | 3499 | 1698 | 4351 |
+  | personal and crew screens with a fallback-tier card, island 12 / 30 | 61% / 65% | 0% / 0% | 63% / 64% | 0% / 0% | 64% / 62% | 0% / 0% | 66% / 66% | 0% / 0% |
+  | empty screens of any kind, islands 1-30 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+  | Crown screens (200 reigns) and the share with a fill card | 4105, 92% | 1550, 77% | 7262, 95% | 1879, 80% | 11209, 96% | 2018, 78% | 16312, 97% | 2243, 82% |
+
+  - After the spill pass a pick is one printed effect for the whole reign, in fields while they have room and as Might after; by island 30, 86-90% of it is Might. Every Banner reaches Full; mean ranks past Full at the end of a 30-island reign (1 / 4 players): Yew 13 / 13, Sheaf 0.4 / 0.4, Bastion 37 / 37, Saddle 100 / 112 (best monarch), Camp 24 / 24, Bounty 24 / 24. Sheaf has one standing writ (Keen Sickles), so its rank track barely moves; its power comes from sealed coin writs.
+  - Crown screens stop once no Crown is eligible: no Crown screen opens after about island 13, instead of 96% of them being hollow. Greedmarks stay on 19.9-20.1% of screens (coin and gem Greedmarks, the night-multiplier ones and Crown-paying ones while Crowns remain).
 
 ---
 
@@ -489,6 +508,11 @@ Sized with `coinfall-sim` (§2.9, and the tables in the commit report). Every wr
 | 129 | Lantern Saddle | Copper, Night | Saddle | By night your steed's power costs half the stamina. | window dusk → dawn: `SteedAbility._staminaCost` ×0.5 | as #116 | P | **L** |
 | 130 | Harvest Gem | Gem | Sheaf | When autumn comes, you may find a gem at your feet. | `season_autumn`, chance 0.5: 1 gem, 1 an island per player | OnSeasonChange, SpawnCurrency (C) | A | **L** |
 | 131 | Easy Rest | Copper | Saddle | Your steed rests easier standing still. | `Steed.standStaminaRate` ×0.5 | Steed 0x188 (C) | P | **L** |
+| 132 | Swift Steel | Gem | Bounty | Knights swing again sooner. | `Knight._slashCooldown` ×0.8, standing (fade 0.5); new cap group `knight_slash_cooldown` ×0.5 (spill pass) | Knight 0x48 (C) | K | **L** |
+| 133 | Steady Toil | Gem | Bastion | Builders work a steady fifth faster. | `Worker.workSpeedMultiplier` ×1.2, standing (fade 0.5) | Worker (C, as #18) | K | **L** |
+| 134 | Deep Breath | Gem | Saddle | Your steed tires a fifth slower, walking or running. | walk and run stamina ×0.8, standing (fade 0.6) | Steed (C) | P | **L** |
+| 135 | Swift Return | Gem | Saddle | Your steed's power returns a quarter sooner. | `SteedAbility._cooldown` ×0.75, standing (fade 0.6) | SteedAbility (C, as #128) | P | **L** |
+| 136 | Stout Heart | Gem | Saddle | Your steed shakes off weariness and eats faster. | `Steed.tiredDuration`, `eatDuration` ×0.6, standing (fade 0.6) | Steed (C, as #31) | P | **L** |
 
 Notes:
 - Coin and gem generators keep §2.5's rule: every one has a cap, per player for area writs and Greedmark payouts (each monarch gets their own), divided by N for kingdom writs.
@@ -506,20 +530,35 @@ Notes:
 | Camp | camp `spawnInterval` ×0.75 | one free recruit per dawn (#38's effect) | Raised L, Full later |
 | Bounty | a destroyed portal spawns 3 coins per player at the castle | portal `rebuildDays` +1 more, and a gem per crumble (as #43) | later (the Crumble check is done, AUG-HOOKS §15.1; the bonuses themselves are not built) |
 
+**Ranks past Full (spill pass, 2026-12-12).** One rank per 6 Might of that Banner (§2.5 "Spill and Might"), no last rank. Each rank adds one step of the Banner's uncapped bonus. Integer fields (damage) grow in whole points, with the fraction rolled as a chance per hit. A step that meets a real game cap goes to the Crown's Edge. Numbers are first guesses for the balance soak (C12); none is built yet (C4 and later).
+
+| Banner | Bonus per rank (soft axis) | Real cap it can meet, and where the step goes |
+|---|---|---|
+| Yew | arrows deal +0.1 damage (`Arrow.hitDamage`, post on `Arrow.OnEnable`) | none |
+| Sheaf | ½ coin a dawn, paid as whole coins and shared out over the monarchs (÷N, rounded up) | the 1000-coin purse: a full purse's share goes to the Edge that day |
+| Bastion | walls +4% hit points (`Wall.bonusHitPointsMultiplier`, outside the writs' +60% cap group) | none |
+| Saddle (each monarch's own ranks plus the kingdom's) | archers and knights near that monarch deal +0.05 damage (the proximity sweep, §5.2) | none |
+| Camp | ¼ free recruit a dawn (#38's effect), shared out over the monarchs | no vagrant to recruit (unit counts): that dawn's recruit goes to the Edge |
+| Bounty | knights deal +0.1 damage and +5% portal damage (`Knight._attackDamage`, `_portalDamage`) | none |
+| Crown's Edge (overflow) | every archer, knight and pikeman deals +0.05 damage | none |
+
+Greed answers ranks the same way it answers writs: their seals already carry full weight (§2.7), and a Banner's tags steer the director's purchases toward the kinds that counter it (§2.7 "Banners steer what Greed sends").
+
 ### 3.12 Seals per writ (2026-12-12)
 
 The stacking rule each writ prints (§2.5). Every writ not listed is unique: every Crown and Greedmark, every switch, gem generator and blessed-field writ, and the later set. Card faces show the seal marks (§4.1).
 
-**Standing (18, no last seal).** The effect climbs toward 2× the printed one at fade 0.5, and 2.5× at fade 0.6. Each writ's cap groups hold every writ on them at its top seal, so a standing writ is always offerable (validator, `check_standing_groups`).
-- Personal (8): Open Hand (#29), Full Manger (#69), Quick Graze (#70), Hidden Reserve (#71), Deep Reserve (#112), Proud Rearing (#127), all fade 0.5 or 0.6; Long Charge (#72) and Relic Keeper (#74), Gems, fade 0.6.
-- Kingdom (10): Keen Sickles (#12), Stand Fast (#91), Light Quivers (#92), Hasty Hands (#95), Greased Winches (#97), Watchful Knights (#99), Rolling Charges (#100), Coin-Sharp Eyes (#102), Eager Wanderers (#103), and Oiled Ballistas (#98), a Gem.
+**Standing (24 since the spill pass, no last seal).** The field effect climbs toward 2× the printed one at fade 0.5, and 2.5× at fade 0.6; every seal past that, and anything a full cap group clips, spills into Might (§2.5), so a standing writ is always offerable. (Until the spill pass the validator required its groups never to bind, `check_standing_groups`; that rule is gone.)
+- Personal (8 at the seals pass, 11 now): Open Hand (#29), Full Manger (#69), Quick Graze (#70), Hidden Reserve (#71), Deep Reserve (#112), Proud Rearing (#127), all fade 0.5 or 0.6; Long Charge (#72) and Relic Keeper (#74), Gems, fade 0.6.
+- Kingdom (13): Keen Sickles (#12), Stand Fast (#91), Light Quivers (#92), Hasty Hands (#95), Greased Winches (#97), Watchful Knights (#99), Rolling Charges (#100), Coin-Sharp Eyes (#102), Eager Wanderers (#103), and four Gems: Oiled Ballistas (#98), Busy Hearths (#104, sealed 2 until the spill pass), Swift Steel (#132) and Steady Toil (#133).
+- Personal Gems added in the spill pass: Deep Breath (#134), Swift Return (#135), Stout Heart (#136), so personal screens hold 5 standing Gems (the shortage: 47% of late personal screens carried a Copper fill).
 
-**Sealed (33).** The number is the last seal; the effect is that many times the printed one, clipped by cap groups.
-- Kingdom and all scope: Fletcher's Due 2, Tall Watch 2, Steady Hand 2, Deep Furrows 2, Another Acre 3, Mortared Stone 2, Quick Mortar 2, Muster Horn 2, Hedge of Pikes 2, Open Gates 2, Hand-Me-Downs 2, Portal Breakers 2, Rich Loam 2, Keen Blades 3, Busy Hearths 2, Levy of Bows 2, Smooth Roads 3 (all scope).
+**Sealed (32; Busy Hearths stands since the spill pass).** The number is the last seal; the effect is that many times the printed one, clipped by cap groups.
+- Kingdom and all scope: Fletcher's Due 2, Tall Watch 2, Steady Hand 2, Deep Furrows 2, Another Acre 3, Mortared Stone 2, Quick Mortar 2, Muster Horn 2, Hedge of Pikes 2, Open Gates 2, Hand-Me-Downs 2, Portal Breakers 2, Rich Loam 2, Keen Blades 3, Levy of Bows 2, Smooth Roads 3 (all scope).
 - Personal: Long Stride 3, Fresh Legs 2, Loaded Bones 2 (2 extra free rerolls at most), Short Rein 2, Patient Purse 2, Light Burden 2, Moonlit Pace 2, Sunlit Road 2, Morning Spurs 2, Easy Rest 2.
 - Area coin generators (amount and cap times the seals): Dawn Alms 3 (3 coins a day), Dusk Penny 3, Winter Stores 3 (12 an island), Autumn Purse 3 (9 an island), Moonspoil 2 (6 a night), Breaker's Share 2 (12 an island).
 
-Several sealed writs share a group and reach its cap before their last seal. The engine stops offering a seal there. Examples: steed stamina (Long Stride, Moonlit Pace, Sunlit Road, Smooth Roads, Royal Stable), steed power cost (Light Burden, Lantern Saddle), archer cooldown (Fletcher's Due alone fills 0.30 of 0.35), and the camp interval (Open Gates, Royal Muster).
+Several sealed writs share a group and reach its cap before their last seal. The engine stops offering a seal there; a seal that is only partly clipped spills the clipped part into Might. Examples: steed stamina (Long Stride, Moonlit Pace, Sunlit Road, Smooth Roads, Royal Stable), steed power cost (Light Burden, Lantern Saddle), archer cooldown (Fletcher's Due alone fills 0.30 of 0.35), and the camp interval (Open Gates, Royal Muster).
 
 ---
 
@@ -639,8 +678,8 @@ The validator (shared with the ecosystem pack validator) checks:
   - no seals on switches, deities, screen size, blessed fields, bonus screens, gem generators, Crowns or Greedmarks;
   - standing writs: no generators, promotes or draft rules, and no exclusions, Loud tag or multiplayer-only flag;
 - per pack:
-  - each standing writ's cap groups never bind, with every writ in the pack at its top seal;
-  - `standing_supply_issues` reports a drafted set with fewer than 3 standing writs for either screen class (the repo pack test and `coinfall-sim` run it).
+  - a writ with capped writes carries a Banner, where what its caps clip spills (Might, §2.5); a standing writ's groups may bind since the spill pass;
+  - `standing_supply_issues` reports a drafted set with fewer than 4 Copper or 4 Gem standing writs for the personal screens, or 3 of either for the crew screen (the repo pack test and `coinfall-sim` run it).
 
 ### 5.4 Co-op sync
 The mod uses `MOD_RELIABLE` (ECOSYSTEM §2.5.6), which arrives with M7. Messages:
@@ -738,19 +777,19 @@ One list for both docs. Recommendations are in brackets.
 ### Questions from the seals pass (2026-12-12)
 The engine runs on the recommendation in brackets until you say otherwise.
 
-20. **Endless scaling: the bill rises for ever, the power does not.** With every writ kept and sealed, picks never run out and screens are never empty. But the effect a pick adds falls to 0.4-0.5 of a writ by island 12, 0.13-0.18 by island 20 and about 0.02 by island 30. Its weight (threat) stays at 1 or more (§2.7 table). Past island 20, a skip's 3 coins beat most offers. Three ways to go:
+20. **Endless scaling: the bill rises for ever, the power does not.** **Taken (spill pass, 2026-12-12): (c), as Spill and Might (§2.5). Every seal is one printed effect for the whole reign: its fields take what their caps allow, the rest becomes Banner Might and ranks past Full on uncapped axes, with the Crown's Edge where a Banner's own axis meets a real game cap. Weight stays full per seal, and the director's `E_ref` is refit to the linear curve. The text below is kept as history.** With every writ kept and sealed, picks never run out and screens are never empty. But the effect a pick adds falls to 0.4-0.5 of a writ by island 12, 0.13-0.18 by island 20 and about 0.02 by island 30. Its weight (threat) stays at 1 or more (§2.7 table). Past island 20, a skip's 3 coins beat most offers. Three ways to go:
     - (a) keep it: late picks are mostly bill, and Greed outgrows the crew in the end;
     - (b) let a standing writ's weight follow its effect with no floor, so the bill flattens with the power and late picks become near free;
     - (c) find a source that does not saturate. Examples: Banner tracks past Full (7, 9, ...), new seal-only writs that unlock per island, or Role writs (DECISIONS Q17).
 
     [Your call. (a) is what the engine does now; (c) needs new content, and (b) is a one-line change.]
 21. **Seals per holder.** Should sealed personal writs be each monarch's own, so two players can both hold and seal Short Rein? Unique writs stay one per crew. [Yes. It keeps personal screens equally full at 1-4 players.]
-22. **Banner counts.** Should Banners count distinct writs, so seals never move a threshold? Or should seals count, perhaps with thresholds past Full as an endless Banner track (see Q20 (c))? [Distinct writs now.]
+22. **Banner counts.** Should Banners count distinct writs, so seals never move a threshold? Or should seals count, perhaps with thresholds past Full as an endless Banner track (see Q20 (c))? [Distinct writs now.] **Spill pass: Raised and Full still count distinct writs; the endless track past Full is ranks of Might (§2.5, §3.11).**
 23. **Greedmark repeats and hollow Crown screens.** Each Greedmark may be taken once per island, so Greed's deals never run out. But the 7 Crowns are unique and are soon all held: in a 3-player 12-island run, 92% of Crown screens carry a Gem or Copper fill card. Six Greedmarks pay "a Crown screen", so late in a reign they trade a Surge for an ordinary pick. Options:
     - Greedmarks once per reign;
     - Crown-paying Greedmarks leave the pool once no Crown is left;
     - more Crowns, or sealed Crowns.
 
-    [Crown-paying Greedmarks leave the pool once no Crown is eligible; the others repeat once per island.]
-24. **Standing writs cannot be banished.** Is that acceptable, given it is the cost of the never-empty guarantee? Or should banish be allowed and the guarantee become "unless you banished every standing writ"? [Not banishable.]
+    [Crown-paying Greedmarks leave the pool once no Crown is eligible; the others repeat once per island.] **Built (spill pass): a Greedmark whose price opens a Crown screen is offered only while some Crown is eligible for the screens it would open (gates waived where it waives them). Over 30 islands Crown screens stop after about island 13 instead of going hollow.**
+24. **Standing writs cannot be banished.** Is that acceptable, given it is the cost of the never-empty guarantee? Or should banish be allowed and the guarantee become "unless you banished every standing writ"? [Not banishable.] (Unchanged by the spill pass.)
 25. **Late-game variety.** From island 5 on, most picks are seals on held writs, and by island 12 two thirds are standing writs. Is that the feel you want, or should standing writs wait, with a lower draw weight, until the unique and sealed pool is spent? [Watch it in the first long playtests.]

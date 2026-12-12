@@ -135,6 +135,18 @@ struct Stats {
     // island -> (writ picks, sum of effect added in printed effects, sum of weight added);
     // Greedmarks (one-shot rewards, weight 0) are left out.
     pick_value: BTreeMap<u32, (u64, f64, f64)>,
+    // island -> sums over reigns of the field power realized (after fade and cap groups) and of
+    // the spill (what fields could not carry), in printed effects, at the island's end
+    realized: BTreeMap<u32, f64>,
+    spilled: BTreeMap<u32, f64>,
+    // island -> (personal/crew screens, with a fallback card); Crown screens by island likewise
+    fill_by_island: BTreeMap<u32, (u64, u64)>,
+    // island -> sum of Might over every Banner and holder (power points)
+    might: BTreeMap<u32, f64>,
+    // Banner -> sum over reigns of the Banner rank at the reign's end (kingdom, or the best
+    // player's for Saddle)
+    ranks: BTreeMap<String, f64>,
+    crown_by_island: BTreeMap<u32, (u64, u64)>,
 }
 
 fn main() {
@@ -231,6 +243,17 @@ fn simulate(args: &Args, cards: Vec<kmp_coinfall::card::Card>, seed: u64, st: &m
         *st.p_card.entry(i).or_default() += r.p_card();
         *st.tithe_pips.entry(i).or_default() += r.kingdom_tithe_pips(Branch::Band) as f64;
         *st.kingdom_writs.entry(i).or_default() += r.kingdom().len() as f64;
+        *st.realized.entry(i).or_default() += r.realized_total();
+        *st.spilled.entry(i).or_default() += r.spill_total();
+        *st.might.entry(i).or_default() += r.might_total();
+    }
+    for b in kmp_coinfall::card::Banner::ALL {
+        let rank = if *b == kmp_coinfall::card::Banner::Saddle {
+            (0..r.players()).map(|p| r.rank(Owner::Player(p), *b) + r.rank(Owner::Crew, *b)).max().unwrap_or(0)
+        } else {
+            r.rank(Owner::Crew, *b) + (0..r.players()).map(|p| r.rank(Owner::Player(p), *b)).max().unwrap_or(0)
+        };
+        *st.ranks.entry(b.name().into()).or_default() += rank as f64;
     }
     *st.max_copper_streak.entry(max_streak).or_default() += 1;
     for b in kmp_coinfall::card::Banner::ALL {
@@ -272,6 +295,9 @@ fn resolve_all(r: &mut Reign, rng: &mut Rng, gems: &mut [u32], st: &mut Stats) {
         };
         let fills = s.offers.iter().filter(|o| o.kind == SlotKind::Fill).count();
         size_stats.add(s.offers.len(), s.size, fills);
+        let fb = if s.tier == ScreenTier::Crown { st.crown_by_island.entry(island).or_default() } else { st.fill_by_island.entry(island).or_default() };
+        fb.0 += 1;
+        fb.1 += u64::from(fills > 0);
         match (s.tier, s.owner) {
             (ScreenTier::Crown, _) => {}
             (_, Owner::Crew) => st.crew_by_island.entry(island).or_default().add(s.offers.len(), s.size, fills),
@@ -341,6 +367,10 @@ fn resolve_all(r: &mut Reign, rng: &mut Rng, gems: &mut [u32], st: &mut Stats) {
         st.bonus_screens += res.opened.len() as u64;
         *st.picks.entry(r.card(res.card).id.clone()).or_default() += 1;
     }
+}
+
+fn pct(x: Option<&(u64, u64)>) -> f64 {
+    x.map_or(0.0, |(n, k)| 100.0 * *k as f64 / (*n).max(1) as f64)
 }
 
 fn report(a: &Args, ncards: usize, st: &Stats) {
@@ -414,18 +444,21 @@ fn report(a: &Args, ncards: usize, st: &Stats) {
     );
 
     println!("\nEnd of island (mean). seal% / stand%: share of that island's picks that sealed a held writ again / were standing writs.");
-    println!("eff/pick: effect a writ pick added that island, in printed effects (1 = a new writ or a capped seal); wt/pick: weight it added.");
+    println!("eff/pick: nominal effect a writ pick added that island, in printed effects (seal strength, before cap groups); wt/pick: weight it added.");
+    println!("field/pick: field power the island's picks really added (after fade and cap groups); spill/pick: what fields could not carry");
+    println!("(Might since the spill rule, AUGMENTS §2.5); fb%: personal and crew screens with a fallback-tier card; crown fb%: Crown screens with a Gem or Copper fill.");
     println!(
-        "  {:<7} {:>8} {:>8} {:>8} {:>9} {:>9} {:>8} {:>8} {:>8} {:>7} {:>7} {:>9} {:>8}",
-        "island", "k.writs", "k.seals", "k.weight", "p.writs", "p.seals", "p.weight", "P_card", "pips", "seal%", "stand%", "eff/pick", "wt/pick"
+        "  {:<7} {:>8} {:>8} {:>8} {:>9} {:>9} {:>8} {:>8} {:>8} {:>7} {:>7} {:>9} {:>8} {:>10} {:>10} {:>6} {:>9} {:>8}",
+        "island", "k.writs", "k.seals", "k.weight", "p.writs", "p.seals", "p.weight", "P_card", "pips", "seal%", "stand%", "eff/pick", "wt/pick", "field/pick", "spill/pick", "fb%", "crown fb%", "Might"
     );
+    let mut prev = (0.0, 0.0);
     for (i, w) in &st.kingdom_weight {
         let k = st.pick_kinds.get(i).copied().unwrap_or_default();
         let picks = k[0].max(1) as f64;
         let v = st.pick_value.get(i).copied().unwrap_or_default();
         let vn = v.0.max(1) as f64;
         println!(
-            "  {:<7} {:>8.1} {:>8.1} {:>8.1} {:>9.1} {:>9.1} {:>8.1} {:>8.1} {:>8.1} {:>7.1} {:>7.1} {:>9.2} {:>8.2}",
+            "  {:<7} {:>8.1} {:>8.1} {:>8.1} {:>9.1} {:>9.1} {:>8.1} {:>8.1} {:>8.1} {:>7.1} {:>7.1} {:>9.2} {:>8.2} {:>10.2} {:>10.2} {:>6.1} {:>9.1} {:>8.1}",
             i,
             st.kingdom_writs[i] / runs,
             st.kingdom_seals.get(i).copied().unwrap_or(0.0) / runs,
@@ -438,15 +471,22 @@ fn report(a: &Args, ncards: usize, st: &Stats) {
             100.0 * k[1] as f64 / picks,
             100.0 * k[2] as f64 / picks,
             v.1 / vn,
-            v.2 / vn
+            v.2 / vn,
+            (st.realized[i] - prev.0) / v.0.max(1) as f64,
+            (st.spilled[i] - prev.1) / v.0.max(1) as f64,
+            pct(st.fill_by_island.get(i)),
+            pct(st.crown_by_island.get(i)),
+            st.might.get(i).copied().unwrap_or(0.0) / runs
         );
+        prev = (st.realized[i], st.spilled[i]);
     }
 
     println!("\nBanner thresholds at the end of the reign (kingdom-wide; Saddle = best player):");
     for b in kmp_coinfall::card::Banner::ALL {
         let r = st.raised.get(b.name()).copied().unwrap_or(0);
         let f = st.full.get(b.name()).copied().unwrap_or(0);
-        println!("  {:<8} Raised {:>5.1}%  Full {:>5.1}%", b.name(), 100.0 * r as f64 / runs, 100.0 * f as f64 / runs);
+        let rank = st.ranks.get(b.name()).copied().unwrap_or(0.0) / runs;
+        println!("  {:<8} Raised {:>5.1}%  Full {:>5.1}%  rank past Full (mean) {:>5.1}", b.name(), 100.0 * r as f64 / runs, 100.0 * f as f64 / runs, rank);
     }
 
     println!("\nPick rate per reign, by writ:");

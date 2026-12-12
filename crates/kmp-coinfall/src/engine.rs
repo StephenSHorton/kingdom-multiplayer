@@ -23,8 +23,14 @@
 //!   kingdom's for kingdom and all-scope writs), until its last seal or, for a standing writ,
 //!   for ever. A seal that would add nothing (its cap groups are full) is never offered.
 //! - Banner counts and thresholds count distinct writs, not seals.
-//! - Each seal adds weight to the power measure: the full weight on a capped writ, a fading
-//!   weight (at least 1) on a standing writ.
+//! - Spill and Might (AUGMENTS §2.5): every seal is worth one printed effect. The part its
+//!   fields cannot carry (a standing writ's fade, or what a cap group clips) spills into the
+//!   writ's Banner Might, an uncapped track held by the same holder; every `rank_might` of Might
+//!   is one Banner rank past Full. Might is a pure function of the seals held (`Reign::might`).
+//! - Each seal adds the writ's full weight to the power measure (it adds a full effect).
+//! - A standing writ is always offerable: a full cap group only moves its seals into Might.
+//! - A Greedmark that pays a Crown screen leaves the pool while no Crown is eligible for the
+//!   screens it would open (§7 Q23).
 //! - A Greedmark may be taken again on a later island: each one at most once per island.
 //! - A standing writ cannot be banished, so screens can never run dry (AUGMENTS §2.5).
 //! - Skipping an empty screen (no cards, no Greedmark) pays nothing.
@@ -666,6 +672,11 @@ impl Reign {
         if card.seals.max().is_some_and(|m| s >= m) {
             return false;
         }
+        // A standing seal is always worth a full pick: what its fields cannot take spills into
+        // its Banner's Might (AUGMENTS §2.5), so a full cap group never takes it off a screen.
+        if card.seals.is_endless() {
+            return true;
+        }
         let writes = card.capped_writes();
         if writes.is_empty() {
             return true;
@@ -721,6 +732,143 @@ impl Reign {
         })
     }
 
+    /// How much of a cap group's total its bound lets through: the clipped total over the
+    /// unclipped one, in printed-effect units (logs for multipliers), counting the kingdom's
+    /// writs plus `player`'s own. 1 when nothing on the group is clipped.
+    fn group_ratio(&self, g: &crate::card::CapGroup, player: Option<usize>) -> f64 {
+        let mut held: Vec<(CardIx, u32)> = self.kingdom.iter().map(|k| (*k, self.seals(Owner::Crew, *k))).collect();
+        if let Some(p) = player {
+            held.extend(self.players[p].hand.iter().map(|h| (*h, self.seals(Owner::Player(p), *h))));
+        }
+        let mut t = g.kind.neutral();
+        for (h, hs) in held {
+            let hc = &self.cards[h];
+            for (g2, w2) in hc.capped_writes() {
+                if g2.id == g.id {
+                    let x = crate::card::contribution(w2, hc.seals.strength(hs));
+                    t = if g.kind.is_mul() { t * x } else { t + x };
+                }
+            }
+        }
+        let c = g.kind.clip(t);
+        let (u, c) = if g.kind.is_mul() { (t.ln(), c.ln()) } else { (t, c) };
+        if u.abs() < 1e-12 {
+            1.0
+        } else {
+            (c / u).clamp(0.0, 1.0)
+        }
+    }
+
+    /// The part of a held writ's effect its fields really carry, in printed effects: its seal
+    /// strength (a standing writ's fades) times the share its cap groups let through. For a
+    /// kingdom copy on a group each monarch also fills (Smooth Roads), the mean over monarchs.
+    pub fn realized(&self, holder: Owner, c: CardIx) -> f64 {
+        let card = &self.cards[c];
+        let s = self.seals(holder, c);
+        if s == 0 || card.tier == Tier::Greedmark {
+            return 0.0;
+        }
+        let st = card.seals.strength(s);
+        let mut groups: Vec<&'static crate::card::CapGroup> = Vec::new();
+        for (g, _) in card.capped_writes() {
+            if !groups.iter().any(|x| x.id == g.id) {
+                groups.push(g);
+            }
+        }
+        if groups.is_empty() {
+            return st;
+        }
+        let views: Vec<Option<usize>> = match holder {
+            Owner::Player(p) => vec![Some(p)],
+            Owner::Crew => (0..self.players.len()).map(Some).collect(),
+        };
+        let mut share = 0.0;
+        for g in &groups {
+            share += views.iter().map(|v| self.group_ratio(g, *v)).sum::<f64>() / views.len() as f64;
+        }
+        st * share / groups.len() as f64
+    }
+
+    /// The part of a held writ's seals its fields cannot carry (a standing writ's fade, or a
+    /// cap group's bound), in printed effects: seals minus [`Reign::realized`].
+    pub fn spill(&self, holder: Owner, c: CardIx) -> f64 {
+        if self.cards[c].tier == Tier::Greedmark {
+            return 0.0;
+        }
+        (self.seals(holder, c) as f64 - self.realized(holder, c)).max(0.0)
+    }
+
+    /// Field power held, in printed effects: every held writ's [`Reign::realized`] effect
+    /// (Greedmarks left out).
+    pub fn realized_total(&self) -> f64 {
+        let k: f64 = self.kingdom.iter().map(|c| self.realized(Owner::Crew, *c)).sum();
+        let p: f64 = (0..self.players.len()).map(|p| self.players[p].hand.iter().map(|c| self.realized(Owner::Player(p), *c)).sum::<f64>()).sum();
+        k + p
+    }
+
+    /// Every held writ's [`Reign::spill`], in printed effects.
+    pub fn spill_total(&self) -> f64 {
+        let k: f64 = self.kingdom.iter().map(|c| self.spill(Owner::Crew, *c)).sum();
+        let p: f64 = (0..self.players.len()).map(|p| self.players[p].hand.iter().map(|c| self.spill(Owner::Player(p), *c)).sum::<f64>()).sum();
+        k + p
+    }
+
+    /// A Banner's Might for one holder (the kingdom, or a monarch's own personal and area
+    /// writs), in power points: every held writ's [`Reign::spill`] times its weight, shared out
+    /// over its Banners. A pure function of the seals held (AUGMENTS §2.5 "Spill and Might").
+    pub fn might(&self, holder: Owner, b: crate::card::Banner) -> f64 {
+        let held: &[CardIx] = match holder {
+            Owner::Player(p) => &self.players[p].hand,
+            Owner::Crew => &self.kingdom,
+        };
+        held.iter()
+            .filter(|c| self.cards[**c].has_banner(b))
+            .map(|c| {
+                let card = &self.cards[*c];
+                self.spill(holder, *c) * card.power_weight as f64 / card.banners.len() as f64
+            })
+            .sum()
+    }
+
+    /// Banner ranks past Full: one per `rank_might` of Might (AUGMENTS §2.5, §3.11). Each rank
+    /// is one step of that Banner's uncapped bonus.
+    pub fn rank(&self, holder: Owner, b: crate::card::Banner) -> u32 {
+        (self.might(holder, b) / self.rules.rank_might + 1e-9).floor() as u32
+    }
+
+    /// Total Might over every Banner and holder, in power points.
+    pub fn might_total(&self) -> f64 {
+        let mut t = 0.0;
+        for b in crate::card::Banner::ALL {
+            t += self.might(Owner::Crew, *b);
+            for p in 0..self.players.len() {
+                t += self.might(Owner::Player(p), *b);
+            }
+        }
+        t
+    }
+
+    /// Whether a bonus Crown screen from Greedmark `c` would show a Crown to anyone: true when
+    /// `c` pays no Crown screen. A Crown-paying Greedmark leaves the pool once no Crown is
+    /// eligible for the screens it opens (AUGMENTS §7 Q23).
+    fn crown_payout_live(&self, owner: Owner, c: CardIx) -> bool {
+        for e in &self.cards[c].effects {
+            if let Effect::OnEvent(o) = e {
+                if let Action::OpenScreen { tier: Tier::Crown, who, waive_gates } = &o.action {
+                    let targets: Vec<Owner> = match who {
+                        Who::Everyone => (0..self.players.len()).map(Owner::Player).collect(),
+                        Who::Crew => vec![Owner::Crew],
+                        Who::Picker => vec![owner],
+                    };
+                    if !targets.iter().any(|t| self.any_crown_eligible(*t, *waive_gates)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
     /// Whether `c` may sit on an owner's screen at all, ignoring tier and gates: a unique writ
     /// not held this reign, a sealed writ with a live next seal for its holder, a Greedmark not
     /// taken this island; not banished by the owner, not excluded by a held writ, within the
@@ -728,7 +876,7 @@ impl Reign {
     fn offerable(&self, owner: Owner, c: CardIx) -> bool {
         let card = &self.cards[c];
         if card.tier == Tier::Greedmark {
-            if self.greedmarks_island.contains(&c) {
+            if self.greedmarks_island.contains(&c) || !self.crown_payout_live(owner, c) {
                 return false;
             }
         } else if card.seals.is_unique() {
@@ -1417,7 +1565,7 @@ mod tests {
     }
 
     #[test]
-    fn standing_writs_fade_but_never_stop() {
+    fn standing_seals_spill_into_might_and_never_stop() {
         let fade = 0.5;
         let mut cards = wide_pool();
         cards.push(mk_capped("quiver", Scope::Kingdom, Banner::Yew, "Archer", "walkSpeed", FieldOp::Mul, 1.2, "archer_walk_speed", Seals::Endless { fade }));
@@ -1427,15 +1575,46 @@ mod tests {
         for k in 1..=12 {
             assert_eq!(take(&mut r, Owner::Crew, "quiver").seals, k);
             assert!(r.seal_live(Owner::Crew, q), "a standing writ is live at seal {k}");
+            // Every seal is one printed effect: the field part plus the spill.
+            let total = r.realized(Owner::Crew, q) + r.spill(Owner::Crew, q);
+            assert!((total - k as f64).abs() < 1e-9, "seal {k}: {total}");
         }
-        // Weight: 3, then 3·0.5 = 1.5 -> 2, 0.75 -> 1, then 1 a seal for ever.
+        // Weight: the full 3 on every seal, so the bill grows with the effect.
         let c = r.card(q);
-        assert_eq!((1..=5).map(|k| c.seals.seal_weight(3, k)).collect::<Vec<_>>(), vec![3, 2, 1, 1, 1]);
-        assert_eq!(c.seals.total_weight(3, 12), 3 + 2 + 10);
-        assert_eq!(r.held_weight(Owner::Crew, q), 15);
-        // Strength climbs toward 1 / (1 - fade) = 2 printed effects: 1.2^2 = 1.44, under 1.6.
+        assert_eq!((1..=5).map(|k| c.seals.seal_weight(3, k)).collect::<Vec<_>>(), vec![3, 3, 3, 3, 3]);
+        assert_eq!(r.held_weight(Owner::Crew, q), 36);
+        // The field climbs toward 1 / (1 - fade) = 2 printed effects (1.2^2 = 1.44, under 1.6);
+        // the other 10 spill: Yew Might 10 x 3 = 30, five ranks of 6.
         let st = c.seals.strength(12);
         assert!(st < 2.0 && st > 1.99, "{st}");
+        assert!((r.realized(Owner::Crew, q) - st).abs() < 1e-9, "the group has room: no clip");
+        let might = r.might(Owner::Crew, Banner::Yew);
+        assert!((might - (12.0 - st) * 3.0).abs() < 1e-9, "{might}");
+        assert_eq!(r.rank(Owner::Crew, Banner::Yew), 5);
+        assert_eq!(r.might(Owner::Crew, Banner::Camp), 0.0);
+    }
+
+    #[test]
+    fn a_full_group_spills_and_keeps_a_standing_writ_offerable() {
+        // A standing writ alone fits its group, but a sealed writ fills the group: its seals
+        // still count in full, the clipped part as Might.
+        let mut cards = wide_pool();
+        cards.push(mk_capped("quiver", Scope::Kingdom, Banner::Yew, "Archer", "walkSpeed", FieldOp::Mul, 1.2, "archer_walk_speed", Seals::Endless { fade: 0.6 }));
+        cards.push(mk_capped("boots", Scope::Kingdom, Banner::Camp, "Archer", "walkSpeed", FieldOp::Mul, 1.25, "archer_walk_speed", Seals::Max(2)));
+        let mut r = Reign::new(cards, 1, Step::Dusk, 4, Rules::default());
+        let (q, b) = (r.index_of("quiver").unwrap(), r.index_of("boots").unwrap());
+        r.kingdom = vec![q, b];
+        r.kingdom_seals = [(q, 6), (b, 2)].into_iter().collect();
+        // 1.2^strength(6) x 1.25^2 = 1.2^2.38 x 1.5625 = 2.42, clipped at 1.6.
+        assert!(r.seal_live(Owner::Crew, q) && r.offerable(Owner::Crew, q), "a full group never takes a standing writ off");
+        let (rq, rb) = (r.realized(Owner::Crew, q), r.realized(Owner::Crew, b));
+        assert!(rq < r.card(q).seals.strength(6) && rb < 2.0, "both clipped: {rq} {rb}");
+        let total = rq + rb + r.spill(Owner::Crew, q) + r.spill(Owner::Crew, b);
+        assert!((total - 8.0).abs() < 1e-9, "every seal is one printed effect: {total}");
+        // The clipped field share is the group's bound: ln 1.6 of ln 2.42.
+        let field = rq * 1.2f64.ln() + rb * 1.25f64.ln();
+        assert!((field - 1.6f64.ln()).abs() < 1e-9, "{field}");
+        assert!(r.might(Owner::Crew, Banner::Camp) > 0.0, "the sealed writ's clipped part spills to its own Banner");
     }
 
     #[test]
@@ -1501,8 +1680,9 @@ mod tests {
 
     #[test]
     fn greedmarks_repeat_once_per_island() {
+        // Gilded Bait pays coins, so it never leaves the pool for want of a Crown (Q23).
         let mut r = Reign::new(launch(), 1, Step::Blackwater, 21, Rules::default());
-        let wager = r.index_of("greeds_wager").unwrap();
+        let wager = r.index_of("gilded_bait").unwrap();
         let mut taken_per_island = Vec::new();
         for _ in 0..12 {
             r.start_island();
@@ -1529,6 +1709,40 @@ mod tests {
         assert!(taken_per_island.iter().all(|n| *n <= 1));
         assert!(taken_per_island.iter().filter(|n| **n == 1).count() >= 2, "{taken_per_island:?}");
         assert!(r.seals(Owner::Crew, wager) >= 2, "taken again on a later island");
+    }
+
+    #[test]
+    fn crown_paying_greedmarks_leave_once_no_crown_is_eligible() {
+        // AUGMENTS §7 Q23: with every Crown held, a Greedmark whose price buys a Crown screen
+        // would trade a Surge for an ordinary pick, so it is not offered; coin Greedmarks stay.
+        let mut r = Reign::new(launch(), 2, Step::Dusk, 3, Rules::default());
+        let crowns: Vec<CardIx> = (0..r.cards.len()).filter(|c| r.cards[*c].tier == Tier::Crown).collect();
+        let (toll, ledger, wager, bait) =
+            (r.index_of("many_crowned_toll").unwrap(), r.index_of("greeds_ledger").unwrap(), r.index_of("greeds_wager").unwrap(), r.index_of("gilded_bait").unwrap());
+        for g in [toll, ledger, wager, bait] {
+            assert!(r.offerable(Owner::Player(0), g) && r.offerable(Owner::Crew, g));
+        }
+        // Hold every kingdom and all-scope Crown: crew Crown screens are spent, players' still
+        // have Royal Stable (personal).
+        for c in &crowns {
+            if r.cards[*c].scope != Scope::Personal {
+                r.kingdom.push(*c);
+                r.kingdom_seals.insert(*c, 1);
+                r.held_ever.insert(*c);
+            }
+        }
+        assert!(!r.offerable(Owner::Crew, wager), "Wager pays a crew Crown screen: none left");
+        assert!(!r.offerable(Owner::Crew, ledger), "on the crew screen Ledger's picker is the crew: no Crown left for it");
+        assert!(r.offerable(Owner::Player(0), ledger), "a player's Ledger can still show Royal Stable");
+        assert!(r.offerable(Owner::Player(0), toll), "Toll opens players' screens, and Royal Stable is still free");
+        for c in &crowns {
+            r.held_ever.insert(*c);
+        }
+        for o in [Owner::Player(0), Owner::Crew] {
+            assert!(!r.offerable(o, toll) && !r.offerable(o, wager));
+            assert!(r.offerable(o, bait), "coin Greedmarks keep repeating");
+        }
+        assert!(!r.offerable(Owner::Player(0), ledger));
     }
 
     #[test]

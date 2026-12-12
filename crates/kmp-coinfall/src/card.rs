@@ -258,6 +258,7 @@ pub const CAP_GROUPS: &[CapGroup] = &[
     CapGroup { id: "catapult_crank", class: "Catapult", field: "crankRate", kind: CapKind::MulCeil(1.7) },
     CapGroup { id: "ballista_reload", class: "Ballista", field: "reloadWork", kind: CapKind::MulFloor(0.45) },
     CapGroup { id: "knight_awareness", class: "Knight", field: "_awarenessRange", kind: CapKind::MulCeil(1.7) },
+    CapGroup { id: "knight_slash_cooldown", class: "Knight", field: "_slashCooldown", kind: CapKind::MulFloor(0.5) },
     CapGroup { id: "knight_portal_damage", class: "Knight", field: "_portalDamage", kind: CapKind::MulCeil(3.0) },
     CapGroup { id: "bomb_roll_speed", class: "Bomb", field: "perWorkerRollSpeed", kind: CapKind::MulCeil(1.7) },
     CapGroup { id: "beggar_spot_range", class: "Beggar", field: "coinSpotRange", kind: CapKind::MulCeil(2.25) },
@@ -441,8 +442,10 @@ pub enum Seals {
     Unique,
     /// Up to `n` seals (2..=MAX_SEALS); seal `s` gives `s` times the printed effect.
     Max(u32),
-    /// A standing writ: no last seal. Seal `k` adds `fade^(k-1)` of the printed effect, so the
-    /// effect climbs toward `1 / (1 - fade)` times the printed one and never gets there.
+    /// A standing writ: no last seal. Seal `k` adds `fade^(k-1)` of the printed effect to the
+    /// writ's fields, so the field effect climbs toward `1 / (1 - fade)` times the printed one;
+    /// the rest of each seal (and anything a cap group clips) spills into the writ's Banner
+    /// Might (AUGMENTS §2.5), so every seal is still worth one printed effect.
     Endless { fade: f64 },
 }
 
@@ -460,7 +463,7 @@ impl Seals {
     pub fn is_endless(self) -> bool {
         matches!(self, Seals::Endless { .. })
     }
-    /// The effect at `s` seals, in printed effects (0 seals = 0).
+    /// The field effect at `s` seals, in printed effects (0 seals = 0), before cap groups.
     pub fn strength(self, s: u32) -> f64 {
         match self {
             Seals::Unique | Seals::Max(_) => s as f64,
@@ -475,14 +478,11 @@ impl Seals {
             Seals::Endless { fade } => 1.0 / (1.0 - fade),
         }
     }
-    /// Weight of the `k`-th seal (1-based): the full weight for a unique or capped writ; for a
-    /// standing writ it fades with the effect, but never below 1, so every pick still raises the
-    /// director's power measure.
-    pub fn seal_weight(self, weight: u32, k: u32) -> u32 {
-        match self {
-            Seals::Endless { fade } if k > 1 && weight > 0 => ((weight as f64 * fade.powi(k as i32 - 1)).round() as u32).max(1),
-            _ => weight,
-        }
+    /// Weight of the `k`-th seal (1-based): the writ's full weight on every seal. A seal is
+    /// always worth one printed effect (what its fields cannot carry spills into Might,
+    /// AUGMENTS §2.5), so its bill does not fade either (§2.7).
+    pub fn seal_weight(self, weight: u32, _k: u32) -> u32 {
+        weight
     }
     /// Sum of the weights of seals 1..=s.
     pub fn total_weight(self, weight: u32, s: u32) -> u32 {
@@ -1759,6 +1759,7 @@ verb = "field_mul"
 class = "Knight"
 field = "_slashCooldown"
 value = 0.8
+cap = "knight_slash_cooldown"
 "#;
         assert!(parse_card(src, &ft()).is_ok());
         expect_err(&src.replace("scope = \"all\"", "scope = \"kingdom\""), "scope must be all");

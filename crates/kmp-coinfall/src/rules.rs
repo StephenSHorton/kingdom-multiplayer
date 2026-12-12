@@ -129,6 +129,8 @@ pub struct Rules {
     pub carry_guard: f64,
     pub gamble_gems: u32,
     pub banish_gems: u32,
+    /// Might per Banner rank (AUGMENTS §2.5 "Spill and Might"), in power points.
+    pub rank_might: f64,
     /// Only writs of this set are drafted; None = every writ in the pack.
     pub set: Option<SetKind>,
 }
@@ -149,6 +151,7 @@ impl Default for Rules {
             carry_guard: 1.5,
             gamble_gems: 1,
             banish_gems: 1,
+            rank_might: 6.0,
             set: None,
         }
     }

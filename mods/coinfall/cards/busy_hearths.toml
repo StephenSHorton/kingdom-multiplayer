@@ -8,7 +8,8 @@ scope = "kingdom"
 banner = "camp"
 text = "Houses send out new citizens sooner."
 set = "launch"
-seals = 2
+seals = "endless"
+fade = 0.5
 
 [effect_1]
 verb = "field_mul"

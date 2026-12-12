@@ -13,6 +13,9 @@ use crate::threat::{self, Branch, Category, HeadcountRules, TargetIn};
 
 pub const NIGHTS: u32 = 80;
 pub const ISLAND_LEN: u32 = 18;
+/// Long reigns (Coinfall keeps every writ, AUGMENTS §2.5): the E_ref fit runs 30 islands.
+pub const LONG_ISLANDS: u32 = 30;
+pub const LONG_NIGHTS: u32 = LONG_ISLANDS * ISLAND_LEN;
 pub const NS: [u32; 5] = [1, 2, 4, 6, 8];
 pub const LOSE_LINE: f64 = 2.0;
 pub const CHECK_NIGHTS: [u32; 7] = [1, 10, 20, 30, 45, 60, 80];
@@ -206,10 +209,10 @@ fn tier_odds(island: u32, opening: bool) -> (f64, f64) {
     }
 }
 
-fn draft_days(crew: Crew) -> Vec<bool> {
+fn draft_days(crew: Crew, nights: u32) -> Vec<bool> {
     let cp = crew.profile();
-    let mut plan = vec![0u32; NIGHTS as usize + 1];
-    for n in 1..=NIGHTS {
+    let mut plan = vec![0u32; nights as usize + 1];
+    for n in 1..=nights {
         let (_, d) = island_day(n);
         let mut owed = 0;
         if d == 1 {
@@ -226,9 +229,9 @@ fn draft_days(crew: Crew) -> Vec<bool> {
         }
         plan[n as usize] = owed;
     }
-    let mut out = vec![false; NIGHTS as usize + 1];
+    let mut out = vec![false; nights as usize + 1];
     let (mut queue, mut since) = (0u32, 0u32);
-    for n in 1..=NIGHTS {
+    for n in 1..=nights {
         let (_, d) = island_day(n);
         if d == 1 {
             since = 0;
@@ -292,13 +295,18 @@ fn ramp_vanilla(n: u32) -> f64 {
     0.2 + 0.8 * ((d - 1) as f64 / 5.0).min(1.0)
 }
 
-/// One run (the Python `run`, with `k0` = par).
+/// One run (the Python `run`, with `k0` = par), the report's 80 nights.
 pub fn run(cfg: &SimCfg, tier: usize, crew: Crew, players: u32, growth: f64) -> Vec<Row> {
+    run_nights(cfg, tier, crew, players, growth, NIGHTS)
+}
+
+/// One run of `nights` nights.
+pub fn run_nights(cfg: &SimCfg, tier: usize, crew: Crew, players: u32, growth: f64, nights: u32) -> Vec<Row> {
     let cp = crew.profile();
     let t = &cfg.tiers[tier];
     let dc = &cfg.dc;
     let k0 = dc.par;
-    let drafts = draft_days(crew);
+    let drafts = draft_days(crew, nights);
     let (mut army, mut dfn) = (3.0f64, 2.0f64);
     let np = players as usize;
     let mut kingdom: Vec<f64> = Vec::new();
@@ -307,8 +315,8 @@ pub fn run(cfg: &SimCfg, tier: usize, crew: Crew, players: u32, growth: f64) -> 
     let mut pending_p: Vec<Vec<f64>> = vec![Vec::new(); np];
     let mut ema = crate::power::Ema::default();
     let mut rhythm = Rhythm::new(dc, t);
-    let mut rows = Vec::with_capacity(NIGHTS as usize);
-    for n in 1..=NIGHTS {
+    let mut rows = Vec::with_capacity(nights as usize);
+    for n in 1..=nights {
         let (i, d) = island_day(n);
         let blood = d == 7 || d == 14;
         if d == 1 && i > 0 {
@@ -319,9 +327,8 @@ pub fn run(cfg: &SimCfg, tier: usize, crew: Crew, players: u32, growth: f64) -> 
         kingdom.append(&mut pending_k);
         for j in 0..np {
             let mut add = std::mem::take(&mut pending_p[j]);
+            // No hand cap: every writ is kept for the reign (AUGMENTS §2.5, 2026-12-12).
             personal[j].append(&mut add);
-            personal[j].sort_by(|a, b| b.partial_cmp(a).unwrap());
-            personal[j].truncate(7);
         }
         let kc = kingdom.len();
         let mut sk = 0.0;
@@ -430,10 +437,10 @@ pub fn run(cfg: &SimCfg, tier: usize, crew: Crew, players: u32, growth: f64) -> 
 /// smoothed over a centred 9-night window and made monotone; six passes.
 pub fn fit_e_ref(growth: f64) -> Vec<f64> {
     let mut table: Vec<f64> =
-        std::iter::once(0.0).chain((1..=NIGHTS).map(|n| 20.0 * 1.05f64.powf(n as f64))).collect();
+        std::iter::once(0.0).chain((1..=LONG_NIGHTS).map(|n| 20.0 * 1.05f64.powf(n.min(NIGHTS) as f64))).collect();
     for _ in 0..6 {
         let cfg = SimCfg::cal(table.clone());
-        let rows = run(&cfg, 0, Crew::Ref, 2, growth);
+        let rows = run_nights(&cfg, 0, Crew::Ref, 2, growth, LONG_NIGHTS);
         let lag: Vec<f64> = rows.iter().map(|r| r.p_lag).collect();
         let mut sm = Vec::with_capacity(lag.len());
         for k in 0..lag.len() {

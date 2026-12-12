@@ -39,18 +39,18 @@ mod pack_tests {
             eprintln!("error: {e}");
         }
         assert!(pack.is_ok(), "{} errors", pack.errors.len());
-        assert_eq!(pack.cards.len(), 95);
+        assert_eq!(pack.cards.len(), 100);
         let s = summarize(&pack.cards, SetKind::Launch);
-        assert_eq!(s.total, 86);
+        assert_eq!(s.total, 91);
         assert_eq!(summarize(&pack.cards, SetKind::Later).total, 9);
         let b = |x: Banner| s.by_banner.get(&x).copied().unwrap_or(0);
         assert_eq!(
             (b(Banner::Yew), b(Banner::Sheaf), b(Banner::Bastion), b(Banner::Saddle), b(Banner::Camp), b(Banner::Bounty)),
-            (10, 13, 9, 21, 7, 11)
+            (10, 13, 10, 24, 7, 12)
         );
         assert_eq!(s.greedmarks, 12);
         assert_eq!(s.crowns, 7);
-        assert_eq!(s.personal, 23);
+        assert_eq!(s.personal, 26);
         let crowns: Vec<&str> = pack.cards.iter().filter(|c| c.tier == Tier::Crown).map(|c| c.id.as_str()).collect();
         assert_eq!(
             crowns,
@@ -70,12 +70,13 @@ mod pack_tests {
         assert_eq!((w("fletchers_due"), w("glancing_shafts"), w("bowyers_charter")), (3, 6, 10));
 
         // Seals pass (2026-12-12): 18 standing writs (8 for personal screens, 10 for the crew),
-        // 33 capped sealed writs, 35 unique, in the launch set.
+        // 33 capped sealed writs, 35 unique, in the launch set. Spill pass: Busy Hearths stands,
+        // and 5 new standing Gems (#132-136) give each screen class its own tier late on.
         let launch: Vec<_> = pack.cards.iter().filter(|c| c.set == SetKind::Launch).collect();
         let standing = launch.iter().filter(|c| c.seals.is_endless()).count();
         let capped = launch.iter().filter(|c| matches!(c.seals, Seals::Max(_))).count();
-        assert_eq!((standing, capped, launch.len() - standing - capped), (18, 33, 35));
-        assert_eq!(crate::pack::standing_supply(&pack.cards, Some(SetKind::Launch)), (8, 10));
+        assert_eq!((standing, capped, launch.len() - standing - capped), (24, 32, 35));
+        assert_eq!(crate::pack::standing_supply(&pack.cards, Some(SetKind::Launch)), (11, 13));
         assert!(crate::pack::standing_supply_issues(&pack.cards, Some(SetKind::Launch)).is_empty());
         assert!(crate::pack::standing_supply_issues(&pack.cards, None).is_empty());
         let s = |id: &str| pack.card(id).unwrap().seals;

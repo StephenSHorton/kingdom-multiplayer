@@ -13,7 +13,12 @@ import math
 import sys
 
 NIGHTS = 80
+# Long reigns (Coinfall keeps every writ for the whole reign, AUGMENTS §2.5): the E_ref fit and
+# the long-reign section run 30 islands. E_ref is published for nights 0..LONG_NIGHTS and grows
+# past the end at the slope of its last island (`e_ref`).
+LONG_ISLANDS = 30
 ISLAND_LEN = 18  # run nights per island in the model (landings on nights 1, 19, 37, 55, 73)
+LONG_NIGHTS = LONG_ISLANDS * ISLAND_LEN
 NS = (1, 2, 4, 6, 8)
 CREWS = ("weak", "ref", "strong", "high")
 LOSE_LINE = 2.0  # DIFFICULTY §3.6: "around 2 it is losing"
@@ -96,7 +101,9 @@ def doc_cfg():
 
 def cal_cfg(e_ref_table, e_N_table):
     c = base_cfg()
-    c.update(name="CAL", tiers=CAL_TIERS, spine="eref", kappa=1.10, par=0.8, rd_floor=0.8, surge_mult=1.0,
+    # n_cap 100 (was 150): the pressure slope g stops at night 100, so in a 30-island reign the
+    # Dusk reference crew levels off under the losing line (long-reign section)
+    c.update(name="CAL", tiers=CAL_TIERS, spine="eref", kappa=1.10, par=0.8, rd_floor=0.8, surge_mult=1.0, n_cap=100,
              surge_spend=0.25, spend_std=0.95, e_ref_kind="table", e_ref=e_ref_table,
              head_T="e_N", e_N=e_N_closed, e_N_fit=e_N_table, solo=1.0,
              cap_mode="dial_inside", cap_total=3.0, k_tail=0.25, ceil_hard=2.0)
@@ -135,11 +142,11 @@ def tier_odds(island, opening):
     return gem, crown
 
 
-def draft_days(crew):
+def draft_days(crew, nights=NIGHTS):
     """Draft triggers per island day (AUGMENTS §2.1): landing, blood moon dawns, portal dawns,
     first winter dawn, drought guard (5 dawns without one). One draft per dawn, owed ones queue."""
     plan = {}
-    for n in range(1, NIGHTS + 1):
+    for n in range(1, nights + 1):
         i, d = island_day(n)
         owed = 0
         if d == 1:
@@ -152,7 +159,7 @@ def draft_days(crew):
             owed += 1
         plan[n] = owed
     out, queue, since = {}, 0, 0
-    for n in range(1, NIGHTS + 1):
+    for n in range(1, nights + 1):
         i, d = island_day(n)
         if d == 1:
             since = 0
@@ -196,17 +203,27 @@ def e_ref(cfg, n):
         a, b = cfg["e_ref"]
         return a * b ** n
     t = cfg["e_ref"]
-    n = max(1, min(n, len(t) - 1))
-    return t[n]
+    if cfg.get("legacy_flat"):
+        # the lookup before the long-reign refit: the night 1-80 table, flat after night 80
+        return t[max(1, min(n, NIGHTS))]
+    last = len(t) - 1
+    if n > last:
+        # past the table: keep growing at the slope of its last island (long reigns keep
+        # gaining writs, AUGMENTS §2.5), never flat
+        return t[last] + (n - last) * (t[last] - t[last - ISLAND_LEN]) / ISLAND_LEN
+    return t[max(1, n)]
 
 
 def spine(cfg, tier, n):
     g, speed = cfg["tiers"][tier][0], cfg["tiers"][tier][1]
-    n = min(n, cfg["n_cap"])
+    nc = min(n, cfg["n_cap"])
     if cfg["spine"] == "exp":
-        return cfg["c0"] * g ** (n * speed)
-    # expected-power spine: the reference crew's power curve times the tier's pressure slope
-    return cfg["kappa"] * e_ref(cfg, n) * g ** (n - 1)
+        return cfg["c0"] * g ** (nc * speed)
+    # expected-power spine: the reference crew's power curve (uncapped: it keeps growing with a
+    # long reign's writs) times the tier's pressure slope (stopped at n_cap)
+    if cfg.get("legacy_flat"):
+        return cfg["kappa"] * e_ref(cfg, nc) * g ** (nc - 1)
+    return cfg["kappa"] * e_ref(cfg, n) * g ** (nc - 1)
 
 
 def follow(cfg, tier, r):
@@ -251,10 +268,10 @@ def ramp_vanilla(n):
 
 
 # ---------------------------------------------------------------- one run
-def run(cfg, tier, crew, N, k0=None, growth=None):
+def run(cfg, tier, crew, N, k0=None, growth=None, nights=NIGHTS):
     growth = GROWTH if growth is None else growth
     cp = CREW[crew]
-    drafts = draft_days(crew)
+    drafts = draft_days(crew, nights)
     army, dfn = 3.0, 2.0
     kingdom, personal = [], [[] for _ in range(N)]
     pending_k, pending_p = [], [[] for _ in range(N)]
@@ -263,7 +280,7 @@ def run(cfg, tier, crew, N, k0=None, growth=None):
     quiet_next = False
     surge_timer = 0
     rows = []
-    for n in range(1, NIGHTS + 1):
+    for n in range(1, nights + 1):
         i, d = island_day(n)
         blood = d in (7, 14)
         # landing: boat carries most of the army; the new island's walls start nearly bare
@@ -275,7 +292,8 @@ def run(cfg, tier, crew, N, k0=None, growth=None):
         pending_k = []
         for j in range(N):
             personal[j] += pending_p[j]
-            personal[j] = sorted(personal[j], reverse=True)[:7]  # hand cap 7, keep the best
+            # no hand cap: every writ is kept for the reign and every seal weighs in full
+            # (AUGMENTS §2.5, 2026-12-12)
             pending_p[j] = []
         kc = len(kingdom)
         p_card = sum(kingdom) + banner_points(kc, cp["focus"]) + sum(sum(h) for h in personal)
@@ -381,20 +399,20 @@ def k0_for(cfg):
     return cfg["par"]
 
 
-def run_n(cfg, tier, crew, N, growth=None):
+def run_n(cfg, tier, crew, N, growth=None, nights=NIGHTS):
     k0 = k0_for(cfg)
-    return run(cfg, tier, crew, N, k0=k0, growth=growth)
+    return run(cfg, tier, crew, N, k0=k0, growth=growth, nights=nights)
 
 
 # ---------------------------------------------------------------- calibration helpers
 def fit_e_ref(growth=None):
     """E_ref = the tier-0 reference crew's (N=2) P_lag, smoothed over a centred 9-night window
     (narrower in the first nights) and made monotone. Iterated because attrition depends on pressure, which depends on E_ref."""
-    table = [0.0] + [20.0 * 1.05 ** n for n in range(1, NIGHTS + 1)]
+    table = [0.0] + [20.0 * 1.05 ** min(n, NIGHTS) for n in range(1, LONG_NIGHTS + 1)]
     e_tab = {N: 1.0 for N in NS}
     for _ in range(6):
         cfg = cal_cfg(table, e_tab)
-        rows = run_n(cfg, 0, "ref", 2, growth=growth)
+        rows = run_n(cfg, 0, "ref", 2, growth=growth, nights=LONG_NIGHTS)
         lag = [rw["P_lag"] for rw in rows]
         sm = []
         for k in range(len(lag)):
@@ -604,6 +622,76 @@ def checks(cfg):
     return out
 
 
+LONG_NS = (1, 2, 3, 4)
+LONG_ISLAND_ENDS = (1, 3, 5, 8, 12, 15, 20, 25, 30)
+
+
+def long_runs(cfg, tier, crew="ref"):
+    return {N: run_n(cfg, tier, crew, N, nights=LONG_NIGHTS) for N in LONG_NS}
+
+
+def long_check(cfg):
+    """(e) long reigns: over 30 islands the reference crew at Dusk, N=2-4, keeps standard nights at
+    most 1.65 (nights 20+, the eased nights after each landing left out) and has no fought night at
+    the 2.0 losing line; at N=1-4 it never reaches the knee (a long reign is not read as a high
+    roll), and its threat per standing power point stays level from island 5 to island 30."""
+    worst_lo, worst_hi, pins, ratio, peaks, std = 9.0, 0.0, [], [], {}, {}
+    for N, rows in long_runs(cfg, 0).items():
+        band = [rw["pi"] for rw in rows[19:] if rw["d"] > 5]
+        std[N] = max(band)
+        if N >= 2:
+            worst_lo, worst_hi = min(worst_lo, min(band)), max(worst_hi, max(band))
+        pins.append(first_pin(rows))
+        peaks[N] = max(rw["peak"] for rw in rows[4:])
+
+        def tp(i):
+            sel = [rw for rw in rows if rw["island"] == i and rw["d"] > 5]
+            return sum(rw["T0"] for rw in sel) / sum(rw["P_night"] for rw in sel)
+        ratio.append(tp(LONG_ISLANDS - 1) / tp(4))
+    ok = (worst_hi <= 1.65 and all(peaks[N] < LOSE_LINE for N in LONG_NS if N >= 2)
+          and all(p is None for p in pins) and all(0.8 <= x <= 1.25 for x in ratio))
+    return ("e", ok, f"30 islands, ref crew Dusk: standard nights 20-{LONG_NIGHTS} in [{worst_lo:.2f}, {worst_hi:.2f}] at N=2-4 "
+                     f"(want <= 1.65, eased landing nights left out; solo tops out at {std[1]:.2f}); worst fought night N=1-4 "
+                     f"{', '.join(f'{peaks[N]:.2f}' for N in LONG_NS)} (want < 2.0 at N=2-4); first knee night {pins} (want None); "
+                     f"T0 per standing power point, island 30 / island 5: {', '.join(f'{x:.2f}' for x in ratio)} (want 0.8-1.25)")
+
+
+def long_table(cfg, tier, title):
+    lines = [f"| {title} | " + " | ".join(f"isl {i}" for i in LONG_ISLAND_ENDS) + " |",
+             "|---|" + "---|" * len(LONG_ISLAND_ENDS)]
+    for N, rows in long_runs(cfg, tier).items():
+        at = [rows[i * ISLAND_LEN - 1] for i in LONG_ISLAND_ENDS]
+        lines.append(f"| N={N} standard pressure | " + " | ".join(fmt(rw["pi"]) for rw in at) + " |")
+        lines.append(f"| N={N} r (follow) | " + " | ".join(f"{rw['r']:.2f} ({rw['follow']:.2f})" for rw in at) + " |")
+        lines.append(f"| N={N} P_card / P | " + " | ".join(f"{rw['p_card']:.0f} / {rw['P']:.0f}" for rw in at) + " |")
+    return "\n".join(lines)
+
+
+def print_long(cal):
+    p = print
+    p("<!-- generated by: python -I tools/sim/director_sim.py --long -->")
+    p("## Generated: long reigns (30 islands, CAL)\n")
+    p(f"Reference crew, island ends (night 18·i). Coinfall keeps every writ for the reign (AUGMENTS §2.5), so P_card grows "
+      f"for the whole run. E_ref is fitted over {LONG_NIGHTS} nights and grows past its table at the slope of its last island.\n")
+    p("E_ref every 3 islands (night = island end):\n")
+    ends = list(range(3, LONG_ISLANDS + 1, 3))
+    p("| island | " + " | ".join(str(i) for i in ends) + " |")
+    p("|---|" + "---|" * len(ends))
+    p("| E_ref | " + " | ".join(f"{e_ref(cal, i * ISLAND_LEN):.0f}" for i in ends) + " |\n")
+    p("### Checks\n")
+    flat = dict(cal, legacy_flat=True)
+    for name, cfg in (("refit", cal), ("old lookup (night 1-80 table, flat after 80; spine stopped at n_cap)", flat)):
+        k, ok, msg = long_check(cfg)
+        p(f"- ({k}) {name}: **{'PASS' if ok else 'FAIL'}**: {msg}")
+    p("")
+    p("### Dusk, refit\n")
+    p(long_table(cal, 0, "Dusk") + "\n")
+    p("### Dusk, old flat lookup (before)\n")
+    p(long_table(flat, 0, "Dusk, flat E_ref") + "\n")
+    p("### Last Light, refit\n")
+    p(long_table(cal, 5, "Last Light") + "\n")
+
+
 def main():
     global GROWTH
     try:
@@ -615,10 +703,18 @@ def main():
     table = fit_e_ref()
     e_tab = fit_e_N(table)
     cal = cal_cfg(table, e_tab)
+    if "--long" in sys.argv:
+        print_long(cal)
+        return
     if only_check:
         for name, cfg in (("DOC", doc), ("CAL", cal)):
             for k, ok, msg in checks(cfg):
                 print(f"{name} ({k}) {'PASS' if ok else 'FAIL'}: {msg}")
+        k, ok, msg = long_check(cal)
+        print(f"CAL ({k}) {'PASS' if ok else 'FAIL'}: {msg}")
+        flat = dict(cal, legacy_flat=True)
+        k, ok, msg = long_check(flat)
+        print(f"CAL with the old flat E_ref ({k}) {'PASS' if ok else 'FAIL'}: {msg}")
         return
     p = print
     p("<!-- generated by: python -I tools/sim/director_sim.py -->")
