@@ -635,3 +635,26 @@ Where this doc was loose, the code takes these readings. The sim's behaviour, wh
 - **Greedmark re-plan by day** (§3.4): `Rhythm::plan` changes the rhythm state. The hook glue keeps a copy of the state from before the dawn plan, adds the forced Surge or the Toll to it, and plans again from that copy.
 - **Crate layout**: `crates/kmp-director` is the pure library. The game mod in ECOSYSTEM's layout (`kmp-mod-director`, D5) will depend on it and holds the hooks.
 - **Ported scope**: only the sim's calibrated (CAL) config. Its legacy DOC config, the values before calibration, was not ported. The sim keeps the Python's crude split of credits into bodies and elites; `plan_purchases` is tested on its own, outside the sim.
+
+## Implementation notes (D4, D5, D7, D8)
+
+Built in `crates/kmp-loader/src/director.rs` as the `director` mod, inside the loader rather than a separate `kmp-mod-director` crate. The sidecar is the core `sidecar.rs`. STATUS.md has the live runs.
+
+- **Gating**: the mod is off by default (`mods::default_on`). When on, it acts only in an opted-in campaign, and only on solo or the host. Opt-in is `opt_in_new` (new campaign, reign day <= 1) or ctl `set:{opt_in:true}`. A co-op client never plans; it undoes any override it applied before it joined.
+- **Dawn** is the first poll (500 ms) of a new `Director.TotalDaysInReign` while the Director is playing.
+  - Tonight's wave comes from `Director._events`: the day's `SpawnWave` events (2) if `ScheduleWaveToday` already ran, else its `ScheduleWave` events (4) with the arguments `ScheduleWaveToday` uses (`CurrentDayForSpawning`, `CurrentDaysSinceFirstLandingThisReign`, `CurrentIslandDays`).
+  - Sides = the number of events for that wave. Each side builds the whole wave once (`GetEnemies` per `SpawnWave`).
+  - The vanilla wave is priced by a dry run of the 5-argument `GetEnemies` per side, with the director's product and the same seeded remainder rolls as at dusk.
+  - A day with no wave event (Recovery days) gets no plan. If a scheduled wave is built with no plan for today, a late plan is made from that build.
+- **One applier**: the director's `AddEnemies` link (priority -10, outer) recovers `dial = mult / rampup` and passes `rampup x min(dial x Nf_c x tier_volume, cap_total)`. `rules.rs` sees `owns_add()` and does not multiply.
+  - Stealer types use dial 1.0. Knight, Archer and Crusher take the boss category.
+  - Boss, KillerBoss, GauntletBoss and Crusher get the remainder roll: the director picks `k = floor(curve x m) + roll` and passes `(k + 0.25) / curve`, which the game's banker's rounding turns back into k. A crown carrier keeps vanilla rounding. The roll seed is (run seed, n, enemy type, side build).
+- **Appends**: new `EnemyBlueprint` objects copy the first blueprint's `waveID`, `waveType` and `trollRetreatAtDawn`, with `type` set, and go into the list through `List.Add`. They are split round-robin over the side builds.
+  - Only TrollWeak, ToughTroll and Squid are appended, plus kinds the vanilla wave fields tonight (Lurker, Crusher, Knight, Archer) when `GetPrefab` is non-null. Other kinds get weight 0.
+- **Degraded routes (§5.1)** until D6: a first contact or an append of a new kind spawns its base kind, and `credits - base` goes back to the bank. Broodmother, conversions and elites are refunded in full. Every refund is logged under `degraded`. Refunds go back through `Rhythm::bank_leftover`, so the bank grows faster than it will once D6 exists.
+- **Boss levels**: the `Instantiate` postfix pops one bought level per vanilla Boss, KillerBoss or GauntletBoss in spawn order. It calls `SetStartingLevel(level + add)` and keeps the old level in a side table, restored when the boss's GameObject goes inactive (pooled) or the boss spawns again.
+- **Outcome (§4.3)**: two dawn snapshots give units lost and built wall segments lost. Coins stolen and buildings lost are logged as null (not measured yet), and crowns dropped is 0.
+- **D7**: the VeryHard row is the `DifficultyData` in `BiomeHolder._difficultyLevels` with `difficultyLevel` 4. Its 12 numeric fields are copied onto the campaign's row, and its 3 multipliers onto `EnemyManager`'s copies. Each field is saved once on an undo list and restored on exit; a destroyed `EnemyManager` is skipped, because its successor reads the restored asset. `CampaignSaveData.difficultyLevel` is never written.
+- **Sidecar key**: `c<realStartDateTime>-b<biomeIndex>`. `realStartDateTime` is a day-of-year number, so a slot restarted on the same day finds the old file. The stale guard treats a file as another campaign's when it holds a later reign, or the same reign more than 3 nights ahead.
+  - A new reign (`CampaignSaveData.reign` going up) restarts the night counter.
+  - State is written at opt-in, at every dawn plan, and after a game save (the save-completed hooks did not fire in rig profiles).

@@ -32,7 +32,7 @@ Rig runs never start the game from the Steam folder. The supervisor keeps its ow
 
 | Command | What it does |
 |---|---|
-| `kmp-rig launch --count N [--ttl 900] [--base-port 47100] [--fps N] [--min-free-gb 12] [--boot-timeout 180] [--settle 15] [--dll <path\to\version.dll>] [--max-players N] [--profile-prefix rig] [--foreground]` | Starts a detached supervisor, then waits until every instance reaches the menu: the title menu (`RunningGame`) with a saved campaign, or the biome select screen (`ShowingSplash`) with a fresh profile. Prints each instance's status and the resource figures. |
+| `kmp-rig launch --count N [--ttl 900] [--base-port 47100] [--fps N] [--min-free-gb 12] [--boot-timeout 180] [--settle 15] [--dll <path\to\version.dll>] [--max-players N] [--profile-prefix rig] [--extra-toml <file>] [--foreground]` | Starts a detached supervisor, then waits until every instance reaches the menu: the title menu (`RunningGame`) with a saved campaign, or the biome select screen (`ShowingSplash`) with a fresh profile. Prints each instance's status and the resource figures. |
 | `kmp-rig status` | Shows the run phase, then for each instance: PID, whether it is alive, the control-channel `status` reply, and RAM, CPU and GPU memory. |
 | `kmp-rig cmd <i> '<json>'` | Sends one request line to instance `i` and prints the reply. |
 | `kmp-rig logs <i> [--player] [--tail N]` | Shows the tail of the instance's `kmp.log`, or its `Player.log` with `--player`. |
@@ -166,6 +166,25 @@ M4 commands:
 | `events_since` `{since?, limit?}` | network | ring buffer of 512 events: `seq`, `t_ms`, `kind`, `source` (`game` or `debug`), `data`. The reply also gives `next` (the cursor to pass back), `missed` (events dropped before you read them) and `more`. Game events are polled edges, read every 250 ms: role, day_changed, night_fell / day_broke, season_changed, island_changed, players_changed, steed_changed. Every 2 s it also reads coins, gems, units and buildings. Every debug command that changes something adds its own event. |
 
 Recipe (solo): `launch --count 1 --profile-prefix <yours>`, `newgame`, then walk the monarch through the opening (`move {"x":-5,"ms":40000}`): the clock starts (`world.time` moves) once the monarch walks past about x -45. Until then `set_time` answers `not_supported`. A `teleport` that jumps over that stretch skips the start, so walk first. The game's camera stays on the title view until the player's first real input; `teleport` snaps it onto the monarch, after which `kmp-rig shot` shows the play area.
+
+## Threat director (DIFFICULTY D4/D5/D7/D8)
+
+The `director` mod is off unless kmp.toml says `[mods] director = true`. To turn it on for a rig run without touching anyone's own config, use `kmp-rig launch ... --extra-toml <file>`. The file is appended to every instance's kmp.toml, for example:
+
+```
+[mods]
+director = true
+
+[director]
+opt_in_new = true   # opt in a new campaign at day 1 (tier = 0..5, very_hard = true by default)
+```
+
+| Command | Thread | Does |
+|---|---|---|
+| `director` `{set?:{key:value}, dump_plan?, probe?, force_power?, replan?}` | main | state: `active`/`why_inactive`, settings, campaign (key, tier, seed, rhythm, sidecar path), unlocks, `power_now` (army, defence, pikeman/worker set-vs-live probes), tonight's plan (`dump_plan` for the full line and the builds), counters (`add_applied`, `appended`, `boss_levels`, `rules_add_scaled`). `set` takes `[director]` keys plus `opt_in` (host/solo; a locked tier answers not_supported unless `force_tier`). `probe` lists today's Director wave events and tonight's wave. `force_power` overrides P for the next plan (null clears it); `replan` redoes tonight's plan from the rhythm before it. |
+| `wavecalc` `{players?, director:{n?, tier?, power?}}` | main | the director's dry run of tonight's scheduled wave per player count: vanilla per side with the director's product, W_v, T, D, purchases, appends. The campaign's plan is unchanged. |
+
+Logs: `<home>/director.jsonl` (`plan`, `wave`, `outcome` lines; each `wave` line has `planned_vanilla`, `actual_vanilla` and `vanilla_matches_plan`), kmp.log `director:` lines, and `<home>/sidecar/director/<key>.json`. Recipe: solo launch with the extra toml, `newgame`, walk the opening, then `set_time {"time":8}` / `{"time":17.5}` one night at a time. A whole-day `set_time` re-fires the skipped days' waves on the target day (game debug behaviour), so use time-only moves for clean plan-vs-wave evidence.
 
 ## MCP and HTTP (ECOSYSTEM mod 1a/1b)
 
