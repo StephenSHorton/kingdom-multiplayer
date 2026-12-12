@@ -80,7 +80,7 @@ pub fn load_texts(files: &[(String, String)], fields: &FieldTable) -> Pack {
                     pack.errors.push(PackIssue { file: name.clone(), line: 1, msg: format!("duplicate id '{}' (also in {other})", card.id) });
                     continue;
                 }
-                if let Some(other) = numbers.get(&card.number) {
+                if let Some(other) = numbers.get(&card.number).filter(|_| card.number != 0) {
                     pack.errors.push(PackIssue {
                         file: name.clone(),
                         line: 1,

@@ -412,7 +412,7 @@ These belong in core, not in Coinfall, because other mods will need them too:
 - **Monarch proximity sweep** (host, about 4 Hz, from replicated positions) for A-scope and Crew writs.
 
 ### 5.3 Data-driven cards
-Cards live in `mods/coinfall/cards/*.toml`. Each writ composes **effect verbs** implemented once in Rust:
+Cards live in `packs/coinfall/cards/*.toml` in the repo (installed as `mods/coinfall/cards/*.toml`). `number` (the row in §3) and `set` (`launch` / `later`, default `later`) are optional. Each writ composes **effect verbs** implemented once in Rust:
 
 | Verb | What it does |
 |---|---|

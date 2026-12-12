@@ -13,7 +13,13 @@
 //! - Thin pools: an empty slot falls back to the other tier (Gem <-> Copper; Crown -> Gem ->
 //!   Copper), marked `Fill`; if nothing fits, the screen shows fewer cards.
 //! - Crew Crown screens draw kingdom and all-scope Crowns only (a personal Crown has no owner
-//!   there). Reroll counters are per owner (each player, and the crew screen) per draft.
+//!   there). Reroll counters are per owner (each player, and the crew screen) per draft, so a
+//!   solo monarch gets one free reroll on each of their two screens.
+//! - No duplicates per reign covers the whole crew, and a retired writ is never re-offered.
+//! - Skipping an empty screen (no cards, no Greedmark) pays nothing.
+//! - Greed's Wager's dawn payout is one crew Crown screen. A gamble is charged even when the
+//!   pool cannot improve the screen (the host may refuse it first).
+//! - Dawn-triggered bonuses fire once: an unmet condition (a wall lost) consumes them.
 
 use crate::card::{Action, Card, Effect, Event, GateCond, Scope, Tag, Tier, Who};
 pub use crate::card::{Condition, Deity, DirectorEvent};
@@ -758,10 +764,14 @@ impl Reign {
         Ok(Cost { coins: 0, gems: self.rules.banish_gems })
     }
 
-    /// Closes a screen with no pick. Returns the coins it pays.
+    /// Closes a screen with no pick. Returns the coins it pays: the step's skip pay, or 0 for
+    /// a screen with nothing on it (an empty pool is not a coin source).
     pub fn skip(&mut self, id: u32) -> Result<u32, ActError> {
         let si = self.screen_ix(id)?;
-        self.screens.remove(si);
+        let s = self.screens.remove(si);
+        if s.offers.is_empty() && s.greedmark.is_none() {
+            return Ok(0);
+        }
         Ok(self.step.skip_coins())
     }
 
@@ -1043,6 +1053,8 @@ mod tests {
         let ids = r.open_draft();
         assert_eq!(r.screen(ids[0]).unwrap().offers.len(), 1);
         assert!(r.screen(ids[1]).unwrap().offers.is_empty(), "crew pool used up: an empty screen, no panic");
+        assert_eq!(r.skip(ids[1]).unwrap(), 0, "skipping an empty screen pays nothing");
+        assert_eq!(r.skip(ids[0]).unwrap(), 3);
     }
 
     #[test]

@@ -336,7 +336,7 @@ pub enum Effect {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Card {
     pub id: String,
-    /// Row number in AUGMENTS §3.
+    /// Row number in AUGMENTS §3; 0 when the file gives none.
     pub number: u32,
     pub name: String,
     pub tier: Tier,
@@ -533,12 +533,7 @@ pub fn parse_card(text: &str, fields: &FieldTable) -> Result<Card, Vec<Issue>> {
             cx.err(cs.line_of("number"), "number must be >= 1");
             0
         }
-        None => {
-            if cs.get("number").is_none() {
-                cx.err(cs.line, "[card]: missing 'number'");
-            }
-            0
-        }
+        None => 0,
     };
     let name = cx.str_req(cs, "name").unwrap_or_default();
     if name.trim().is_empty() && cs.get("name").is_some() {
@@ -550,7 +545,7 @@ pub fn parse_card(text: &str, fields: &FieldTable) -> Result<Card, Vec<Issue>> {
     }
     let tier = cx.enum_req(cs, "tier", Tier::parse, Tier::names());
     let scope = cx.enum_req(cs, "scope", Scope::parse, Scope::names());
-    let set = cx.enum_req(cs, "set", SetKind::parse, SetKind::names());
+    let set = cx.enum_opt(cs, "set", SetKind::parse, SetKind::names());
     let banners = cx.enum_list(cs, "banner", Banner::parse, Banner::names());
     let tags = cx.enum_list(cs, "tags", Tag::parse, Tag::names());
     let threat_file = cx.enum_list(cs, "threat_tags", Axis::parse, Axis::names());
@@ -1311,6 +1306,16 @@ value = 0.8
         assert!(parse_card(src, &ft()).is_ok());
         expect_err(&src.replace("scope = \"all\"", "scope = \"kingdom\""), "scope must be all");
         expect_err(src.split("[effect_1_fallback]").next().unwrap(), "needs a [effect_1_fallback] write");
+    }
+
+    /// The writ example in AUGMENTS §5.3 validates as written.
+    #[test]
+    fn augments_example_validates() {
+        let doc = include_str!("../../../docs/design/AUGMENTS.md").replace("\r\n", "\n");
+        let start = doc.find("```toml\n[card]").expect("AUGMENTS §5.3 has a ```toml writ example") + "```toml\n".len();
+        let len = doc[start..].find("```").unwrap();
+        let c = parse_card(&doc[start..start + len], &ft()).expect("the AUGMENTS example validates");
+        assert_eq!((c.id.as_str(), c.number, c.set, c.power_weight), ("red_sky_embers", 0, SetKind::Later, 6));
     }
 
     #[test]

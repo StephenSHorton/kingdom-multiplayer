@@ -74,10 +74,11 @@ pub const SEQ_ISLAND_1: &[&[Seq]] = &[
     &[Seq::C, Seq::C, Seq::G, Seq::R],
 ];
 /// Island 2+ sequences: the opening pick is rolled with the opening odds, a Gem within 3.
+/// None forces the opening, so island openings keep the table's opening odds.
 pub const SEQ_LATER: &[&[Seq]] = &[
     &[Seq::R, Seq::G, Seq::R, Seq::R],
     &[Seq::R, Seq::R, Seq::G, Seq::R],
-    &[Seq::G, Seq::R, Seq::R, Seq::R],
+    &[Seq::R, Seq::G, Seq::R, Seq::C],
 ];
 
 pub fn sequences(island: u32) -> &'static [&'static [Seq]] {
@@ -242,6 +243,9 @@ mod tests {
         }
         for s in SEQ_ISLAND_1 {
             assert_eq!(s[0], Seq::C, "island 1 opens on Copper");
+        }
+        for s in SEQ_LATER {
+            assert_eq!(s[0], Seq::R, "later openings roll the opening odds");
         }
     }
 
