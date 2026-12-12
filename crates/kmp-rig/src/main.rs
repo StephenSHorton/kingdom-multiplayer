@@ -233,10 +233,25 @@ fn steam_dll_sha() -> String {
 }
 
 fn new_run_dir() -> PathBuf {
-    let t = now_unix();
-    let d = state::rig_root().join(format!("run-{t}"));
-    let _ = std::fs::create_dir_all(&d);
-    d
+    new_run_dir_in(&state::rig_root(), now_unix())
+}
+
+/// A run folder no other launch has: `run-<unix>`, or `run-<unix>-<n>` when another launcher took
+/// that second. The folder is created exclusively (`create_dir`, not `create_dir_all`): two agents
+/// launching in the same second used to share one folder, and the loser's supervisor, failing on
+/// the rig mutex, overwrote the winner's state.txt (phase failed, no instances), so the winner's
+/// `kmp-rig status` / `kill` lost track of its own game (seen live 2026-12-12).
+fn new_run_dir_in(root: &Path, t: u64) -> PathBuf {
+    let _ = std::fs::create_dir_all(root);
+    for n in 1..1000u32 {
+        let d = if n == 1 { root.join(format!("run-{t}")) } else { root.join(format!("run-{t}-{n}")) };
+        match std::fs::create_dir(&d) {
+            Ok(()) => return d,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return d,
+        }
+    }
+    root.join(format!("run-{t}-{}", std::process::id()))
 }
 
 // ------------------------------------------------------------------ launch (client side)
@@ -969,6 +984,20 @@ fn cmd_kill() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_dirs_in_the_same_second_are_distinct() {
+        let root = std::env::temp_dir().join(format!("kmp-rig-rundir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let a = new_run_dir_in(&root, 1797073995);
+        let b = new_run_dir_in(&root, 1797073995);
+        let c = new_run_dir_in(&root, 1797073995);
+        assert_eq!(a, root.join("run-1797073995"));
+        assert_eq!(b, root.join("run-1797073995-2"));
+        assert_eq!(c, root.join("run-1797073995-3"));
+        assert!(a.is_dir() && b.is_dir() && c.is_dir());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn known_builds_listed_for_the_rig() {
