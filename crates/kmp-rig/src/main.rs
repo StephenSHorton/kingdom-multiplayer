@@ -6,6 +6,7 @@
 //!   kmp-rig logs <i> [--player] [--tail N]
 //!   kmp-rig shot <i>                  PrintWindow capture into the run folder (no focus change)
 //!   kmp-rig kill
+//!   kmp-rig mcp [--allow-raw]       stdio MCP server over the run's instances (mcp.rs, docs/TESTING.md)
 //!
 //! `launch` starts a detached supervisor (`kmp-rig supervise ...`) and waits until every
 //! instance reached the main menu (or failed). The supervisor holds the rig mutex
@@ -21,6 +22,7 @@
 //! run (`<rig>/registry-pending.txt`).
 
 mod audio;
+mod mcp;
 mod mirror;
 mod shot;
 mod state;
@@ -67,8 +69,9 @@ fn main() {
         Some("logs") => cmd_logs(&args[1..]),
         Some("kill") => cmd_kill(),
         Some("shot") => cmd_shot(&args[1..]),
+        Some("mcp") => mcp::run(&args[1..]),
         _ => {
-            eprintln!("usage: kmp-rig launch --count N [--base-port P] [--ttl S] [--fps N] [--min-free-gb G] [--dll PATH] [--max-players N] [--foreground]\n       kmp-rig status | cmd <i> <json> | logs <i> [--player] [--tail N] | shot <i> | kill");
+            eprintln!("usage: kmp-rig launch --count N [--base-port P] [--ttl S] [--fps N] [--min-free-gb G] [--dll PATH] [--max-players N] [--foreground]\n       kmp-rig status | cmd <i> <json> | logs <i> [--player] [--tail N] | shot <i> | kill | mcp [--allow-raw]");
             2
         }
     };

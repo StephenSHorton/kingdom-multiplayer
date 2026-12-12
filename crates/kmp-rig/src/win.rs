@@ -15,6 +15,9 @@ pub const PROCESS_VM_READ: u32 = 0x0010;
 pub const SYNCHRONIZE: u32 = 0x0010_0000;
 pub const STILL_ACTIVE: u32 = 259;
 pub const TH32CS_SNAPPROCESS: u32 = 0x2;
+pub const HANDLE_FLAG_INHERIT: u32 = 0x1;
+/// STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE.
+pub const STD_HANDLES: [u32; 3] = [-10i32 as u32, -11i32 as u32, -12i32 as u32];
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -88,6 +91,8 @@ extern "system" {
     pub fn K32GetProcessMemoryInfo(h: HANDLE, c: *mut ProcessMemoryCounters, cb: u32) -> i32;
     pub fn GlobalMemoryStatusEx(m: *mut MemoryStatusEx) -> i32;
     pub fn GetCurrentProcessId() -> u32;
+    pub fn GetStdHandle(which: u32) -> HANDLE;
+    pub fn SetHandleInformation(h: HANDLE, mask: u32, flags: u32) -> i32;
     pub fn GetActiveProcessorCount(group: u16) -> u32;
 }
 
