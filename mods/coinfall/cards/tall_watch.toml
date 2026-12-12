@@ -8,6 +8,7 @@ scope = "kingdom"
 banner = "yew"
 text = "Tower archers see further."
 set = "launch"
+seals = 2
 
 [effect_1]
 verb = "field_mul"
@@ -15,4 +16,5 @@ class = "Archer"
 field = "towerShootRange"
 value = 1.3
 reapply = ["OnEnable", "Character.Promote"]
+cap = "tower_range"
 

@@ -8,6 +8,8 @@ scope = "personal"
 banner = "saddle"
 text = "Your steed eats its fill in half the time."
 set = "launch"
+seals = "endless"
+fade = 0.5
 
 [effect_1]
 verb = "field_mul"
@@ -15,6 +17,7 @@ class = "Steed"
 field = "eatDelay"
 value = 0.5
 reapply = "Player.Ride"
+cap = "steed_eat_delay"
 
 [effect_2]
 verb = "field_mul"
@@ -22,3 +25,4 @@ class = "Steed"
 field = "eatFullStaminaDelay"
 value = 0.5
 reapply = "Player.Ride"
+cap = "steed_eat_full_delay"

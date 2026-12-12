@@ -8,6 +8,8 @@ scope = "kingdom"
 banner = "bastion"
 text = "Builders hurry to the work."
 set = "launch"
+seals = "endless"
+fade = 0.6
 
 [effect_1]
 verb = "field_mul"
@@ -15,6 +17,7 @@ class = "Worker"
 field = "walkSpeed"
 value = 1.25
 reapply = ["OnEnable", "Character.Promote"]
+cap = "worker_walk_speed"
 
 [effect_2]
 verb = "field_mul"
@@ -22,3 +25,4 @@ class = "Worker"
 field = "runSpeed"
 value = 1.25
 reapply = ["OnEnable", "Character.Promote"]
+cap = "worker_run_speed"

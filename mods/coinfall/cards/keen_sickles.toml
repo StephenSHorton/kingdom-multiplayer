@@ -8,6 +8,8 @@ scope = "kingdom"
 banner = "sheaf"
 text = "Farmers work faster."
 set = "launch"
+seals = "endless"
+fade = 0.5
 
 [effect_1]
 verb = "field_mul"
@@ -15,6 +17,7 @@ class = "Farmer"
 field = "_farmTime"
 value = 0.75
 reapply = ["OnEnable", "Character.Promote"]
+cap = "farmer_farm_time"
 
 [effect_2]
 verb = "field_mul"
@@ -22,4 +25,5 @@ class = "Farmer"
 field = "_forageTime"
 value = 0.75
 reapply = ["OnEnable", "Character.Promote"]
+cap = "farmer_forage_time"
 

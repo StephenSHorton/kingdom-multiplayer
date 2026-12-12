@@ -8,6 +8,7 @@ scope = "kingdom"
 banner = "yew"
 text = "Archers draw faster."
 set = "launch"
+seals = 2
 
 [effect_1]
 verb = "field_add"

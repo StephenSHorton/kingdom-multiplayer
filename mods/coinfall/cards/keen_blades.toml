@@ -8,6 +8,7 @@ scope = "kingdom"
 banner = ["bastion", "bounty"]
 text = "Knights strike harder."
 set = "launch"
+seals = 3
 
 [effect_1]
 verb = "field_add"
@@ -15,3 +16,4 @@ class = "Knight"
 field = "_attackDamage"
 value = 1
 reapply = ["OnEnable", "Character.Promote"]
+cap = "knight_damage"

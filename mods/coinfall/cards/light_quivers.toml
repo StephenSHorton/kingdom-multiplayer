@@ -8,6 +8,8 @@ scope = "kingdom"
 banner = "yew"
 text = "Archers move quicker."
 set = "launch"
+seals = "endless"
+fade = 0.6
 
 [effect_1]
 verb = "field_mul"
@@ -15,6 +17,7 @@ class = "Archer"
 field = "walkSpeed"
 value = 1.2
 reapply = ["OnEnable", "Character.Promote"]
+cap = "archer_walk_speed"
 
 [effect_2]
 verb = "field_mul"
@@ -22,3 +25,4 @@ class = "Archer"
 field = "runSpeed"
 value = 1.2
 reapply = ["OnEnable", "Character.Promote"]
+cap = "archer_run_speed"

@@ -8,6 +8,8 @@ scope = "kingdom"
 banner = ["yew", "bastion"]
 text = "Ballistas reload faster."
 set = "launch"
+seals = "endless"
+fade = 0.5
 
 [effect_1]
 verb = "field_mul"
@@ -15,3 +17,4 @@ class = "Ballista"
 field = "reloadWork"
 value = 0.7
 reapply = ["OnEnable", "PayableUpgrade.OnPayableUpgraded"]
+cap = "ballista_reload"

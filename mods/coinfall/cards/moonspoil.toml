@@ -9,6 +9,7 @@ banner = "bounty"
 tags = "night"
 text = "When the moon bleeds, three coins fall at your feet."
 set = "launch"
+seals = 2
 
 [effect_1]
 verb = "on_event"

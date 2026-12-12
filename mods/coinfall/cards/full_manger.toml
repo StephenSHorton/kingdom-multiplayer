@@ -8,6 +8,8 @@ scope = "personal"
 banner = "saddle"
 text = "A fed steed stays fresh twice as long."
 set = "launch"
+seals = "endless"
+fade = 0.5
 
 [effect_1]
 verb = "field_mul"
@@ -15,3 +17,4 @@ class = "Steed"
 field = "wellFedDuration"
 value = 2.0
 reapply = "Player.Ride"
+cap = "steed_well_fed"

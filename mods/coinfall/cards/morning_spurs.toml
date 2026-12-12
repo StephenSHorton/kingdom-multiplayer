@@ -8,6 +8,7 @@ scope = "personal"
 banner = "saddle"
 text = "By day your steed's power returns sooner."
 set = "launch"
+seals = 2
 
 [effect_1]
 verb = "window"
@@ -20,3 +21,4 @@ class = "SteedAbility"
 field = "_cooldown"
 value = 0.75
 reapply = "Player.Ride"
+cap = "steed_ability_cooldown"

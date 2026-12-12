@@ -22,3 +22,4 @@ class = "SteedAbility"
 field = "_cooldown"
 value = 0.5
 reapply = "Player.Ride"
+cap = "steed_ability_cooldown"

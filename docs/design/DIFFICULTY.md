@@ -154,7 +154,7 @@ The response is asymmetric:
 
 | Component | Weight in power points | Source |
 |---|---|---|
-| `P_card` | The sum of each held writ's `power_weight` (§3.4), plus the Banner thresholds (Raised +4; Full +8, which replaces Raised, so a Banner adds at most 8). Kingdom writs count in full. Each player's personal writs are clipped at 1.5× the crew's mean personal weight (the carry guard). A retired writ drops out. | Host draft state (Coinfall) |
+| `P_card` | The sum of each held writ's `power_weight` (§3.4), plus the Banner thresholds (Raised +4; Full +8, which replaces Raised, so a Banner adds at most 8). Kingdom writs count in full. Each player's personal writs are clipped at 1.5× the crew's mean personal weight (the carry guard). Writs are kept for the whole reign and sealed writs add weight per seal (AUGMENTS §2.5, §2.7; 2026-12-12); nothing drops out. | Host draft state (Coinfall) |
 | `P_army` | archer 1, pikeman 1.5, knight 4 (a squire counts as a knight), berserker 2, ninja 2, javelin 1.5, builder 0.3, farmer 0.2 | `Kingdom` sets on the host (pikeman and worker completeness: ECO-CONTENT §7, open) |
 | `P_def` | wall level per segment: 1 / 2 / 4 / 7 / 10; ballista 4; catapult 5; tower 2 per level | `Wall.level`, `Tower.level` (tower HP is open, AUG-HOOKS §14) |
 | `P_steed` | Each mounted modded steed's `power_weight`, from its content pack (STEEDS.md). Vanilla steeds count 0, because they are in the reference crew. | content registry |

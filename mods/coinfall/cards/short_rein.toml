@@ -8,6 +8,7 @@ scope = "personal"
 banner = "saddle"
 text = "Your steed rears again sooner."
 set = "launch"
+seals = 2
 
 [effect_1]
 verb = "field_mul"
@@ -15,3 +16,4 @@ class = "Steed"
 field = "rearingCooldown"
 value = 0.5
 reapply = "Player.Ride"
+cap = "steed_rearing_cooldown"

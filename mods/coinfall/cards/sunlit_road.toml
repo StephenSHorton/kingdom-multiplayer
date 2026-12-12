@@ -8,6 +8,7 @@ scope = "personal"
 banner = "saddle"
 text = "By day your steed tires slower."
 set = "launch"
+seals = 2
 
 [effect_1]
 verb = "window"
@@ -20,6 +21,7 @@ class = "Steed"
 field = "walkStaminaRate"
 value = 0.75
 reapply = "Player.Ride"
+cap = "steed_walk_stamina"
 
 [effect_1_inner_2]
 verb = "field_mul"
@@ -27,3 +29,4 @@ class = "Steed"
 field = "runStaminaRate"
 value = 0.75
 reapply = "Player.Ride"
+cap = "steed_run_stamina"

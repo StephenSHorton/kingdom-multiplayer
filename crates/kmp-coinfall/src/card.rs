@@ -179,6 +179,43 @@ pub enum CapKind {
     ValueMax(f64),
     /// The product of every writ's multipliers is at least this (e.g. camp interval ×0.5).
     MulFloor(f64),
+    /// The product of every writ's multipliers is at most this (speeds, ranges, durations).
+    MulCeil(f64),
+}
+
+impl CapKind {
+    /// Combines contributions: multipliers multiply, additions add.
+    pub fn is_mul(self) -> bool {
+        matches!(self, CapKind::MulFloor(_) | CapKind::MulCeil(_))
+    }
+    /// The neutral total (nothing held).
+    pub fn neutral(self) -> f64 {
+        if self.is_mul() {
+            1.0
+        } else {
+            0.0
+        }
+    }
+    /// The total, clipped at the bound.
+    pub fn clip(self, total: f64) -> f64 {
+        match self {
+            CapKind::SumMax(m) | CapKind::ValueMax(m) | CapKind::MulCeil(m) => total.min(m),
+            CapKind::MulFloor(f) => total.max(f),
+        }
+    }
+    /// Whether a total is inside the bound (touching it counts as inside).
+    pub fn within(self, total: f64) -> bool {
+        const EPS: f64 = 1e-9;
+        match self {
+            CapKind::SumMax(m) | CapKind::ValueMax(m) | CapKind::MulCeil(m) => total <= m + EPS,
+            CapKind::MulFloor(f) => total >= f - EPS,
+        }
+    }
+    pub fn bound(self) -> f64 {
+        match self {
+            CapKind::SumMax(m) | CapKind::ValueMax(m) | CapKind::MulCeil(m) | CapKind::MulFloor(m) => m,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -189,13 +226,76 @@ pub struct CapGroup {
     pub kind: CapKind,
 }
 
-/// Hard caps from all sources (AUGMENTS §2.5).
+/// Hard caps from all sources (AUGMENTS §2.5): where the game would break, or stop being
+/// Kingdom. Every field a sealed writ (§2.5 "Seals") writes has one, so seals stop growing
+/// there and the engine never offers a seal that would add nothing.
 pub const CAP_GROUPS: &[CapGroup] = &[
     CapGroup { id: "archer_cooldown", class: "Archer", field: "_cooldownReduction", kind: CapKind::SumMax(0.35) },
     CapGroup { id: "perfect_arrow", class: "Archer", field: "perfectArrowProbability", kind: CapKind::ValueMax(0.6) },
     CapGroup { id: "camp_spawn_interval", class: "BeggarCamp", field: "spawnInterval", kind: CapKind::MulFloor(0.5) },
     CapGroup { id: "wall_bonus_hp", class: "Wall", field: "bonusHitPointsMultiplier", kind: CapKind::SumMax(0.6) },
+    // Seals pass (2026-12-12). Unit counts: at most this many more than vanilla.
+    CapGroup { id: "camp_size", class: "BeggarCamp", field: "maxBeggars", kind: CapKind::SumMax(4.0) },
+    CapGroup { id: "farm_plots", class: "Farmhouse", field: "maxFarmlands", kind: CapKind::SumMax(3.0) },
+    CapGroup { id: "pikes_per_wall", class: "Kingdom", field: "maxPikemenPerWall", kind: CapKind::SumMax(2.0) },
+    CapGroup { id: "knight_followers", class: "Knight", field: "_numAdditionalChargeFollowers", kind: CapKind::SumMax(4.0) },
+    CapGroup { id: "knight_archers", class: "Knight", field: "_maxArchers", kind: CapKind::SumMax(2.0) },
+    CapGroup { id: "knight_damage", class: "Knight", field: "_attackDamage", kind: CapKind::SumMax(3.0) },
+    CapGroup { id: "field_yield", class: "Farmland", field: "coinYield", kind: CapKind::SumMax(2.0) },
+    CapGroup { id: "blessed_yield", class: "Farmland", field: "_empowerExtraCoins", kind: CapKind::SumMax(2.0) },
+    CapGroup { id: "steed_reserve_chance", class: "Steed", field: "reserveProbability", kind: CapKind::SumMax(0.5) },
+    // Kingdom speeds, rates and ranges.
+    CapGroup { id: "archer_flee_range", class: "Archer", field: "fleeRange", kind: CapKind::MulFloor(0.45) },
+    CapGroup { id: "archer_walk_speed", class: "Archer", field: "walkSpeed", kind: CapKind::MulCeil(1.6) },
+    CapGroup { id: "archer_run_speed", class: "Archer", field: "runSpeed", kind: CapKind::MulCeil(1.6) },
+    CapGroup { id: "tower_range", class: "Archer", field: "towerShootRange", kind: CapKind::MulCeil(1.7) },
+    CapGroup { id: "farmer_farm_time", class: "Farmer", field: "_farmTime", kind: CapKind::MulFloor(0.55) },
+    CapGroup { id: "farmer_forage_time", class: "Farmer", field: "_forageTime", kind: CapKind::MulFloor(0.55) },
+    CapGroup { id: "worker_walk_speed", class: "Worker", field: "walkSpeed", kind: CapKind::MulCeil(1.75) },
+    CapGroup { id: "worker_run_speed", class: "Worker", field: "runSpeed", kind: CapKind::MulCeil(1.75) },
+    CapGroup { id: "worker_work_speed", class: "Worker", field: "workSpeedMultiplier", kind: CapKind::MulCeil(1.7) },
+    CapGroup { id: "wall_repair_rate", class: "Wall", field: "repairRate", kind: CapKind::MulCeil(2.25) },
+    CapGroup { id: "catapult_crank", class: "Catapult", field: "crankRate", kind: CapKind::MulCeil(1.7) },
+    CapGroup { id: "ballista_reload", class: "Ballista", field: "reloadWork", kind: CapKind::MulFloor(0.45) },
+    CapGroup { id: "knight_awareness", class: "Knight", field: "_awarenessRange", kind: CapKind::MulCeil(1.7) },
+    CapGroup { id: "knight_portal_damage", class: "Knight", field: "_portalDamage", kind: CapKind::MulCeil(3.0) },
+    CapGroup { id: "bomb_roll_speed", class: "Bomb", field: "perWorkerRollSpeed", kind: CapKind::MulCeil(1.7) },
+    CapGroup { id: "beggar_spot_range", class: "Beggar", field: "coinSpotRange", kind: CapKind::MulCeil(2.25) },
+    CapGroup { id: "beggar_walk_speed", class: "Beggar", field: "walkSpeed", kind: CapKind::MulCeil(1.75) },
+    CapGroup { id: "house_spawn_cooldown", class: "CitizenHousePayable", field: "_cooldownOfSpawning", kind: CapKind::MulFloor(0.45) },
+    // A monarch's steed, purse and item of power.
+    CapGroup { id: "steed_walk_stamina", class: "Steed", field: "walkStaminaRate", kind: CapKind::MulFloor(0.25) },
+    CapGroup { id: "steed_run_stamina", class: "Steed", field: "runStaminaRate", kind: CapKind::MulFloor(0.25) },
+    CapGroup { id: "steed_glide_stamina", class: "Steed", field: "glideStaminaRate", kind: CapKind::MulFloor(0.25) },
+    CapGroup { id: "steed_stand_stamina", class: "Steed", field: "standStaminaRate", kind: CapKind::MulFloor(0.1) },
+    CapGroup { id: "steed_rearing_cooldown", class: "Steed", field: "rearingCooldown", kind: CapKind::MulFloor(0.25) },
+    CapGroup { id: "steed_rearing_duration", class: "Steed", field: "rearingDuration", kind: CapKind::MulCeil(3.0) },
+    CapGroup { id: "steed_well_fed", class: "Steed", field: "wellFedDuration", kind: CapKind::MulCeil(4.0) },
+    CapGroup { id: "steed_eat_delay", class: "Steed", field: "eatDelay", kind: CapKind::MulFloor(0.25) },
+    CapGroup { id: "steed_eat_full_delay", class: "Steed", field: "eatFullStaminaDelay", kind: CapKind::MulFloor(0.25) },
+    CapGroup { id: "steed_tired_duration", class: "Steed", field: "tiredDuration", kind: CapKind::MulFloor(0.25) },
+    CapGroup { id: "steed_eat_duration", class: "Steed", field: "eatDuration", kind: CapKind::MulFloor(0.25) },
+    CapGroup { id: "steed_reserve_stamina", class: "Steed", field: "reserveStamina", kind: CapKind::MulCeil(3.0) },
+    CapGroup { id: "steed_ability_duration", class: "SteedAbility", field: "_duration", kind: CapKind::MulCeil(3.0) },
+    CapGroup { id: "steed_ability_cooldown", class: "SteedAbility", field: "_cooldown", kind: CapKind::MulFloor(0.25) },
+    CapGroup { id: "steed_ability_cost", class: "SteedAbility", field: "_staminaCost", kind: CapKind::MulFloor(0.2) },
+    CapGroup { id: "purse_cancel_delay", class: "Player", field: "timeBeforeCancel", kind: CapKind::MulCeil(4.0) },
+    CapGroup { id: "purse_coin_gap", class: "Player", field: "timeBetweenCoins", kind: CapKind::MulFloor(0.35) },
+    CapGroup { id: "purse_transaction_delay", class: "Player", field: "timeBeforeTransaction", kind: CapKind::MulFloor(0.35) },
+    CapGroup { id: "relic_cooldown", class: "ItemOfPower", field: "_itemCooldown", kind: CapKind::MulFloor(0.4) },
+    // The game clamps a purse at 1000 coins: no writ, at any seal, adds past that (runtime
+    // clamps the final value; offline the engine counts the additions).
+    CapGroup { id: "wallet_capacity", class: "Wallet", field: "TotalCapacity", kind: CapKind::ValueMax(1000.0) },
 ];
+
+/// Seals on a sealed generator, at its top seal (AUGMENTS §2.5): coins per day or night, and
+/// coins per island, from one writ for one monarch. Gem generators are never sealed.
+pub const SEAL_COINS_PER_DAY: u32 = 12;
+pub const SEAL_COINS_PER_ISLAND: u32 = 30;
+/// A sealed promote writ's cap at its top seal.
+pub const SEAL_PROMOTE_CAP: u32 = 6;
+/// Highest finite seal count a writ may print.
+pub const MAX_SEALS: u32 = 12;
 
 pub fn cap_group(id: &str) -> Option<&'static CapGroup> {
     CAP_GROUPS.iter().find(|c| c.id == id)
@@ -257,8 +357,8 @@ impl GateCond {
         })?;
         let banner = Banner::parse(b.trim()).ok_or_else(|| format!("unknown banner '{}' in gate", b.trim()))?;
         let min: u32 = n.trim().parse().map_err(|_| format!("bad count '{}' in gate", n.trim()))?;
-        if min == 0 || min > 7 {
-            return Err(format!("gate count {min} must be 1..=7"));
+        if min == 0 || min > 20 {
+            return Err(format!("gate count {min} must be 1..=20"));
         }
         Ok(GateCond::Banner { banner, min, personal })
     }
@@ -333,6 +433,77 @@ pub enum Effect {
     DraftRule { free_rerolls: u32, screen_size: Option<u32> },
 }
 
+/// How often a writ may be held (AUGMENTS §2.5 "Seals"). Drawing a held sealed writ again adds
+/// a seal and grows its effect; a unique writ leaves the pool once taken.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Seals {
+    /// Held once (the default): no duplicates for the whole crew.
+    Unique,
+    /// Up to `n` seals (2..=MAX_SEALS); seal `s` gives `s` times the printed effect.
+    Max(u32),
+    /// A standing writ: no last seal. Seal `k` adds `fade^(k-1)` of the printed effect, so the
+    /// effect climbs toward `1 / (1 - fade)` times the printed one and never gets there.
+    Endless { fade: f64 },
+}
+
+impl Seals {
+    pub fn max(self) -> Option<u32> {
+        match self {
+            Seals::Unique => Some(1),
+            Seals::Max(n) => Some(n),
+            Seals::Endless { .. } => None,
+        }
+    }
+    pub fn is_unique(self) -> bool {
+        self == Seals::Unique
+    }
+    pub fn is_endless(self) -> bool {
+        matches!(self, Seals::Endless { .. })
+    }
+    /// The effect at `s` seals, in printed effects (0 seals = 0).
+    pub fn strength(self, s: u32) -> f64 {
+        match self {
+            Seals::Unique | Seals::Max(_) => s as f64,
+            Seals::Endless { fade } => (1.0 - fade.powi(s as i32)) / (1.0 - fade),
+        }
+    }
+    /// The strength at the top seal, or the limit of a standing writ.
+    pub fn top_strength(self) -> f64 {
+        match self {
+            Seals::Unique => 1.0,
+            Seals::Max(n) => n as f64,
+            Seals::Endless { fade } => 1.0 / (1.0 - fade),
+        }
+    }
+    /// Weight of the `k`-th seal (1-based): the full weight for a unique or capped writ; for a
+    /// standing writ it fades with the effect, but never below 1, so every pick still raises the
+    /// director's power measure.
+    pub fn seal_weight(self, weight: u32, k: u32) -> u32 {
+        match self {
+            Seals::Endless { fade } if k > 1 && weight > 0 => ((weight as f64 * fade.powi(k as i32 - 1)).round() as u32).max(1),
+            _ => weight,
+        }
+    }
+    /// Sum of the weights of seals 1..=s.
+    pub fn total_weight(self, weight: u32, s: u32) -> u32 {
+        (1..=s).map(|k| self.seal_weight(weight, k)).sum()
+    }
+}
+
+/// One field write's contribution at `strength` printed effects: multipliers compound, additions
+/// add.
+pub fn contribution(w: &FieldWrite, strength: f64) -> f64 {
+    let v = match w.value {
+        FieldValue::Num(n) => n,
+        FieldValue::Bool(_) => return 0.0,
+    };
+    match w.op {
+        FieldOp::Mul => v.powf(strength),
+        FieldOp::Add => v * strength,
+        FieldOp::Set => 0.0,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Card {
     pub id: String,
@@ -354,10 +525,37 @@ pub struct Card {
     pub exclusive_group: Option<String>,
     pub multiplayer_only: bool,
     pub solo: Option<String>,
+    pub seals: Seals,
     pub effects: Vec<Effect>,
 }
 
 impl Card {
+    /// Every capped add/mul write (top level, window inner, deity fallback) with its group.
+    pub fn capped_writes(&self) -> Vec<(&'static CapGroup, &FieldWrite)> {
+        let mut out = Vec::new();
+        for w in self.all_writes() {
+            if w.op == FieldOp::Set {
+                continue;
+            }
+            if let Some(g) = w.cap.as_deref().and_then(cap_group) {
+                out.push((g, w));
+            }
+        }
+        out
+    }
+    /// Every field write the writ makes.
+    pub fn all_writes(&self) -> Vec<&FieldWrite> {
+        let mut v = Vec::new();
+        for e in &self.effects {
+            match e {
+                Effect::Field(w) => v.push(w),
+                Effect::Window { inner, .. } => v.extend(inner.iter()),
+                Effect::Deity { fallback, .. } => v.extend(fallback.iter()),
+                _ => {}
+            }
+        }
+        v
+    }
     pub fn has_tag(&self, t: Tag) -> bool {
         self.tags.contains(&t)
     }
@@ -503,7 +701,7 @@ impl<'a> Ctx<'a> {
 
 const CARD_KEYS: &[&str] = &[
     "id", "number", "name", "tier", "scope", "banner", "tags", "text", "set", "power_weight", "threat_tags", "gate",
-    "excludes", "exclusive_group", "multiplayer_only", "solo",
+    "excludes", "exclusive_group", "multiplayer_only", "solo", "seals", "fade",
 ];
 const FIELD_KEYS: &[&str] =
     &["verb", "class", "field", "value", "cap", "min", "max", "per_player_over", "per_player_add", "prefab", "reapply"];
@@ -577,6 +775,25 @@ pub fn parse_card(text: &str, fields: &FieldTable) -> Result<Card, Vec<Issue>> {
     }
     let multiplayer_only = cx.bool_opt(cs, "multiplayer_only").unwrap_or(false);
     let solo = cx.str_opt(cs, "solo");
+    let fade = cx.num_opt(cs, "fade");
+    let seals = match cs.get("seals") {
+        None => Seals::Unique,
+        Some(Value::Int(n)) if *n >= 2 && *n <= MAX_SEALS as i64 => Seals::Max(*n as u32),
+        Some(Value::Str(s)) if s == "endless" => {
+            let f = fade.unwrap_or(0.6);
+            if !(0.3..=0.9).contains(&f) {
+                cx.err(cs.line_of("fade"), "fade must be 0.3..=0.9");
+            }
+            Seals::Endless { fade: f }
+        }
+        Some(_) => {
+            cx.err(cs.line_of("seals"), format!("seals: a whole number 2..={MAX_SEALS}, or \"endless\""));
+            Seals::Unique
+        }
+    };
+    if fade.is_some() && !seals.is_endless() {
+        cx.err(cs.line_of("fade"), "fade goes with seals = \"endless\" only");
+    }
 
     // ---- effect sections
     let mut tops: BTreeMap<u32, &Section> = BTreeMap::new();
@@ -664,6 +881,10 @@ pub fn parse_card(text: &str, fields: &FieldTable) -> Result<Card, Vec<Issue>> {
     if let Some(sc) = scope {
         check_scope(&mut cx, cs.line, sc, &effects);
     }
+    if !seals.is_unique() {
+        let line = cs.line_of("seals");
+        check_seals(&mut cx, line, seals, tier_v, &tags, &excludes, exclusive_group.is_some(), multiplayer_only, &effects);
+    }
     let power_weight = weight_file.unwrap_or(tier_v.default_weight());
     let threat_tags = if cs.get("threat_tags").is_some() {
         threat_file
@@ -700,8 +921,88 @@ pub fn parse_card(text: &str, fields: &FieldTable) -> Result<Card, Vec<Issue>> {
         exclusive_group,
         multiplayer_only,
         solo,
+        seals,
         effects,
     })
+}
+
+/// What a sealed writ may do (AUGMENTS §2.5 "Seals"): grow numbers that have a cap group, coin
+/// generators and promote caps within the seal limits, free rerolls up to 2. Switches (bools,
+/// deities, screen size, bonus screens, blessed fields) never stack, nor do Crowns, Greedmarks
+/// (they repeat by rule, once per island) or gem generators.
+#[allow(clippy::too_many_arguments)]
+fn check_seals(cx: &mut Ctx, line: usize, seals: Seals, tier: Tier, tags: &[Tag], excludes: &[String], group: bool, mp_only: bool, effects: &[Effect]) {
+    let endless = seals.is_endless();
+    let top = seals.top_strength();
+    let top_n = seals.max().unwrap_or(0);
+    match tier {
+        Tier::Crown => cx.err(line, "a Crown is one of a kind: no seals"),
+        Tier::Greedmark => cx.err(line, "a Greedmark repeats by rule (once per island): no seals"),
+        _ => {}
+    }
+    if endless && (tags.contains(&Tag::Loud) || !excludes.is_empty() || group || mp_only) {
+        cx.err(line, "a standing (endless) writ must always be offerable: no loud tag, excludes, exclusive_group or multiplayer_only");
+    }
+    let check_write = |cx: &mut Ctx, w: &FieldWrite| {
+        if w.op == FieldOp::Set {
+            cx.err(line, format!("{}.{}: field_set is a switch and does not stack; a sealed writ grows numbers only", w.class, w.field));
+            return;
+        }
+        let Some(g) = w.cap.as_deref().and_then(cap_group) else {
+            cx.err(line, format!("{}.{}: a sealed writ's writes each need a cap group (where the game would break)", w.class, w.field));
+            return;
+        };
+        let at_top = contribution(w, top);
+        if !g.kind.within(at_top) {
+            cx.err(
+                line,
+                format!("{}.{}: at its top seal the writ alone gives {at_top:.3}, past cap group '{}' ({:.3}): lower the value or the seals", w.class, w.field, g.id, g.kind.bound()),
+            );
+        }
+    };
+    for e in effects {
+        match e {
+            Effect::Field(w) => check_write(cx, w),
+            Effect::Window { inner, .. } => inner.iter().for_each(|w| check_write(cx, w)),
+            Effect::Deity { .. } => cx.err(line, "a deity effect is a switch: no seals"),
+            Effect::Director(_) => {}
+            Effect::DraftRule { free_rerolls, screen_size } => {
+                if endless {
+                    cx.err(line, "draft_rule counts whole rerolls: seals must be a number, not endless");
+                }
+                if screen_size.is_some() {
+                    cx.err(line, "screen_size is a maximum, not a sum: no seals");
+                }
+                if free_rerolls * top_n.max(1) > 2 {
+                    cx.err(line, "free_rerolls × seals must be at most 2");
+                }
+            }
+            Effect::OnEvent(o) => match &o.action {
+                Action::SpawnCurrency { currency, amount, cap, cap_per, .. } => {
+                    if endless {
+                        cx.err(line, "a generator pays whole coins: seals must be a number, not endless");
+                    }
+                    if *currency == Currency::Gem {
+                        cx.err(line, "gems stay scarce: a gem generator has no seals");
+                    }
+                    let limit = if *cap_per == CapPer::Island { SEAL_COINS_PER_ISLAND } else { SEAL_COINS_PER_DAY };
+                    if cap * top_n > limit || amount * top_n > limit {
+                        cx.err(line, format!("at its top seal this generator pays up to {} coins a {}; the seal limit is {limit}", cap * top_n, cap_per.name()));
+                    }
+                }
+                Action::Promote { cap, .. } => {
+                    if endless {
+                        cx.err(line, "promote caps are whole recruits: seals must be a number, not endless");
+                    }
+                    if cap * top_n > SEAL_PROMOTE_CAP {
+                        cx.err(line, format!("at its top seal this promote cap is {}; the limit is {SEAL_PROMOTE_CAP}", cap * top_n));
+                    }
+                }
+                Action::EmpowerFarmland { .. } => cx.err(line, "empower_farmland blesses one field: no seals"),
+                Action::OpenScreen { .. } => cx.err(line, "bonus screens do not stack: no seals"),
+            },
+        }
+    }
 }
 
 /// `effect_3` -> (3, None); `effect_3_inner` -> (3, Some(("inner", 1))); `effect_3_fallback_2` -> (3, Some(("fallback", 2))).
@@ -893,14 +1194,24 @@ fn parse_field(cx: &mut Ctx, sec: &Section) -> Option<FieldWrite> {
                 }
                 let ok = match g.kind {
                     CapKind::SumMax(_) | CapKind::ValueMax(_) => op == FieldOp::Add,
-                    CapKind::MulFloor(_) => op == FieldOp::Mul,
+                    CapKind::MulFloor(_) | CapKind::MulCeil(_) => op == FieldOp::Mul,
                 };
                 if !ok {
                     cx.err(sec.line_of("cap"), format!("cap group '{c}' does not fit {}", op.name()));
                 }
+                if let FieldValue::Num(n) = value {
+                    let wrong_way = match g.kind {
+                        CapKind::MulFloor(_) => n >= 1.0,
+                        CapKind::MulCeil(_) => n <= 1.0,
+                        _ => false,
+                    };
+                    if ok && wrong_way {
+                        cx.err(vline, format!("cap group '{c}' bounds the multiplier on the other side: value {n} moves away from it"));
+                    }
+                }
             }
         }
-    } else if let Some(g) = CAP_GROUPS.iter().find(|g| g.class == class && g.field == field) {
+    } else if let Some(g) = CAP_GROUPS.iter().find(|g| g.class == class && g.field == field).filter(|_| op != FieldOp::Set) {
         cx.err(sec.line, format!("{class}.{field} is capped from all sources: add cap = \"{}\"", g.id));
     }
     let min = cx.num_opt(sec, "min");
@@ -1179,6 +1490,141 @@ cap = "archer_cooldown"
 "#;
 
     #[test]
+    fn seals_parse_and_scale() {
+        let two = FIELD.replace("set = \"later\"", "set = \"later\"\nseals = 2");
+        let c = parse_card(&two, &ft()).unwrap();
+        assert_eq!(c.seals, Seals::Max(2));
+        assert_eq!((c.seals.strength(2), c.seals.top_strength()), (2.0, 2.0));
+        assert_eq!(c.seals.total_weight(3, 2), 6);
+        let e = parse_card(&FIELD.replace("set = \"later\"", "set = \"later\"\nseals = \"endless\"\nfade = 0.5").replace("0.15", "0.1"), &ft()).unwrap();
+        assert_eq!(e.seals, Seals::Endless { fade: 0.5 });
+        assert!((e.seals.top_strength() - 2.0).abs() < 1e-12);
+        assert!((e.seals.strength(3) - 1.75).abs() < 1e-12);
+        assert_eq!(parse_card(FIELD, &ft()).unwrap().seals, Seals::Unique);
+        expect_err(&FIELD.replace("set = \"later\"", "set = \"later\"\nseals = 1"), "seals: a whole number 2..=12");
+        expect_err(&FIELD.replace("set = \"later\"", "set = \"later\"\nseals = 13"), "seals: a whole number 2..=12");
+        expect_err(&FIELD.replace("set = \"later\"", "set = \"later\"\nfade = 0.5"), "fade goes with seals");
+        expect_err(&FIELD.replace("set = \"later\"", "set = \"later\"\nseals = \"endless\"\nfade = 0.95"), "fade must be 0.3..=0.9");
+    }
+
+    #[test]
+    fn seals_respect_cap_groups() {
+        // 0.15 × 3 = 0.45 is past archer_cooldown's 0.35; 0.15 × 2 fits.
+        expect_err(&FIELD.replace("set = \"later\"", "set = \"later\"\nseals = 3"), "past cap group 'archer_cooldown'");
+        // A standing writ at its limit: 0.15 / (1 - 0.6) = 0.375, past 0.35.
+        expect_err(&FIELD.replace("set = \"later\"", "set = \"later\"\nseals = \"endless\""), "past cap group 'archer_cooldown'");
+        // A sealed write needs a cap group.
+        let p = FIELD
+            .replace("set = \"later\"", "set = \"later\"\nseals = 2")
+            .replace("class = \"Archer\"", "class = \"Steed\"")
+            .replace("_cooldownReduction", "walkSpeed")
+            .replace("field_add", "field_mul")
+            .replace("0.15", "1.1")
+            .replace("scope = \"kingdom\"", "scope = \"personal\"")
+            .replace("banner = \"yew\"", "banner = \"saddle\"")
+            .replace("cap = \"archer_cooldown\"\n", "");
+        expect_err(&p, "each need a cap group");
+        // A multiplier that moves away from its group's bound.
+        let w = FIELD
+            .replace("class = \"Archer\"", "class = \"Beggar\"")
+            .replace("_cooldownReduction", "walkSpeed")
+            .replace("field_add", "field_mul")
+            .replace("0.15", "0.9")
+            .replace("archer_cooldown", "beggar_walk_speed");
+        expect_err(&w, "on the other side");
+        assert!(parse_card(&w.replace("0.9", "1.2"), &ft()).is_ok());
+        expect_err(&w.replace("0.9", "1.2").replace("set = \"later\"", "set = \"later\"\nseals = 4"), "past cap group 'beggar_walk_speed'");
+    }
+
+    #[test]
+    fn switches_and_special_tiers_never_seal() {
+        let set = r#"
+[card]
+id = "s"
+name = "S"
+tier = "gem"
+scope = "kingdom"
+banner = "yew"
+text = "x"
+seals = 2
+
+[effect_1]
+verb = "field_set"
+class = "Arrow"
+field = "canBounce"
+value = true
+"#;
+        expect_err(set, "field_set is a switch");
+        let crown = FIELD.replace("tier = \"copper\"", "tier = \"crown\"").replace("set = \"later\"", "set = \"later\"\nseals = 2");
+        expect_err(&crown, "a Crown is one of a kind");
+        let gm = r#"
+[card]
+id = "g"
+name = "G"
+tier = "greedmark"
+scope = "kingdom"
+text = "x"
+seals = 2
+
+[effect_1]
+verb = "director_event"
+kind = "forced_surge"
+"#;
+        expect_err(gm, "a Greedmark repeats by rule");
+        let gen = r#"
+[card]
+id = "c"
+name = "C"
+tier = "copper"
+scope = "area"
+banner = "sheaf"
+text = "x"
+seals = 3
+
+[effect_1]
+verb = "on_event"
+event = "day_start"
+action = "spawn_currency"
+currency = "coin"
+amount = 1
+cap = 5
+cap_per = "day"
+cap_per_player = true
+"#;
+        expect_err(gen, "the seal limit is 12");
+        assert!(parse_card(&gen.replace("cap = 5", "cap = 4"), &ft()).is_ok());
+        expect_err(&gen.replace("currency = \"coin\"", "currency = \"gem\""), "gems stay scarce");
+        expect_err(&gen.replace("seals = 3", "seals = \"endless\""), "not endless");
+        let rule = r#"
+[card]
+id = "r"
+name = "R"
+tier = "copper"
+scope = "personal"
+tags = "meta"
+text = "x"
+seals = 3
+
+[effect_1]
+verb = "draft_rule"
+free_rerolls = 1
+"#;
+        expect_err(rule, "free_rerolls × seals must be at most 2");
+        assert!(parse_card(&rule.replace("seals = 3", "seals = 2"), &ft()).is_ok());
+        expect_err(&rule.replace("free_rerolls = 1", "screen_size = 4").replace("seals = 3", "seals = 2"), "screen_size is a maximum");
+        // A standing writ must always be offerable.
+        let st = FIELD.replace("0.15", "0.1").replace("set = \"later\"", "set = \"later\"\nseals = \"endless\"\nfade = 0.5\nexcludes = \"other\"");
+        expect_err(&st, "must always be offerable");
+    }
+
+    #[test]
+    fn field_set_on_a_capped_field_needs_no_cap() {
+        // A switch overrides the value; it is not a stacking source.
+        let s = FIELD.replace("field = \"_cooldownReduction\"", "field = \"fleeRange\"").replace("field_add", "field_set").replace("0.15", "0").replace("cap = \"archer_cooldown\"\n", "");
+        assert!(parse_card(&s, &ft()).is_ok(), "{:?}", parse_card(&s, &ft()).err());
+    }
+
+    #[test]
     fn caps_are_checked() {
         assert!(parse_card(FIELD, &ft()).is_ok());
         expect_err(&FIELD.replace("cap = \"archer_cooldown\"\n", ""), "capped from all sources");
@@ -1191,8 +1637,8 @@ cap = "archer_cooldown"
     fn scope_sides_are_checked() {
         expect_err(&FIELD.replace("scope = \"kingdom\"", "scope = \"personal\""), "a personal writ writes owner-side fields only");
         let p = FIELD
-            .replace("class = \"Archer\"", "class = \"Player\"")
-            .replace("_cooldownReduction", "timeBetweenCoins")
+            .replace("class = \"Archer\"", "class = \"Steed\"")
+            .replace("_cooldownReduction", "walkSpeed")
             .replace("cap = \"archer_cooldown\"\n", "");
         expect_err(&p, "a kingdom or area writ cannot write it");
         assert!(parse_card(&p.replace("scope = \"kingdom\"", "scope = \"personal\""), &ft()).is_ok());
@@ -1210,7 +1656,7 @@ cap = "archer_cooldown"
         expect_err(&FIELD.replace("tier = \"copper\"", "tier = \"copper\"\ngate = \"yew>=3\""), "only Crown writs carry a gate");
         expect_err(&crown.replace("statue:archer", "statue:dragon"), "unknown deity 'dragon'");
         expect_err(&crown.replace("yew>=3", "yew>3"), "bad gate condition");
-        expect_err(&crown.replace("yew>=3", "yew>=0"), "must be 1..=7");
+        expect_err(&crown.replace("yew>=3", "yew>=0"), "must be 1..=20");
         assert_eq!(
             Gate::parse("personal:saddle>=3").unwrap().any,
             vec![GateCond::Banner { banner: Banner::Saddle, min: 3, personal: true }]

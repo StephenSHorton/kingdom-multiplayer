@@ -18,6 +18,7 @@ class = "BeggarCamp"
 field = "maxBeggars"
 value = 2
 reapply = "OnEnable"
+cap = "camp_size"
 
 [effect_2]
 verb = "field_mul"

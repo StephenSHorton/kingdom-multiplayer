@@ -114,7 +114,6 @@ pub fn crown_chance(island: u32) -> f64 {
 #[derive(Clone, Debug)]
 pub struct Rules {
     pub screen_size: usize,
-    pub hand_cap: usize,
     pub free_rerolls: u32,
     /// Paid reroll prices in order; past the end each further reroll costs 2 more.
     pub reroll_prices: Vec<u32>,
@@ -138,7 +137,6 @@ impl Default for Rules {
     fn default() -> Rules {
         Rules {
             screen_size: 3,
-            hand_cap: 7,
             free_rerolls: 1,
             reroll_prices: vec![2, 3, 5],
             pity_per_copper: 0.10,

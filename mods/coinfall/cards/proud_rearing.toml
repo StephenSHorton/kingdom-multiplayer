@@ -8,6 +8,8 @@ scope = "personal"
 banner = "saddle"
 text = "Your steed's rear lasts longer."
 set = "launch"
+seals = "endless"
+fade = 0.6
 
 [effect_1]
 verb = "field_mul"
@@ -15,3 +17,4 @@ class = "Steed"
 field = "rearingDuration"
 value = 1.5
 reapply = "Player.Ride"
+cap = "steed_rearing_duration"

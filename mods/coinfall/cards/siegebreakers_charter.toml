@@ -24,3 +24,4 @@ class = "Knight"
 field = "_portalDamage"
 value = 1.25
 reapply = ["OnEnable", "Character.Promote"]
+cap = "knight_portal_damage"

@@ -8,6 +8,8 @@ scope = "kingdom"
 banner = "bounty"
 text = "Bombs roll faster to the portal."
 set = "launch"
+seals = "endless"
+fade = 0.5
 
 [effect_1]
 verb = "field_mul"
@@ -15,3 +17,4 @@ class = "Bomb"
 field = "perWorkerRollSpeed"
 value = 1.3
 reapply = ["OnEnable"]
+cap = "bomb_roll_speed"

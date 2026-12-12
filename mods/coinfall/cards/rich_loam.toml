@@ -8,6 +8,7 @@ scope = "kingdom"
 banner = "sheaf"
 text = "Blessed fields pay one coin more."
 set = "launch"
+seals = 2
 
 [effect_1]
 verb = "field_add"
@@ -16,3 +17,4 @@ field = "_empowerExtraCoins"
 value = 1
 reapply = ["OnEnable"]
 prefab = "Holder.farmlandPrefab"
+cap = "blessed_yield"

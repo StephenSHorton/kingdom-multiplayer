@@ -8,6 +8,7 @@ scope = "kingdom"
 banner = "yew"
 text = "More perfect shots."
 set = "launch"
+seals = 2
 
 [effect_1]
 verb = "field_add"

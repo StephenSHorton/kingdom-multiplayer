@@ -8,6 +8,7 @@ scope = "area"
 banner = "bastion"
 text = "At dusk, a coin for the night's repairs falls at your feet."
 set = "launch"
+seals = 3
 
 [effect_1]
 verb = "on_event"
