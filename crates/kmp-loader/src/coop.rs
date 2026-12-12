@@ -112,6 +112,8 @@ pub(crate) struct Net {
     go_out: Option<(u16, u64)>,
     /// Started by the second copy's auto-join.
     pub auto: bool,
+    /// Content packs: the host's offer and transfers, or the joiner's download (packnet.rs).
+    pub(crate) packs: crate::packnet::Side,
 }
 
 pub(crate) static NET: Mutex<Option<Net>> = Mutex::new(None);
@@ -218,6 +220,12 @@ fn pump_session(n: &mut Net) {
                         // R7: logged and shown, never refused (the mismatch policy is open).
                         let line = crate::modnet::on_peer_joined(peer, &name, &mods);
                         push_event(n, line);
+                        // Content packs: offer ours; the peer joins the game once they match.
+                        let outs = match &mut n.packs {
+                            crate::packnet::Side::Host(ps) => ps.joined(peer, now),
+                            _ => vec![],
+                        };
+                        apply_packs_host(n, outs);
                     }
                     HostEvent::PeerLeft { peer, reason } => {
                         // The game-side teardown runs on the main thread (nplayer process_leaves);
@@ -228,6 +236,9 @@ fn pump_session(n: &mut Net) {
                         }
                         n.inbox.retain(|(from, _, _)| peer_of(*from) != Some(peer));
                         crate::modnet::on_peer_left(peer);
+                        if let crate::packnet::Side::Host(ps) = &mut n.packs {
+                            ps.left(peer);
+                        }
                         push_event(n, format!("peer {peer} left (slot {slot:?}): {reason:?}"));
                     }
                     HostEvent::Message { from, kind, payload } if kind == kmp_net::kind::GAME && !payload.is_empty() => {
@@ -238,6 +249,11 @@ fn pump_session(n: &mut Net) {
                         let ch = payload[0] as i32;
                         let data = payload[1..].to_vec();
                         if !n.accepted.contains(&from) {
+                            if data == [STEAM_CONNECT] && !n.packs.host_ready(from) {
+                                n.np.st.dropped_before_admit += 1;
+                                push_event(n, format!("peer {from}: STEAM_CONNECT before its content packs matched, dropped"));
+                                continue;
+                            }
                             if data == [STEAM_CONNECT] {
                                 // Steam would raise P2PSessionRequest_t here; the packet itself
                                 // only opens the session. The first peer takes the game's
@@ -277,6 +293,14 @@ fn pump_session(n: &mut Net) {
                         }
                         n.inbox.push_back((fake_user(from), ch, data));
                     }
+                    HostEvent::Message { from, kind, payload } if kind == kmp_net::kind::MOD_RELIABLE && is_packs_msg(&payload) => {
+                        let body = kmp_net::wire::decode_mod_msg(&payload).map(|(_, b)| b.to_vec()).unwrap_or_default();
+                        let outs = match &mut n.packs {
+                            crate::packnet::Side::Host(ps) => ps.message(from, &body, now),
+                            _ => vec![],
+                        };
+                        apply_packs_host(n, outs);
+                    }
                     HostEvent::Message { from, kind, payload } if kind == kmp_net::kind::MOD_RELIABLE || kind == kmp_net::kind::MOD_STATE => crate::modnet::on_message(from, kind, &payload),
                     HostEvent::Message { from, kind, .. } => push_event(n, format!("peer {from}: unexpected kind {kind}")),
                     HostEvent::HandshakeRejected { conn, reason, name, detail } => {
@@ -293,6 +317,11 @@ fn pump_session(n: &mut Net) {
                     }
                 }
             }
+            let outs = match &mut n.packs {
+                crate::packnet::Side::Host(ps) => ps.pump(now),
+                _ => vec![],
+            };
+            apply_packs_host(n, outs);
         }
         Sess::Client(c) => {
             let evs = c.tick(now);
@@ -329,6 +358,14 @@ fn pump_session(n: &mut Net) {
                         capture(false, from, ch, &data, "");
                         n.inbox.push_back((from, ch, data));
                     }
+                    ClientEvent::Message { kind, payload, .. } if kind == kmp_net::kind::MOD_RELIABLE && is_packs_msg(&payload) => {
+                        let body = kmp_net::wire::decode_mod_msg(&payload).map(|(_, b)| b.to_vec()).unwrap_or_default();
+                        let outs = match &mut n.packs {
+                            crate::packnet::Side::Client(pc) => pc.message(&body, now),
+                            _ => vec![],
+                        };
+                        send_packs_client(n, outs);
+                    }
                     ClientEvent::Message { origin, kind, payload } if kind == kmp_net::kind::MOD_RELIABLE || kind == kmp_net::kind::MOD_STATE => crate::modnet::on_message(origin, kind, &payload),
                     ClientEvent::Message { kind, .. } => push_event(n, format!("unexpected kind {kind}")),
                     ClientEvent::Violation(v) => {
@@ -337,6 +374,49 @@ fn pump_session(n: &mut Net) {
                     }
                     ClientEvent::Disconnected(r) => push_event(n, format!("disconnected: {r:?}")),
                 }
+            }
+        }
+    }
+}
+
+fn is_packs_msg(payload: &[u8]) -> bool {
+    kmp_net::wire::decode_mod_msg(payload).is_ok_and(|(id, _)| id == crate::packnet::CHANNEL)
+}
+
+/// Host, network thread: carries out what the pack sync asks (sends, refusals, logs).
+fn apply_packs_host(n: &mut Net, outs: Vec<crate::packnet::HostOut>) {
+    use crate::packnet::HostOut;
+    for o in outs {
+        match o {
+            HostOut::Send(peer, body) => {
+                let payload = kmp_net::wire::encode_mod_msg(crate::packnet::CHANNEL, &body);
+                if let Sess::Host(h) = &mut n.sess {
+                    if h.send(Target::One(peer), kmp_net::kind::MOD_RELIABLE, &payload).is_err() {
+                        n.stats.send_errors += 1;
+                    }
+                }
+            }
+            HostOut::Kick(peer, diff, why) => {
+                let detail = diff.encode();
+                let name = n.peers_seen.get(&peer).cloned().unwrap_or_default();
+                let line = crate::modnet::on_refused_joiner(&name, &detail);
+                push_event(n, format!("peer {peer}: {line}: {why}"));
+                if let Sess::Host(h) = &mut n.sess {
+                    let _ = h.kick(peer, kmp_net::RejectReason::ModsMismatch, &detail);
+                }
+            }
+            HostOut::Ready(peer, line) => push_event(n, format!("peer {peer}: {line}")),
+        }
+    }
+}
+
+/// Client: sends pack-sync bodies to the host.
+pub(crate) fn send_packs_client(n: &mut Net, outs: Vec<Vec<u8>>) {
+    for body in outs {
+        let payload = kmp_net::wire::encode_mod_msg(crate::packnet::CHANNEL, &body);
+        if let Sess::Client(c) = &mut n.sess {
+            if c.send(kmp_net::kind::MOD_RELIABLE, &payload).is_err() {
+                n.stats.send_errors += 1;
             }
         }
     }
@@ -1346,6 +1426,7 @@ fn cmd_invoke(req: &Json) -> Json {
 pub(crate) fn session_closed() {
     ACTIVE.store(false, Ordering::Release);
     crate::modnet::reset();
+    crate::content::clear_session();
     CLIENT.store(false, Ordering::Release);
     // The host's routing flags are cleared by the leave path only after our own "peer left"
     // event; a session ended any other way (the game's heartbeat timeout -> LeaveLobby) left them
@@ -1363,6 +1444,12 @@ pub(crate) fn lobby_entered() -> bool {
 pub(crate) fn start_session(sess: Sess, port: u16) {
     LOBBY_ENTERED.store(false, Ordering::Release);
     crate::modnet::reset();
+    crate::content::clear_session();
+    // Read before the session lock: these read the content registry.
+    let packs = match &sess {
+        Sess::Host(_) => crate::packnet::Side::host(),
+        Sess::Client(_) => crate::packnet::Side::client(),
+    };
     CLIENT.store(matches!(sess, Sess::Client(_)), Ordering::Release);
     let mut g = lock(&NET);
     *g = Some(Net {
@@ -1384,6 +1471,7 @@ pub(crate) fn start_session(sess: Sess, port: u16) {
         go: false,
         go_out: None,
         auto: false,
+        packs,
     });
     drop(g);
     cap_open();
@@ -1698,7 +1786,7 @@ unsafe fn tick_client(rt: &Runtime) {
     if LOBBY_ENTERED.load(Ordering::Acquire) {
         return;
     }
-    let ready = lock(&NET).as_ref().map(|n| matches!(n.sess, Sess::Client(_)) && lobby_enter_ready(n.welcomed, n.need_go, n.go)).unwrap_or(false);
+    let ready = lock(&NET).as_ref().map(|n| matches!(n.sess, Sess::Client(_)) && lobby_enter_ready(n.welcomed && n.packs.client_ready(), n.need_go, n.go)).unwrap_or(false);
     if !ready {
         return;
     }
@@ -1722,7 +1810,7 @@ static HOLD_LOGGED: AtomicU64 = AtomicU64::new(0);
 unsafe fn tick_go(rt: &Runtime) {
     let snapshot = lock(&NET).as_ref().and_then(|n| match &n.sess {
         Sess::Host(h) => {
-            let waiting: Vec<u16> = h.peers().iter().map(|p| p.peer).filter(|p| !n.np.slots.contains_key(p) && !n.accepted.contains(p)).collect();
+            let waiting: Vec<u16> = h.peers().iter().map(|p| p.peer).filter(|p| !n.np.slots.contains_key(p) && !n.accepted.contains(p) && n.packs.host_ready(*p)).collect();
             let busy = n.np.joining.is_some() || !n.np.admit_queue.is_empty() || !n.pending_accept.is_empty();
             Some((waiting, busy, n.go_out))
         }
@@ -2009,6 +2097,7 @@ fn cmd_net(_: &Json) -> Json {
         j.set("lobby_entered", LOBBY_ENTERED.load(Ordering::Relaxed));
         j.set("local", local_json(n));
         j.set("np", crate::nplayer::net_json(n));
+        j.set("packs", n.packs.status_json());
     }
     j
 }
@@ -2102,6 +2191,7 @@ pub unsafe fn tick(rt: &Runtime) {
         if host {
             tick_host(rt);
         } else {
+            crate::packnet::tick_client();
             tick_client(rt);
             crate::nplayer::tick_client(rt);
         }

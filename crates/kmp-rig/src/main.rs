@@ -1,6 +1,6 @@
 //! kmp-rig: runs several Kingdom Two Crowns instances on one PC to test clients.
 //!
-//!   kmp-rig launch --count N [--base-port 47100] [--ttl 900] [--fps N] [--min-free-gb 12] [--dll <version.dll>] [--max-players N] [--extra-toml <file>]
+//!   kmp-rig launch --count N [--base-port 47100] [--ttl 900] [--fps N] [--min-free-gb 12] [--dll <version.dll>] [--max-players N] [--extra-toml <file>] [--packs <i>:<pack folder>,...]
 //!   kmp-rig status
 //!   kmp-rig cmd <i> '<json>'          e.g. kmp-rig cmd 0 '{"cmd":"status"}'
 //!   kmp-rig logs <i> [--player] [--tail N]
@@ -71,7 +71,7 @@ fn main() {
         Some("shot") => cmd_shot(&args[1..]),
         Some("mcp") => mcp::run(&args[1..]),
         _ => {
-            eprintln!("usage: kmp-rig launch --count N [--base-port P] [--ttl S] [--fps N] [--min-free-gb G] [--dll PATH] [--max-players N] [--extra-toml FILE] [--foreground]\n       kmp-rig status | cmd <i> <json> | logs <i> [--player] [--tail N] | shot <i> | kill | mcp [--allow-raw]");
+            eprintln!("usage: kmp-rig launch --count N [--base-port P] [--ttl S] [--fps N] [--min-free-gb G] [--dll PATH] [--max-players N] [--extra-toml FILE] [--packs I:DIR,...] [--foreground]\n       kmp-rig status | cmd <i> <json> | logs <i> [--player] [--tail N] | shot <i> | kill | mcp [--allow-raw]");
             2
         }
     };
@@ -117,6 +117,49 @@ struct LaunchOpts {
     /// `[mods] <id> = false` per instance (`--mods-off 1:riders,2:counter`): peers with different
     /// mod lists, for the handshake's mods log (R7).
     mods_off: Vec<(usize, String)>,
+    /// Content packs copied into one instance's `<home>/packs/<folder>` before it boots
+    /// (`--packs 0:C:/path/packs/steeds-extra`), so peers run different pack sets (the host sends
+    /// its packs to joiners). Never the `KMP_PACKS` environment, which every instance shares.
+    packs: Vec<(usize, PathBuf)>,
+}
+
+fn parse_packs(v: Option<&str>) -> Result<Vec<(usize, PathBuf)>, String> {
+    let mut out = Vec::new();
+    for e in v.unwrap_or("").split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let (i, dir) = e.split_once(':').ok_or_else(|| format!("bad --packs entry '{e}' (want <instance>:<pack folder>)"))?;
+        let i = i.trim().parse::<usize>().map_err(|_| format!("bad --packs instance in '{e}'"))?;
+        let p = std::fs::canonicalize(dir.trim()).map_err(|err| format!("--packs {dir}: {err}"))?;
+        if !p.join("mod.toml").is_file() {
+            return Err(format!("--packs {}: no mod.toml (not a pack folder)", p.display()));
+        }
+        out.push((i, p));
+    }
+    Ok(out)
+}
+
+/// Copies a pack folder (files and one level of subfolders, as the pack layout allows).
+fn copy_pack(src: &Path, dst: &Path) -> std::io::Result<usize> {
+    let _ = std::fs::remove_dir_all(dst);
+    std::fs::create_dir_all(dst)?;
+    let mut n = 0;
+    for e in std::fs::read_dir(src)? {
+        let e = e?;
+        let t = e.file_type()?;
+        if t.is_dir() {
+            std::fs::create_dir_all(dst.join(e.file_name()))?;
+            for e2 in std::fs::read_dir(e.path())? {
+                let e2 = e2?;
+                if e2.file_type()?.is_file() {
+                    std::fs::copy(e2.path(), dst.join(e.file_name()).join(e2.file_name()))?;
+                    n += 1;
+                }
+            }
+        } else if t.is_file() {
+            std::fs::copy(e.path(), dst.join(e.file_name()))?;
+            n += 1;
+        }
+    }
+    Ok(n)
 }
 
 fn parse_mods_off(v: Option<&str>) -> Result<Vec<(usize, String)>, String> {
@@ -155,6 +198,7 @@ fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
         second_copy: parse_list(opt(args, "--second-copy"), "--second-copy")?,
         local_ports: parse_list(opt(args, "--local-ports"), "--local-ports")?,
         mods_off: parse_mods_off(opt(args, "--mods-off"))?,
+        packs: parse_packs(opt(args, "--packs"))?,
         extra_toml: match opt(args, "--extra-toml") {
             Some(p) => {
                 let p = std::fs::canonicalize(p).map_err(|e| format!("--extra-toml {p}: {e}"))?;
@@ -195,6 +239,9 @@ fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
     if let Some((i, _)) = o.mods_off.iter().find(|(i, _)| *i >= o.count) {
         return Err(format!("--mods-off {i}: no such instance (count {})", o.count));
     }
+    if let Some((i, _)) = o.packs.iter().find(|(i, _)| *i >= o.count) {
+        return Err(format!("--packs {i}: no such instance (count {})", o.count));
+    }
     Ok(o)
 }
 
@@ -233,6 +280,10 @@ fn launch_args(o: &LaunchOpts, run: &Path) -> Vec<String> {
     if !o.mods_off.is_empty() {
         v.push("--mods-off".into());
         v.push(o.mods_off.iter().map(|(i, id)| format!("{i}:{id}")).collect::<Vec<_>>().join(","));
+    }
+    if !o.packs.is_empty() {
+        v.push("--packs".into());
+        v.push(o.packs.iter().map(|(i, p)| format!("{i}:{}", p.display())).collect::<Vec<_>>().join(","));
     }
     if let Some(t) = &o.extra_toml {
         v.push("--extra-toml".into());
@@ -623,6 +674,13 @@ fn supervise(o: &LaunchOpts, run: &Path) -> i32 {
         }
         let second = o.second_copy.contains(&k);
         let _ = std::fs::write(home.join("kmp.toml"), toml);
+        for (_, src) in o.packs.iter().filter(|(i, _)| *i == k) {
+            let name = src.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+            match copy_pack(src, &home.join("packs").join(&name)) {
+                Ok(n) => log.say(&format!("i{k}: pack {} copied into its home/packs ({n} files)", src.display())),
+                Err(e) => log.say(&format!("i{k}: pack {}: copy failed: {e}", src.display())),
+            }
+        }
         let port = o.base_port + k as u16;
         let profile = format!("{}{k}", o.profile_prefix);
         let pos = format!("{},{}", 40 + k * 520, 40 + k * 80);
@@ -1064,9 +1122,26 @@ mod tests {
         let back = parse_launch(&launch_args(&o, Path::new("x"))[1..]).unwrap();
         assert_eq!(back.mods_off, o.mods_off);
         assert!(parse_launch(&args("--count 2")).unwrap().mods_off.is_empty());
+        assert!(parse_launch(&args("--count 2")).unwrap().packs.is_empty());
         assert!(parse_launch(&args("--count 2 --mods-off 2:riders")).is_err());
         assert!(parse_launch(&args("--count 2 --mods-off riders")).is_err());
         assert!(parse_launch(&args("--count 2 --mods-off 1:a=b")).is_err());
+    }
+
+    #[test]
+    fn packs_parse_and_round_trip_to_the_supervisor() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/steeds-extra");
+        let o = parse_launch(&args(&format!("--count 2 --packs 0:{}", pack.display()))).unwrap();
+        assert_eq!(o.packs.len(), 1);
+        assert_eq!(o.packs[0].0, 0);
+        let back = parse_launch(&launch_args(&o, Path::new("x"))[1..]).unwrap();
+        assert_eq!(back.packs, o.packs);
+        assert!(parse_launch(&args(&format!("--count 1 --packs 1:{}", pack.display()))).is_err(), "no such instance");
+        assert!(parse_launch(&args(&format!("--count 1 --packs 0:{}", pack.join("content").display()))).is_err(), "not a pack");
+        let dst = std::env::temp_dir().join(format!("kmp-rig-pack-{}", std::process::id()));
+        assert!(copy_pack(&pack, &dst).unwrap() >= 3);
+        assert!(dst.join("content").join("grey_warhorse.toml").is_file());
+        let _ = std::fs::remove_dir_all(&dst);
     }
 
     #[test]

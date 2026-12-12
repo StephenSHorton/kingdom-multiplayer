@@ -169,7 +169,33 @@ A placeholder, filled in for the chain-gun steed with numbers only and no art:
 
 `python -I tools/validate_packs.py --strict` passes it with no warnings. The 3c loader loads `grey_warhorse` and skips `chaingun` (its ability and weapon layer are mod 4).
 
-## 8. Open
+## 8. The host sends its packs to joiners (built 2026-12-12)
+
+Stephen 2026-12-12 (ECOSYSTEM §5 Q3): a joiner gets the host's `client_required` packs for the session. Data only, never code. Code: `crates/kmp-loader/src/packfiles.rs` (the file rules and the bundle), `packnet.rs` (the sync), `content.rs` (`read_pack_files`, `offers`, `set_session`).
+
+**One set of rules for packs on disk and packs off the wire** (`packfiles.rs`, applied when the loader reads an installed pack at boot and when a joiner receives one):
+- only the section 1 layout: `mod.toml`, `README.md`, `content/<name>.toml`, `src/<name>.toml`, `sprites/<name>.png`; names `[a-z0-9][a-z0-9_-]*` of at most 64 characters and never a Windows device name (`con`, `nul`, `com1`, ...); any other file, folder, link or path (`../`, `\`, a drive) makes the pack invalid, it is not skipped;
+- text files UTF-8 without control characters; PNGs 8-bit RGBA, not interlaced, at most 4096 px a side (the header is checked; the pixel critics stay Mint's);
+- at most 256 files, 1 MiB per file, 4 MiB per pack; a joiner downloads at most 16 MiB per session;
+- `mod.toml`: `id` = folder, `kind = "data"`, `version` MAJOR.MINOR.PATCH and `multiplayer` one of the three values are now enforced by the loader too.
+
+**The bundle and the content hash.** A pack's files, sorted by path, as `"KPK1" | count u16 | (path_len u8 | path | len u32 | bytes)*`. Its sha256 is the pack's content hash, the same on every PC for the same bytes (a CRLF checkout differs from an LF one and is simply downloaded). The loader reads each pack once into memory, parses it from those bytes and keeps the bundle, so what a host offers is exactly what it loaded.
+
+**The sync** (after the kmp WELCOME, before the game join, on the mod channel with the reserved id `core:packs`):
+1. The host sends `OFFER` to every joiner: (id, version, hash, size) of each `client_required` pack it runs, also when there are none. `host_only` and `local_only` packs are never offered or compared.
+2. The joiner compares with its own installed `client_required` packs. Refused (`FAIL`, then the host kicks with `ModsMismatch`): a pack of its own the host does not run ("You have: steeds-extra pack"), `content` turned off while the host runs packs ("Host has: content"), a pack over 4 MiB or a set over 16 MiB. Same id and hash: its own copy is used. Anything else (missing, other version, other bytes) is requested.
+3. The host sends 32 KiB chunks, at most 4 unacknowledged.
+4. The joiner refuses more bytes than offered as they arrive, checks the sha256, decodes and checks the bundle under the rules above, writes it to `<mod home>/session-packs/<id>/` (outside every folder the loader reads packs from, never over the player's own packs; the folder is emptied when the next session first stores a pack), reads that folder back under the installed-pack rules, compares the hash again and parses it with the loader's own pack reader. Then `DONE` with (id, hash) of every pack it now runs.
+5. The host compares `DONE` with its offer. Equal: `OK`, and only then does the joiner enter the game's lobby and the host send OP_GO and accept its `STEAM_CONNECT`. Different, a `FAIL`, a malformed message or no `DONE` within 120 s: kicked with `ModsMismatch`, the diff naming packs as `<id> pack`; the joiner sees the usual "Can't join: mods differ ..." dialog and the host keeps the refusal in `mods.net.refused`.
+
+`content` itself is no longer in the code-mods list (it is on whenever it is enabled, with or without packs, so a joiner can receive packs); the pack set is the check for it.
+
+**Loaded for the session, inert.** The received (or matched) packs are parsed and given ids from the host's set (`content.packs` `session_packs`, `status.coop.packs`), and stay inert like all content in a session. Making a pack steed work in co-op is not built: see section 9.
+
+**Test knobs.** `kmp-rig launch --packs <i>:<pack folder>` copies a pack into one instance's `home/packs` before it boots. ctl `content.pack_tamper {mode}` (test profile only, before `host`): `flip` (one byte flipped on the wire), `oversize` (a 5 MiB file added, offer consistent), `badfile` (`evil.dll` added), `escape` (`../evil.toml` added).
+
+## 9. Open
+- **Co-op activation of a session pack (follow-up, not built).** The joiner has the host's pack parsed with the host's ids; what is missing is turning content on in a session: the host creating the template and spawning the steed as a synced object (net id 100 + index * 12 + slot), the client building the same template from its session pack before the object arrives, and the safety mappings (`SteedTypeToCode` etc.) installed when packs arrive after boot (today hooks go in only when a pack loaded at boot).
 
 - ~~Which prefab the chain gun clones~~: resolved by the 3c probe (STEED-PREFABS §9): the warhorse carries `BuffUnitsSteedAbility`, not spit, so the chain gun clones `P1Warhorse` and mod 4 fires from its own code. Cloning a spit steed with warhorse frames would need the frame remap (SPRITE-STUDIO §8).
 - **Loader parser.** It needs integer arrays before 3c reads `src/`-derived data at runtime.
