@@ -1361,8 +1361,9 @@ unsafe fn convert_live(rt: &Runtime, steed: Ptr, d: &SteedDef) -> Result<(), Str
 thread_local! {
     /// Inside `CampaignSaveData.ApplyAppearance`.
     static IN_APPLY: Cell<bool> = const { Cell::new(false) };
-    /// Def index + 1 to hand out for the next `GetSteedByType(base)` inside ApplyAppearance (0: none).
-    static PENDING: Cell<usize> = const { Cell::new(0) };
+    /// Def index + 1 to hand out (0: none) for player 1's and player 2's `GetSteedByType(base)`
+    /// inside ApplyAppearance, which asks for both types first and then for both steeds, in order.
+    static PENDING: Cell<[usize; 2]> = const { Cell::new([0; 2]) };
 }
 
 /// `CampaignSaveData.SteedStatus` (position, player, land, hasBeenRidden): 16 bytes, returned
@@ -1417,7 +1418,11 @@ fn mapped(ty: i32) -> i32 {
 /// base type.
 unsafe extern "C-unwind" fn h_getsteed(this: Ptr, ty: i32, mi: *const c_void) -> Ptr {
     let pick = catch_unwind(AssertUnwindSafe(|| {
-        let pending = PENDING.with(|p| p.replace(0));
+        let pending = PENDING.with(|p| {
+            let [a, b] = p.get();
+            p.set([b, 0]);
+            a
+        });
         let d = match def_of_type(ty) {
             Some(d) => d,
             None if pending > 0 && IN_APPLY.with(|c| c.get()) => lock(&REG).active().iter().find(|d| d.skipped.is_none() && d.index == pending - 1 && d.base_type == ty).cloned()?,
@@ -1451,58 +1456,66 @@ unsafe extern "C-unwind" fn h_getsteed(this: Ptr, ty: i32, mi: *const c_void) ->
     }
 }
 
-/// `CampaignSaveData.GetPlayerSteedType(player)`: the game's answer, or the base of the player's
-/// sidecar steed when the campaign has none for it; inside ApplyAppearance a
-/// sidecar entry for this campaign and player whose base matches arms the template redirect.
+/// What a player rode at the last save, from the sidecar entry's def and the campaign's record.
+/// The campaign has one record per steed type, so of two players on steeds of one base the last to
+/// mount holds it; the game gives the other the default horse when it loads the save
+/// (`CheckForSteedlessRuler`). `others`: the (sidecar base, campaign type) of the other players.
+pub fn saved_steed(base: i32, campaign: i32, default: bool, others: &[(i32, i32)]) -> bool {
+    campaign == base || (default && others.iter().any(|o| *o == (base, base)))
+}
+
+/// `CampaignSaveData.GetPlayerSteedType(player)`: inside ApplyAppearance a sidecar entry for this
+/// campaign and player arms the template redirect when it fits the campaign ([`saved_steed`]), and
+/// the answer is then its base. Anywhere else the game's own answer.
 unsafe extern "C-unwind" fn h_playersteed(this: Ptr, player: i32, mi: *const c_void) -> i32 {
-    let mut r = tramp!(T_PLAYERSTEED, PlayerSteedFn)(this, player, mi);
-    let applying = IN_APPLY.with(|c| c.get());
-    // -1: the campaign has no ridden steed for this player. Two players on steeds of the same base
-    // share its one campaign record, so the last writer takes it from the other; the sidecar knows.
-    if applying || r < 0 {
-        let fixed = catch_unwind(AssertUnwindSafe(|| {
-            let sh = crate::shared()?;
-            let rt = &sh.rt;
-            // A joiner's campaign is the host's: what its players ride comes from the host.
-            if !matches!(part(rt), Part::Solo | Part::Host) {
-                return None;
-            }
-            // `this` is the campaign being dressed: its id comes from the core registry, which
-            // places it by `currentCampaign`, so only the current campaign may be asked (another
-            // one would be taken for a new campaign in the current slot and minted over it).
-            let cur = rt.call_static(ACS, "", "CampaignSaveData", "get_current", &mut []).ok().unwrap_or(std::ptr::null_mut());
-            if !cur.is_null() && cur != this {
-                if applying {
-                    info!("content: ApplyAppearance on a campaign that is not the current one; sidecar not consulted");
-                }
-                return None;
-            }
-            if cur.is_null() && !applying {
-                return None;
-            }
-            let now = crate::sidecar::campaign_now(rt, this)?;
-            let c = now.key.clone();
-            let id = ensure_sidecar(rt, &now).into_iter().find(|e| e.0 == player).map(|e| e.1)?;
-            let d = def_of_id(&id);
-            let ty = match &d {
-                Some(d) if r < 0 => d.base_type,
-                _ => r,
-            };
-            if !applying {
-                return Some(ty);
-            }
-            match d {
-                Some(d) if d.base_type == ty => PENDING.with(|p| p.set(d.index + 1)),
-                Some(d) => info!("content: sidecar says campaign {c} player {player} rode {id}, but the campaign holds steed type {r}, not its base {}; left vanilla", d.base_type),
-                None => info!("content: sidecar says campaign {c} player {player} rode {id}, which is not loaded; the base steed stays"),
-            }
-            Some(ty)
-        }));
-        if let Ok(Some(ty)) = fixed {
-            r = ty;
-        }
+    let r = tramp!(T_PLAYERSTEED, PlayerSteedFn)(this, player, mi);
+    if !IN_APPLY.with(|c| c.get()) || !(0..=1).contains(&player) {
+        return r;
     }
-    r
+    let plan = catch_unwind(AssertUnwindSafe(|| {
+        let sh = crate::shared()?;
+        let rt = &sh.rt;
+        // A joiner's campaign is the host's: what its players ride comes from the host.
+        if !matches!(part(rt), Part::Solo | Part::Host) {
+            return None;
+        }
+        // `this` is the campaign being dressed: its id comes from the core registry, which
+        // places it by `currentCampaign`, so only the current campaign may be asked (another
+        // one would be taken for a new campaign in the current slot and minted over it).
+        let cur = rt.call_static(ACS, "", "CampaignSaveData", "get_current", &mut []).ok().unwrap_or(std::ptr::null_mut());
+        if !cur.is_null() && cur != this {
+            info!("content: ApplyAppearance on a campaign that is not the current one; sidecar not consulted");
+            return None;
+        }
+        let now = crate::sidecar::campaign_now(rt, this)?;
+        let entries = ensure_sidecar(rt, &now);
+        let id = entries.iter().find(|e| e.0 == player).map(|e| e.1.clone())?;
+        let Some(d) = def_of_id(&id) else {
+            info!("content: sidecar says campaign {} player {player} rode {id}, which is not loaded; the base steed stays", now.key);
+            return None;
+        };
+        let default = ["P1Default", "P2Default"].iter().any(|n| steed_type_by_name(rt, n) == Some(r));
+        let others: Vec<(i32, i32)> = entries.iter().filter(|e| e.0 != player).filter_map(|e| Some((e.0, def_of_id(&e.1)?.base_type))).collect();
+        Some((d, id, now.key, default, others))
+    }))
+    .ok()
+    .flatten();
+    let Some((d, id, key, default, others)) = plan else { return r };
+    // The game's own method, outside any catch.
+    let others: Vec<(i32, i32)> = others.into_iter().map(|(p, b)| (b, tramp!(T_PLAYERSTEED, PlayerSteedFn)(this, p, mi))).collect();
+    if !saved_steed(d.base_type, r, default, &others) {
+        info!("content: sidecar says campaign {key} player {player} rode {id}, but the campaign holds steed type {r}, not its base {}; left vanilla", d.base_type);
+        return r;
+    }
+    if r != d.base_type {
+        info!("content: campaign {key} player {player} rode {id}: its base's record is held by the other player, who rode one of the same base");
+    }
+    PENDING.with(|p| {
+        let mut v = p.get();
+        v[player as usize] = d.index + 1;
+        p.set(v);
+    });
+    d.base_type
 }
 
 unsafe extern "C-unwind" fn h_applyapp(this: Ptr, p1: Ptr, p2: Ptr, a: Ptr, b: Ptr, c: Ptr, d: Ptr, e: Ptr, f: Ptr, g: Ptr, h: Ptr, mi: *const c_void) {
@@ -1510,7 +1523,7 @@ unsafe extern "C-unwind" fn h_applyapp(this: Ptr, p1: Ptr, p2: Ptr, a: Ptr, b: P
     impl Drop for Scope {
         fn drop(&mut self) {
             IN_APPLY.with(|c| c.set(self.0));
-            PENDING.with(|p| p.set(0));
+            PENDING.with(|p| p.set([0; 2]));
         }
     }
     let _s = Scope(IN_APPLY.with(|c| c.replace(true)));
@@ -1540,7 +1553,7 @@ unsafe fn restamp(rt: &Runtime, steed: Ptr) -> Option<i32> {
     let was = *(a as *const i32);
     if was != d.mod_type {
         *(a as *mut i32) = d.mod_type;
-        info!("content: '{name}' type {was} -> {} after ApplyAppearance", d.mod_type);
+        info!("content: '{name}' type {was} -> {} (ApplyAppearance wrote its base's)", d.mod_type);
     }
     Some(d.mod_type)
 }
@@ -1575,7 +1588,16 @@ pub struct RideScope(Option<(i32, i16)>);
 
 impl RideScope {
     pub unsafe fn enter(rt: &Runtime, slot: i32, steed: Ptr) -> Option<RideScope> {
-        if !packs_live() || steed.is_null() || def_of_type(field_i32(rt, steed, "steedType")?).is_none() {
+        if !packs_live() || steed.is_null() {
+            return None;
+        }
+        if IN_APPLY.with(|c| c.get()) {
+            // ApplyAppearance wrote the base type into it. Ride registers it by type: two players'
+            // steeds of one base would share the base's id, and the game then puts both players on
+            // the steed found under it.
+            restamp(rt, steed);
+        }
+        if def_of_type(field_i32(rt, steed, "steedType")?).is_none() {
             return None;
         }
         let have = crate::nplayer::net_id_of(rt, steed).unwrap_or(-1);
@@ -2024,6 +2046,15 @@ mod tests {
         assert_eq!(pick_net_id(&d, Some((3, 924)), free), 115, "an id outside its block is not its own");
         assert_eq!(pick_net_id(&d, Some((3, -1)), |i| i == 115 || i == 112), 113, "the slot's id is taken: the first free one");
         assert_eq!(pick_net_id(&d, Some((40, -1)), free), 112);
+    }
+
+    #[test]
+    fn two_players_on_one_base_both_get_their_steed_back() {
+        assert!(saved_steed(7, 7, false, &[]), "the campaign agrees");
+        assert!(!saved_steed(7, 34, false, &[(7, 7)]), "it rides something else now");
+        assert!(!saved_steed(7, 8, true, &[]), "the default horse alone proves nothing");
+        assert!(saved_steed(7, 8, true, &[(7, 7)]), "the other player holds the shared record");
+        assert!(!saved_steed(7, 8, true, &[(7, 9)]) && !saved_steed(7, 8, true, &[(6, 6)]));
     }
 
     #[test]

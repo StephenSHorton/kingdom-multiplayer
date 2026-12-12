@@ -150,8 +150,12 @@ pub unsafe fn loader_look(rt: &Runtime, slot: Option<u8>, ty: i32) -> Option<Ptr
     content::template_of(rt, &d)
 }
 
+unsafe fn steed_of(rt: &Runtime, monarch: Ptr) -> Option<Ptr> {
+    field_ptr(rt, monarch, "_steed").filter(|s| crate::overlay::alive(rt, *s))
+}
+
 unsafe fn shown(rt: &Runtime, monarch: Ptr) -> Option<(Ptr, Shown)> {
-    let st = field_ptr(rt, monarch, "_steed").filter(|s| crate::overlay::alive(rt, *s))?;
+    let st = steed_of(rt, monarch)?;
     let ty = field_i32(rt, st, "steedType")?;
     Some((st, Shown { ty, id: content::def_of_type(ty).map(|d| content::id_of(&d)) }))
 }
@@ -161,7 +165,7 @@ pub unsafe fn ridden(rt: &Runtime) -> Vec<(Ptr, bool)> {
     if content::part(rt) == Part::Foreign {
         return vec![];
     }
-    np::seen_monarchs(rt).into_iter().filter_map(|m| Some((field_ptr(rt, m.monarch as Ptr, "_steed").filter(|s| crate::overlay::alive(rt, *s))?, m.local))).collect()
+    np::seen_monarchs(rt).into_iter().filter_map(|m| Some((steed_of(rt, m.monarch as Ptr)?, m.local))).collect()
 }
 
 pub unsafe fn tick(rt: &Runtime) {
@@ -252,7 +256,7 @@ pub unsafe fn on_new_monarch(rt: &Runtime, slot: u8, monarch: Ptr) {
     let name = np::slot_names().get(&slot).cloned().unwrap_or_default();
     let kept = with(|x| x.memory.remove(&name)).and_then(|id| content::def_of_id(&id)).map(|d| d.mod_type);
     let Some(ty) = kept.or_else(|| s.id.as_ref().and_then(|_| content::steed_type_by_name(rt, DEFAULT_STEED))) else { return };
-    if ty == s.ty {
+    if ty == s.ty && s.id.is_none() {
         return;
     }
     match give(rt, slot, monarch, ty, None) {
@@ -286,11 +290,13 @@ unsafe fn tick_client(rt: &Runtime, now: u64) {
     for m in np::seen_monarchs(rt) {
         let Some(want) = table.iter().find(|r| r.slot == m.slot) else { continue };
         let p = m.monarch as Ptr;
-        let Some((st, s)) = shown(rt, p) else { continue };
+        // A monarch without a steed is wrong too (type -1), once the host enforces the slot.
+        let (st, s) = shown(rt, p).map(|(st, s)| (Some(st), s)).unwrap_or((None, Shown { ty: -1, id: None }));
         let net = np::sigma(me, want.net);
         if !wrong(want, &s) {
             with(|x| x.wait.remove(&m.slot));
-            if s.id.is_some() && want.net >= 0 && np::net_id_of(rt, st) != Some(net) {
+            let Some(st) = st.filter(|_| s.id.is_some() && want.net >= 0) else { continue };
+            if np::net_id_of(rt, st) != Some(net) {
                 // Right steed, other id (the host's changed, or ours was never registered).
                 let was = np::deregister(rt, st);
                 let r = take_id(rt, net, st).and_then(|_| np::register(rt, st, net));
@@ -298,7 +304,7 @@ unsafe fn tick_client(rt: &Runtime, now: u64) {
             }
             continue;
         }
-        let known = want.net >= 0 && np::object_for_id(rt, net).is_some_and(|g| crate::overlay::alive(rt, g));
+        let known = st.is_none() || want.net >= 0 && np::object_for_id(rt, net).is_some_and(|g| crate::overlay::alive(rt, g));
         let due = with(|x| match x.wait.get(&m.slot) {
             Some((r, at)) if r == want => now >= *at,
             _ => {
@@ -359,7 +365,7 @@ unsafe fn give(rt: &Runtime, slot: u8, monarch: Ptr, ty: i32, net: Option<i16>) 
     }
     let client = net.is_some();
     let clone = np::is_clone(monarch);
-    let old = field_ptr(rt, monarch, "_steed").filter(|s| crate::overlay::alive(rt, *s));
+    let old = steed_of(rt, monarch);
     let pos = get_obj(rt, monarch, "get_transform").and_then(|t| invoke_inst(rt, t, "get_position", &mut []).ok()).and_then(|b| rt.unbox::<[f32; 3]>(b));
     // A steed already registered under the id and of the right type (a roaming one) is the one.
     let there = net
@@ -374,15 +380,24 @@ unsafe fn give(rt: &Runtime, slot: u8, monarch: Ptr, ty: i32, net: Option<i16>) 
     if let (Some(mut v), Some(tr)) = (pos, get_obj(rt, new, "get_transform")) {
         let _ = invoke_inst(rt, tr, "set_position", &mut [v.as_mut_ptr() as *mut c_void]);
     }
-    if clone {
-        // A clone's steed never ran the game's own mount: `Steed.SetMode` throws on it when Ride
-        // dismounts it. It leaves here instead, and Ride then sees a monarch without a steed.
+    // The new steed was already here, so its rider paid for it, and the game leaves the old one
+    // free. Only a pack steed: it was mounted by the game's own Ride, also on a clone.
+    // (A copy a clone started on has no id of the pack steeds' range.)
+    let frees_old = there.is_some() && old.and_then(|o| np::net_id_of(rt, o)).is_some_and(|i| (content::NET_ID_BASE..content::NET_ID_END).contains(&(i as i32)));
+    // Seen live on a joiner: the game put two monarchs on one steed (two steeds of a type this
+    // biome lacks fall back to the same horse). The other rider keeps it.
+    let double = old.is_some_and(|o| ridden(rt).iter().filter(|r| r.0 == o).count() > 1);
+    if (clone || double) && !frees_old {
+        // A clone's first steed never ran the game's own mount: `Steed.SetMode` throws on it when
+        // Ride dismounts it. It leaves here instead, and Ride sees a monarch without a steed.
         if let Some(o) = old {
-            np::deregister(rt, o);
             if let Some(a) = crate::coop::field_addr(rt, monarch, "_steed") {
                 rt.set_ref_field(monarch, a, std::ptr::null_mut());
             }
-            if let Some(go) = get_obj(rt, o, "get_gameObject") {
+            if !double {
+                np::deregister(rt, o);
+            }
+            if let Some(go) = get_obj(rt, o, "get_gameObject").filter(|_| !double) {
                 let mut off: u8 = 0;
                 let _ = invoke_inst(rt, go, "SetActive", &mut [&mut off as *mut u8 as *mut c_void]);
                 crate::overlay::destroy(rt, go);
@@ -393,7 +408,7 @@ unsafe fn give(rt: &Runtime, slot: u8, monarch: Ptr, ty: i32, net: Option<i16>) 
         take_id(rt, n, new)?;
         np::register(rt, new, n)?;
     }
-    let mut replace: u8 = 1;
+    let mut replace: u8 = !frees_old as u8;
     // The campaign keeps one ridden steed each for P1 and P2, and only on the host.
     let mut apply: u8 = (!client && !clone) as u8;
     invoke_inst(rt, monarch, "Ride", &mut [new, &mut replace as *mut u8 as *mut c_void, &mut apply as *mut u8 as *mut c_void]).map_err(|e| format!("Player.Ride: {e}"))?;
@@ -403,7 +418,7 @@ unsafe fn give(rt: &Runtime, slot: u8, monarch: Ptr, ty: i32, net: Option<i16>) 
             let (mut send, mut rb) = (0u8, 1u8);
             let _ = invoke_inst(rt, ps, "SetLocalSyncState", &mut [&mut send as *mut u8 as *mut c_void, &mut rb as *mut u8 as *mut c_void]);
         }
-    } else if let Some(o) = old.filter(|o| *o != new) {
+    } else if let Some(o) = old.filter(|o| *o != new && !double && !frees_old) {
         // Ride destroys the replaced steed at the end of the frame; its id is free from now on.
         np::deregister(rt, o);
     }
