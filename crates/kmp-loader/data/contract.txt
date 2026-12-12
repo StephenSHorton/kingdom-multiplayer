@@ -484,6 +484,24 @@ class  opt Assembly-CSharp.dll - Pikeman
 class  opt Assembly-CSharp.dll - Worker
 method opt Assembly-CSharp.dll - GlobalSaveData SaveAsync 1
 field  opt Assembly-CSharp.dll - CampaignSaveData reign
+# --- core R4b campaign identity (sidecar.rs registry) + debug menu
+method opt Assembly-CSharp.dll - GlobalSaveData CreateNewCampaign 2
+method opt Assembly-CSharp.dll - GlobalSaveData TryDeleteCampaignAsync 2
+method opt Assembly-CSharp.dll - GlobalSaveData get_isClientDummy 0
+method opt Assembly-CSharp.dll - GlobalSaveData get_InChallenge 0
+method opt Assembly-CSharp.dll - GlobalSaveData get_currentChallenge 0
+field  opt Assembly-CSharp.dll - GlobalSaveData campaigns
+field  opt Assembly-CSharp.dll - CampaignSaveData _coatOfArms
+field  opt Assembly-CSharp.dll - CampaignSaveData totalGameDays
+field  opt Assembly-CSharp.dll - CoatOfArms patternIndex
+field  opt Assembly-CSharp.dll - CoatOfArms emblemIndex
+field  opt Assembly-CSharp.dll - ProgramDirector SelectedCampaignIndex
+method opt Assembly-CSharp.dll - Menu OnButtonSaveAndQuit 0
+method opt Assembly-CSharp.dll UI SaveSlotsMenu LoadCampaign 1
+method opt Assembly-CSharp.dll UI SaveSlotsMenu StartNewCampaign 1
+method opt Assembly-CSharp.dll UI SaveSlotsMenu RestartCampaign 1
+method opt Assembly-CSharp.dll UI SaveSlotsMenu DeleteCampaign 1
+method opt UnityEngine.CoreModule.dll UnityEngine Object FindObjectsOfType 2
 # --- content mod (ECOSYSTEM mod 3c: content packs, single player)
 method opt Assembly-CSharp.dll - BiomeSpecificAssets GetSteedByType 1
 method opt Assembly-CSharp.dll - CampaignSaveData GetPlayerSteedType 1

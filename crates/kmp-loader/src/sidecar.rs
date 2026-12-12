@@ -32,10 +32,9 @@ pub fn valid_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// The campaign key from `CampaignSaveData.realStartDateTime` (a day of the year in this build,
-/// not a time) and the biome index. Two campaigns started on the same day of the year in the same
-/// biome share it (no stable per-campaign id exists in the save; island 0's start `DateTime` is
-/// stamped at every load), so a mod must check the file's counters against the game's.
+/// The OLD campaign key (before campaign ids): `CampaignSaveData.realStartDateTime` (a day of the
+/// year) and the biome index. Two campaigns started on the same day in one biome shared it. Only
+/// used now to adopt such files under a campaign's id key (`adopt_legacy_in`).
 pub fn campaign_key(real_start: i64, biome: i32) -> String {
     format!("c{}-b{}", real_start.max(0), biome.max(0))
 }
@@ -85,6 +84,191 @@ pub fn delete_in(root: &Path, mod_id: &str, key: &str) -> Result<bool, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!("{}: {e}", p.display())),
     }
+}
+
+// ------------------------------------------------------------------ campaign identity (pure)
+//
+// The save has no stable per-campaign id: `CampaignSaveData.realStartDateTime` is the day of the
+// year the campaign object was constructed (its only writer is the constructor:
+// `DateTime.Now.DayOfYear`), the coat of arms is player-editable and starts from a default, and
+// island 0's start `DateTime` is stamped at every load. Two campaigns started on the same day in
+// one biome look alike. So the mod gives each campaign its own random id and keeps it in a
+// registry file per save slot, `<home>/sidecar/campaigns/<slot>.json`, never inside the game's
+// save (removing the mod leaves the save as vanilla wrote it). The id is minted when the game
+// creates a campaign (`GlobalSaveData.CreateNewCampaign`), or the first time an existing
+// campaign is seen in a slot with no record. A record also holds the campaign's start day and
+// biome: if the slot's campaign no longer matches them (replaced while the mod was off), a new
+// id is minted. Mods key their files by `k<id>`.
+
+/// The registry folder under `<home>/sidecar/` (reserved: no mod may use this id).
+pub const REGISTRY: &str = "campaigns";
+
+/// A save slot's record.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlotRec {
+    /// 16 hex digits.
+    pub id: String,
+    /// `CampaignSaveData.realStartDateTime` (day of year) of the campaign the id belongs to.
+    pub real_start: i32,
+    /// `CampaignSaveData.biomeIndex`; -1 until first read in play (unknown at creation).
+    pub biome: i32,
+    /// How the id came about: `created` (the game made the campaign), `adopted` (first seen).
+    pub how: String,
+    /// Wall-clock milliseconds when the id was minted.
+    pub ms: u64,
+}
+
+impl SlotRec {
+    pub fn json(&self) -> Json {
+        Json::obj().with("v", 1).with("id", self.id.clone()).with("real_start", self.real_start).with("biome", self.biome).with("how", self.how.clone()).with("ms", self.ms)
+    }
+    pub fn from_json(j: &Json) -> Option<SlotRec> {
+        let id = j.str("id")?.to_string();
+        if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        Some(SlotRec {
+            id,
+            real_start: j.num("real_start").map(|x| x as i32).unwrap_or(0),
+            biome: j.num("biome").map(|x| x as i32).unwrap_or(-1),
+            how: j.str("how").unwrap_or("?").to_string(),
+            ms: j.num("ms").map(|x| x.max(0.0) as u64).unwrap_or(0),
+        })
+    }
+    /// The key mods file this campaign's state under.
+    pub fn key(&self) -> String {
+        key_for_id(&self.id)
+    }
+}
+
+pub fn key_for_id(id: &str) -> String {
+    format!("k{id}")
+}
+
+pub fn fnv64(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    h
+}
+
+/// 8 hex digits naming the save folder (`Application.persistentDataPath`), so two save folders
+/// that share one mod home (a second copy, test profiles) keep their slots apart.
+pub fn profile_tag(persistent_path: &str) -> String {
+    let norm = persistent_path.replace('\\', "/").trim_end_matches('/').to_ascii_lowercase();
+    format!("{:08x}", fnv64(&norm) as u32)
+}
+
+/// Registry name of a slot: `p<tag>-s<campaign index>`, or `p<tag>-x<challenge id>` for a
+/// challenge.
+pub fn slot_name(tag: &str, challenge: Option<i32>, slot: i32) -> String {
+    match challenge {
+        Some(c) => format!("p{tag}-x{}", c.max(0)),
+        None => format!("p{tag}-s{}", slot.max(0)),
+    }
+}
+
+/// What a slot's record says about the campaign in it now.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Resolve {
+    /// Same campaign.
+    Keep,
+    /// Same campaign; its biome was not known when the id was minted: record it.
+    FillBiome,
+    /// No record, or a record of another campaign (`orphan` = that campaign's id).
+    Mint { orphan: Option<String> },
+}
+
+pub fn resolve(rec: Option<&SlotRec>, real_start: i32, biome: i32) -> Resolve {
+    match rec {
+        None => Resolve::Mint { orphan: None },
+        Some(r) if r.real_start != real_start => Resolve::Mint { orphan: Some(r.id.clone()) },
+        Some(r) if r.biome < 0 => Resolve::FillBiome,
+        Some(r) if r.biome != biome => Resolve::Mint { orphan: Some(r.id.clone()) },
+        Some(_) => Resolve::Keep,
+    }
+}
+
+/// After the game deleted campaign `idx`: the slot moves of the other campaigns, matched by their
+/// object (`List.RemoveAt` shifts every later campaign down one slot, seen live). `None` while
+/// the deleted campaign's object is still in the list (the delete has not happened yet).
+pub fn moves_after_delete(before: &[usize], after: &[usize], idx: usize) -> Option<Vec<(usize, usize)>> {
+    let gone = *before.get(idx)?;
+    if gone == 0 || after.contains(&gone) {
+        return None;
+    }
+    let mut moves = Vec::new();
+    for (j, p) in before.iter().enumerate() {
+        if j == idx || *p == 0 {
+            continue;
+        }
+        if let Some(k) = after.iter().position(|q| q == p) {
+            if k != j {
+                moves.push((j, k));
+            }
+        }
+    }
+    Some(moves)
+}
+
+/// A fresh 64-bit id (not secret: it only has to differ between campaigns).
+pub fn mint_id(salt: u64) -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
+    let mut z = t ^ ((std::process::id() as u64) << 32) ^ salt ^ N.fetch_add(1, Ordering::Relaxed).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    // splitmix64 finaliser
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    format!("{z:016x}")
+}
+
+/// Deletes every mod's files of one campaign: `<root>/sidecar/<mod>/<key>.json` and
+/// `<key>-prev.json` for each mod folder (not the registry). Returns the files removed.
+pub fn delete_campaign_files_in(root: &Path, key: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if !valid_name(key) {
+        return out;
+    }
+    let Ok(rd) = std::fs::read_dir(root.join("sidecar")) else { return out };
+    for e in rd.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        if !ft.is_dir() || e.file_name() == REGISTRY {
+            continue;
+        }
+        for name in [format!("{key}.json"), format!("{key}-prev.json")] {
+            let p = e.path().join(name);
+            if std::fs::remove_file(&p).is_ok() {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// Moves files a mod wrote under the old day+biome key (`c<day>-b<biome>`, before ids existed)
+/// to the campaign's id key, for each mod folder with such a file and none under the new key.
+pub fn adopt_legacy_in(root: &Path, legacy: &str, key: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if !valid_name(legacy) || !valid_name(key) {
+        return out;
+    }
+    let Ok(rd) = std::fs::read_dir(root.join("sidecar")) else { return out };
+    for e in rd.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        if !ft.is_dir() || e.file_name() == REGISTRY {
+            continue;
+        }
+        let from = e.path().join(format!("{legacy}.json"));
+        let to = e.path().join(format!("{key}.json"));
+        if from.exists() && !to.exists() && std::fs::rename(&from, &to).is_ok() {
+            out.push(to);
+        }
+    }
+    out
 }
 
 // ------------------------------------------------------------------ the service (mod home)
@@ -140,6 +324,9 @@ fn after_save(file: String) {
     let n = SAVES_SEEN.fetch_add(1, Ordering::Relaxed) + 1;
     info!("sidecar: game save #{n} ({file}); flushing sidecars");
     *lock(&LAST_SAVE_FILE) = file;
+    if let Some(sh) = crate::shared() {
+        unsafe { check_pending(&sh.rt) };
+    }
     let fl: Vec<(&'static str, Flusher)> = lock(&FLUSHERS).clone();
     for (owner, f) in fl {
         if catch_unwind(|| f("game save")).is_err() {
@@ -159,11 +346,385 @@ unsafe extern "C-unwind" fn h_save_async(this: Ptr, callback: Ptr, mi: *const c_
     let _ = catch_unwind(|| after_save("GlobalSaveData.SaveAsync".to_string()));
 }
 
+// ------------------------------------------------------------------ campaign identity (game side)
+
+/// The campaign the game is in now, as mods key it.
+#[derive(Clone, Debug)]
+pub struct CampaignNow {
+    /// `k<id>`: the sidecar key.
+    pub key: String,
+    /// Registry name of the slot (`p<tag>-s<n>` / `p<tag>-x<challenge>`).
+    pub slot: String,
+    pub id: String,
+}
+
+struct PendingDelete {
+    idx: i32,
+    /// Every slot's campaign object before the delete call.
+    before: Vec<usize>,
+    ms: u64,
+}
+
+#[derive(Default)]
+struct Ident {
+    tag: Option<String>,
+    /// Slot records read so far (`None` = no file).
+    recs: Vec<(String, Option<SlotRec>)>,
+    generation: u64,
+    events: std::collections::VecDeque<Json>,
+    pending: Vec<PendingDelete>,
+    /// (slot, key) the last `campaign_now` answered.
+    current: Option<(String, String)>,
+    created: u64,
+    deleted: u64,
+    adopted: u64,
+    /// Keys of campaigns the game deleted or replaced in this launch: never written again.
+    gone: Vec<String>,
+}
+
+static IDENT: Mutex<Option<Ident>> = Mutex::new(None);
+
+fn with_ident<R>(f: impl FnOnce(&mut Ident) -> R) -> R {
+    let mut g = lock(&IDENT);
+    f(g.get_or_insert_with(Ident::default))
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+impl Ident {
+    fn rec(&mut self, root: &Path, name: &str) -> Option<SlotRec> {
+        if let Some((_, r)) = self.recs.iter().find(|x| x.0 == name) {
+            return r.clone();
+        }
+        let r = match load_in(root, REGISTRY, name) {
+            Ok(Some(j)) => SlotRec::from_json(&j),
+            Ok(None) => None,
+            Err(e) => {
+                error!("sidecar: campaign registry {name}: {e}");
+                None
+            }
+        };
+        self.recs.push((name.to_string(), r.clone()));
+        r
+    }
+    fn put(&mut self, root: &Path, name: &str, r: Option<SlotRec>) {
+        let res = match &r {
+            Some(rec) => save_in(root, REGISTRY, name, &rec.json()).map(|_| ()),
+            None => delete_in(root, REGISTRY, name).map(|_| ()),
+        };
+        if let Err(e) = res {
+            error!("sidecar: campaign registry {name}: {e}");
+        }
+        self.recs.retain(|x| x.0 != name);
+        self.recs.push((name.to_string(), r));
+    }
+    fn event(&mut self, what: &str, j: Json) {
+        let line = j.with("event", what).with("ms", now_ms());
+        info!("sidecar: campaign {what}: {}", line.dump());
+        self.events.push_back(line);
+        while self.events.len() > 32 {
+            self.events.pop_front();
+        }
+    }
+}
+
+unsafe fn loaded_save(rt: &Runtime) -> Option<Ptr> {
+    rt.call_static(crate::coop::ACS, "", "GlobalSaveData", "get_loaded", &mut []).ok().filter(|p| !p.is_null())
+}
+
+unsafe fn gsd_i32(rt: &Runtime, gsd: Ptr, m: &str) -> Option<i32> {
+    crate::coop::invoke_inst(rt, gsd, m, &mut []).ok().and_then(|b| rt.unbox::<i32>(b))
+}
+
+unsafe fn gsd_bool(rt: &Runtime, gsd: Ptr, m: &str) -> Option<bool> {
+    crate::coop::invoke_inst(rt, gsd, m, &mut []).ok().and_then(|b| rt.unbox::<u8>(b)).map(|v| v != 0)
+}
+
+unsafe fn save_tag(rt: &Runtime) -> String {
+    if let Some(t) = with_ident(|id| id.tag.clone()) {
+        return t;
+    }
+    let path = rt.call_static("UnityEngine.CoreModule.dll", "UnityEngine", "Application", "get_persistentDataPath", &mut []).ok().and_then(|s| rt.read_string(s)).unwrap_or_default();
+    let t = profile_tag(&path);
+    info!("sidecar: save folder {path:?} has registry tag {t}");
+    with_ident(|id| id.tag = Some(t.clone()));
+    t
+}
+
+/// Every slot's campaign object of the loaded save, in slot order (0 = empty).
+unsafe fn slot_ptrs(rt: &Runtime) -> Vec<usize> {
+    let Some(gsd) = loaded_save(rt) else { return vec![] };
+    let Some(list) = rt.get_field::<Ptr>(gsd, "campaigns").filter(|p| !p.is_null()) else { return vec![] };
+    let size = rt.get_field::<i32>(list, "_size").unwrap_or(0).max(0) as usize;
+    let items = rt.get_field::<Ptr>(list, "_items").unwrap_or(std::ptr::null_mut());
+    if items.is_null() {
+        return vec![];
+    }
+    let n = size.min((rt.api.il2cpp_array_length)(items) as usize).min(64);
+    (0..n).map(|i| *((items as usize + 0x20 + i * 8) as *const usize)).collect()
+}
+
+/// Which campaign the game is in, minting or adopting an id when the slot has none for it.
+/// `cs` = `CampaignSaveData.current` (non-null). Main thread; callers checked world authority.
+pub unsafe fn campaign_now(rt: &Runtime, cs: Ptr) -> Option<CampaignNow> {
+    let gsd = loaded_save(rt)?;
+    if gsd_bool(rt, gsd, "get_isClientDummy") == Some(true) {
+        return None;
+    }
+    let in_ch = gsd_bool(rt, gsd, "get_InChallenge").unwrap_or(false);
+    let slot = gsd_i32(rt, gsd, "get_currentCampaign")?;
+    let chal = if in_ch { gsd_i32(rt, gsd, "get_currentChallenge") } else { None };
+    let real = rt.get_field::<i32>(cs, "realStartDateTime").unwrap_or(0);
+    let biome = rt.get_field::<i32>(cs, "biomeIndex").unwrap_or(0);
+    let tag = save_tag(rt);
+    let name = slot_name(&tag, chal, slot);
+    let root = root();
+    Some(with_ident(|id| {
+        let rec = id.rec(&root, &name);
+        let rec = match resolve(rec.as_ref(), real, biome) {
+            Resolve::Keep => rec.unwrap_or_else(|| unreachable!()),
+            Resolve::FillBiome => {
+                let mut r = rec.unwrap_or_else(|| unreachable!());
+                r.biome = biome;
+                id.put(&root, &name, Some(r.clone()));
+                id.event("biome recorded", Json::obj().with("slot", name.clone()).with("key", r.key()).with("biome", biome));
+                r
+            }
+            Resolve::Mint { orphan } => {
+                let r = SlotRec { id: mint_id(fnv64(&name)), real_start: real, biome, how: "adopted".into(), ms: now_ms() };
+                id.put(&root, &name, Some(r.clone()));
+                let moved = adopt_legacy_in(&root, &campaign_key(real as i64, biome), &r.key());
+                id.adopted += 1;
+                id.generation += 1;
+                id.event(
+                    "adopted",
+                    Json::obj()
+                        .with("slot", name.clone())
+                        .with("key", r.key())
+                        .with("real_start", real)
+                        .with("biome", biome)
+                        .with("replaces", orphan.map(|o| key_for_id(&o)))
+                        .with("legacy_moved", moved.iter().map(|p| Json::from(p.display().to_string())).collect::<Vec<_>>()),
+                );
+                r
+            }
+        };
+        let key = rec.key();
+        if id.current.as_ref().map(|c| c.0 != name || c.1 != key).unwrap_or(true) {
+            let from = id.current.as_ref().map(|c| format!("{} {}", c.0, c.1));
+            id.event("switch", Json::obj().with("from", from).with("slot", name.clone()).with("key", key.clone()));
+            id.current = Some((name.clone(), key.clone()));
+        }
+        CampaignNow { key, slot: name.clone(), id: rec.id }
+    }))
+}
+
+/// The game deleted or replaced this campaign in this launch (a mod must not write its file back).
+pub fn key_deleted(key: &str) -> bool {
+    with_ident(|id| id.gone.iter().any(|k| k == key))
+}
+
+/// Bumped whenever a campaign is created, deleted or adopted.
+pub fn generation() -> u64 {
+    with_ident(|id| id.generation)
+}
+
+/// Registry state for ctl (`director` state shows it).
+pub fn identity_json() -> Json {
+    with_ident(|id| {
+        Json::obj()
+            .with("tag", id.tag.clone())
+            .with("current_slot", id.current.as_ref().map(|c| c.0.clone()))
+            .with("current_key", id.current.as_ref().map(|c| c.1.clone()))
+            .with("generation", id.generation)
+            .with("created", id.created)
+            .with("deleted", id.deleted)
+            .with("adopted", id.adopted)
+            .with("slots", id.recs.iter().map(|(n, r)| Json::obj().with("slot", n.clone()).with("rec", r.as_ref().map(|r| r.json()))).collect::<Vec<_>>())
+            .with("pending_deletes", id.pending.iter().map(|p| Json::from(p.idx)).collect::<Vec<_>>())
+            .with("events", id.events.iter().cloned().collect::<Vec<_>>())
+    })
+}
+
+/// The slot's campaign is gone: delete its registry record and every mod's files for it
+/// (ECOSYSTEM R4b "delete with the campaign").
+fn finalize_delete(id: &mut Ident, root: &Path, name: &str, why: &str) {
+    let rec = id.rec(root, name);
+    let files = rec.as_ref().map(|r| delete_campaign_files_in(root, &r.key())).unwrap_or_default();
+    if let Some(r) = rec.as_ref() {
+        id.gone.push(r.key());
+    }
+    if rec.is_some() {
+        id.put(root, name, None);
+    }
+    id.deleted += 1;
+    id.generation += 1;
+    id.event(
+        "deleted",
+        Json::obj().with("slot", name.to_string()).with("key", rec.map(|r| r.key())).with("why", why).with("files", files.iter().map(|p| Json::from(p.display().to_string())).collect::<Vec<_>>()),
+    );
+    if id.current.as_ref().map(|c| c.0 == name).unwrap_or(false) {
+        id.current = None;
+    }
+}
+
+unsafe fn ignore_save_call(rt: &Runtime, this: Ptr) -> Option<&'static str> {
+    let gsd = loaded_save(rt);
+    if gsd != Some(this) {
+        return Some("not the loaded save");
+    }
+    if gsd_bool(rt, this, "get_isClientDummy") == Some(true) {
+        return Some("client dummy save");
+    }
+    if crate::coop::is_client(rt) {
+        return Some("co-op client");
+    }
+    let state = rt.call_static(crate::coop::ACS, "", "ProgramDirector", "get_state", &mut []).ok().and_then(|b| rt.unbox::<i32>(b)).unwrap_or(0);
+    if state == 0x200 {
+        return Some("ProgramDirector JoiningGame");
+    }
+    None
+}
+
+unsafe fn on_created(this: Ptr, idx: i32, chal: i32, made: Ptr) {
+    let Some(sh) = crate::shared() else { return };
+    let rt = &sh.rt;
+    if let Some(why) = ignore_save_call(rt, this) {
+        info!("sidecar: CreateNewCampaign({idx}, {chal}) ignored: {why}");
+        return;
+    }
+    let tag = save_tag(rt);
+    let name = slot_name(&tag, (chal != 0).then_some(chal), idx);
+    let real = if made.is_null() { 0 } else { rt.get_field::<i32>(made, "realStartDateTime").unwrap_or(0) };
+    let root = root();
+    with_ident(|id| {
+        let old = id.rec(&root, &name);
+        // The slot's previous campaign is replaced by this one: its files go with it.
+        let removed = old.as_ref().map(|o| delete_campaign_files_in(&root, &o.key())).unwrap_or_default();
+        if let Some(o) = old.as_ref() {
+            id.gone.push(o.key());
+        }
+        let r = SlotRec { id: mint_id(fnv64(&name) ^ made as u64), real_start: real, biome: -1, how: "created".into(), ms: now_ms() };
+        id.put(&root, &name, Some(r.clone()));
+        id.created += 1;
+        id.generation += 1;
+        if chal == 0 {
+            id.pending.retain(|p| p.idx != idx);
+        }
+        id.event(
+            "created",
+            Json::obj()
+                .with("slot", name.clone())
+                .with("idx", idx)
+                .with("challenge", chal)
+                .with("key", r.key())
+                .with("real_start", real)
+                .with("replaces", old.map(|o| o.key()))
+                .with("removed", removed.iter().map(|p| Json::from(p.display().to_string())).collect::<Vec<_>>()),
+        );
+    });
+}
+
+unsafe fn on_delete_called(idx: i32, before: Vec<usize>) {
+    let Some(sh) = crate::shared() else { return };
+    let rt = &sh.rt;
+    let Some(gsd) = loaded_save(rt) else { return };
+    if let Some(why) = ignore_save_call(rt, gsd) {
+        info!("sidecar: TryDeleteCampaignAsync({idx}) ignored: {why}");
+        return;
+    }
+    let tag = save_tag(rt);
+    let after = slot_ptrs(rt);
+    let root = root();
+    with_ident(|id| {
+        if !apply_delete(id, &root, &tag, idx, &before, &after, "TryDeleteCampaignAsync") {
+            let name = slot_name(&tag, None, idx);
+            id.event("delete requested", Json::obj().with("slot", name).with("idx", idx).with("note", "campaign still in the list; checked again after the next save"));
+            id.pending.retain(|p| p.idx != idx);
+            id.pending.push(PendingDelete { idx, before, ms: now_ms() });
+        }
+    });
+}
+
+/// The delete of slot `idx` happened (its object left the list): delete its files and record,
+/// and move the records of the campaigns that changed slot. False if it has not happened yet.
+fn apply_delete(id: &mut Ident, root: &Path, tag: &str, idx: i32, before: &[usize], after: &[usize], why: &str) -> bool {
+    let Some(moves) = moves_after_delete(before, after, idx.max(0) as usize) else { return false };
+    let name = slot_name(tag, None, idx);
+    finalize_delete(id, root, &name, why);
+    // Read every moving record first, clear the old names, then write the new ones (a shift
+    // down moves s4 -> s3 while s5 -> s4).
+    let recs: Vec<(String, String, Option<SlotRec>)> = moves.iter().map(|(j, k)| (slot_name(tag, None, *j as i32), slot_name(tag, None, *k as i32), None)).collect();
+    let recs: Vec<(String, String, Option<SlotRec>)> = recs.into_iter().map(|(f, t, _)| { let r = id.rec(root, &f); (f, t, r) }).collect();
+    for (f, _, r) in &recs {
+        if r.is_some() {
+            id.put(root, f, None);
+        }
+    }
+    for (f, t, r) in recs {
+        if let Some(r) = r {
+            id.put(root, &t, Some(r.clone()));
+            if id.current.as_ref().map(|c| c.0 == f).unwrap_or(false) {
+                id.current = Some((t.clone(), r.key()));
+            }
+            id.event("slot moved", Json::obj().with("from", f).with("to", t).with("key", r.key()));
+        }
+    }
+    true
+}
+
+/// After a game save: finish deletes whose campaign object has since left the list.
+unsafe fn check_pending(rt: &Runtime) {
+    if with_ident(|id| id.pending.is_empty()) {
+        return;
+    }
+    let root = root();
+    let now = now_ms();
+    let tag = save_tag(rt);
+    let after = slot_ptrs(rt);
+    with_ident(|id| {
+        let pend = std::mem::take(&mut id.pending);
+        for p in pend {
+            if apply_delete(id, &root, &tag, p.idx, &p.before, &after, "TryDeleteCampaignAsync (after save)") {
+                continue;
+            }
+            if now.saturating_sub(p.ms) < 300_000 {
+                id.pending.push(p);
+            } else {
+                warn!("sidecar: a delete of campaign slot {} was requested but the campaign stayed for 5 min; files kept", p.idx);
+            }
+        }
+    });
+}
+
+static T_CREATE: AtomicUsize = AtomicUsize::new(0);
+type CreateFn = unsafe extern "C-unwind" fn(Ptr, i32, i32, *const c_void) -> Ptr;
+static T_DELETE: AtomicUsize = AtomicUsize::new(0);
+type DeleteFn = unsafe extern "C-unwind" fn(i32, Ptr, *const c_void);
+
+/// `GlobalSaveData.CreateNewCampaign(campaignIndex, challengeId)`: a new campaign object goes
+/// into a slot (new game, restart, challenge restart, delete-all, a save into an empty slot).
+unsafe extern "C-unwind" fn h_create(this: Ptr, idx: i32, chal: i32, mi: *const c_void) -> Ptr {
+    let r = std::mem::transmute::<usize, CreateFn>(T_CREATE.load(Ordering::Acquire))(this, idx, chal, mi);
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| on_created(this, idx, chal, r)));
+    r
+}
+
+/// `GlobalSaveData.TryDeleteCampaignAsync(campaignIndex, callback)` (static): the save-slots
+/// menu deletes a campaign.
+unsafe extern "C-unwind" fn h_delete(idx: i32, cb: Ptr, mi: *const c_void) {
+    let before = catch_unwind(|| crate::shared().map(|sh| slot_ptrs(&sh.rt)).unwrap_or_default()).unwrap_or_default();
+    std::mem::transmute::<usize, DeleteFn>(T_DELETE.load(Ordering::Acquire))(idx, cb, mi);
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| on_delete_called(idx, before)));
+}
+
 /// Owner id of the core's own hook links.
 pub const OWNER: &str = "sidecar";
 
-/// Hooks the game's save entry once (the first mod that needs sidecars calls it). Returns 1 when
-/// hooked.
+/// Hooks the game's save entry and the campaign create/delete calls once (the first mod that
+/// needs sidecars calls it). Returns the number of hooks placed.
 pub unsafe fn install(rt: &Runtime) -> usize {
     if INSTALLED.swap(true, Ordering::AcqRel) {
         return 1;
@@ -179,6 +740,19 @@ pub unsafe fn install(rt: &Runtime) -> usize {
             Err(e) => error!("sidecar: cannot hook GlobalSaveData.SaveAsync: {e}"),
         },
         None => warn!("sidecar: GlobalSaveData.SaveAsync/1 not found"),
+    }
+    for (m, argc, h, slot) in [("CreateNewCampaign", 2, h_create as *const () as usize, &T_CREATE), ("TryDeleteCampaignAsync", 2, h_delete as *const () as usize, &T_DELETE)] {
+        let p = rt.class(crate::coop::ACS, "", "GlobalSaveData").and_then(|k| rt.method(k, m, argc)).and_then(|mi| rt.method_pointer(mi)).filter(|p| rt.in_module(*p));
+        match p {
+            Some(p) => match crate::detour::hook(p, OWNER, h, slot) {
+                Ok(hk) => {
+                    n += 1;
+                    info!("sidecar: hooked GlobalSaveData.{m} at GameAssembly+0x{:X} (stole {})", p - rt.base, hk.stolen);
+                }
+                Err(e) => error!("sidecar: cannot hook GlobalSaveData.{m}: {e}"),
+            },
+            None => warn!("sidecar: GlobalSaveData.{m}/{argc} not found (campaign ids then come from first sight only)"),
+        }
     }
     n
 }
@@ -233,5 +807,99 @@ mod tests {
         std::fs::write(&p, "{not json").unwrap();
         assert!(load_in(&root, "director", "k").is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn slot_names_and_keys_are_valid_and_apart() {
+        let a = profile_tag("C:\\Users\\x\\AppData\\LocalLow\\noio\\KingdomTwoCrowns");
+        let b = profile_tag("c:/users/x/appdata/locallow/noio/kingdomtwocrowns/");
+        assert_eq!(a, b, "slashes, case and a trailing slash do not change the tag");
+        assert_eq!(a.len(), 8);
+        assert_ne!(a, profile_tag("C:/Users/x/AppData/Local/kingdom-multiplayer/profiles/rig0"));
+        assert_eq!(slot_name("0badf00d", None, 3), "p0badf00d-s3");
+        assert_eq!(slot_name("0badf00d", Some(12), 3), "p0badf00d-x12");
+        assert!(valid_name(&slot_name(&a, Some(i32::MAX), 0)));
+        let ids: Vec<String> = (0..64).map(|i| mint_id(i)).collect();
+        for id in &ids {
+            assert_eq!(id.len(), 16);
+            assert!(valid_name(&key_for_id(id)) && valid_name(&format!("{}-prev", key_for_id(id))));
+        }
+        let mut d = ids.clone();
+        d.sort();
+        d.dedup();
+        assert_eq!(d.len(), ids.len(), "minted ids differ");
+    }
+
+    #[test]
+    fn slot_record_round_trip_and_bad_ids() {
+        let r = SlotRec { id: "0123456789abcdef".into(), real_start: 346, biome: -1, how: "created".into(), ms: 5 };
+        assert_eq!(SlotRec::from_json(&Json::parse(&r.json().dump()).unwrap()), Some(r.clone()));
+        assert_eq!(r.key(), "k0123456789abcdef");
+        for bad in ["", "xyz", "0123456789abcdeg", "0123456789abcdef0"] {
+            assert_eq!(SlotRec::from_json(&r.json().with("id", bad)), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn resolve_keeps_fills_and_mints() {
+        let r = SlotRec { id: "00000000000000aa".into(), real_start: 346, biome: 2, how: "created".into(), ms: 0 };
+        assert_eq!(resolve(None, 346, 2), Resolve::Mint { orphan: None });
+        assert_eq!(resolve(Some(&r), 346, 2), Resolve::Keep);
+        assert_eq!(resolve(Some(&r), 347, 2), Resolve::Mint { orphan: Some(r.id.clone()) }, "another start day: replaced while the mod was off");
+        assert_eq!(resolve(Some(&r), 346, 0), Resolve::Mint { orphan: Some(r.id.clone()) }, "another biome");
+        let fresh = SlotRec { biome: -1, ..r.clone() };
+        assert_eq!(resolve(Some(&fresh), 346, 0), Resolve::FillBiome, "biome unknown at creation is recorded at first sight");
+        assert_eq!(resolve(Some(&fresh), 345, 0), Resolve::Mint { orphan: Some(r.id.clone()) });
+    }
+
+    #[test]
+    fn deleting_a_campaign_removes_every_mods_files_and_nothing_else() {
+        let root = tmp_root("del");
+        let v = Json::obj().with("x", 1);
+        save_in(&root, "director", "kaaaa", &v).unwrap();
+        save_in(&root, "director", "kaaaa-prev", &v).unwrap();
+        save_in(&root, "director", "kbbbb", &v).unwrap();
+        save_in(&root, "director", "profile", &v).unwrap();
+        save_in(&root, "coinfall", "kaaaa", &v).unwrap();
+        save_in(&root, REGISTRY, "kaaaa", &v).unwrap();
+        let mut gone = delete_campaign_files_in(&root, "kaaaa");
+        gone.sort();
+        assert_eq!(gone.len(), 3, "{gone:?}");
+        assert_eq!(load_in(&root, "director", "kaaaa").unwrap(), None);
+        assert_eq!(load_in(&root, "director", "kaaaa-prev").unwrap(), None);
+        assert_eq!(load_in(&root, "coinfall", "kaaaa").unwrap(), None);
+        assert!(load_in(&root, "director", "kbbbb").unwrap().is_some(), "another campaign stays");
+        assert!(load_in(&root, "director", "profile").unwrap().is_some(), "the unlock profile stays");
+        assert!(load_in(&root, REGISTRY, "kaaaa").unwrap().is_some(), "the registry folder is not a mod folder");
+        assert!(delete_campaign_files_in(&root, "../x").is_empty());
+        assert!(delete_campaign_files_in(&tmp_root("none"), "kaaaa").is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_day_biome_files_move_to_the_id_key_once() {
+        let root = tmp_root("legacy");
+        save_in(&root, "director", "c346-b0", &Json::obj().with("opted_in", true)).unwrap();
+        save_in(&root, "coinfall", "c346-b0", &Json::obj().with("n", 1)).unwrap();
+        save_in(&root, "coinfall", "k1", &Json::obj().with("n", 2)).unwrap();
+        let moved = adopt_legacy_in(&root, "c346-b0", "k1");
+        assert_eq!(moved.len(), 1, "coinfall already has a file under the new key: left alone");
+        assert_eq!(load_in(&root, "director", "k1").unwrap().and_then(|j| j.bool("opted_in")), Some(true));
+        assert_eq!(load_in(&root, "director", "c346-b0").unwrap(), None);
+        assert_eq!(load_in(&root, "coinfall", "k1").unwrap().and_then(|j| j.num("n")), Some(2.0));
+        assert!(adopt_legacy_in(&root, "c346-b0", "k2").iter().all(|p| !p.starts_with(root.join("sidecar").join("director"))), "a second campaign finds no director file to take");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_delete_shifts_later_campaigns_down_by_object() {
+        // Seen live: deleting slot 3 of 5 moved slot 4's campaign to slot 3.
+        assert_eq!(moves_after_delete(&[10, 11, 12, 13, 14], &[10, 11, 12, 14], 3), Some(vec![(4, 3)]));
+        assert_eq!(moves_after_delete(&[10, 11, 12], &[10, 12], 1), Some(vec![(2, 1)]));
+        assert_eq!(moves_after_delete(&[10, 11, 12], &[10, 11], 2), Some(vec![]), "the last slot: nothing moves");
+        assert_eq!(moves_after_delete(&[10, 11, 12], &[10, 99, 12], 1), Some(vec![]), "replaced in place");
+        assert_eq!(moves_after_delete(&[10, 11, 12], &[10, 11, 12], 1), None, "not deleted yet");
+        assert_eq!(moves_after_delete(&[10, 0, 12], &[10, 12], 1), None, "an empty slot has nothing to delete");
+        assert_eq!(moves_after_delete(&[10], &[10], 5), None, "out of range");
     }
 }
