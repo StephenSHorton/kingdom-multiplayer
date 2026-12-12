@@ -129,6 +129,8 @@ Whitelist (`validate::Rules::default`). Each kind is bound to one channel, one r
 | MOD_RELIABLE | 35 | BULK | both | max | 500, 1000; 16 MB/s |
 | MOD_STATE | 36 | STATE (unrel) | h->c | 1180 | 200, 400 |
 
+The loader runs the content-pack sync (docs/design/PACKS.md section 8) on MOD_RELIABLE with the reserved mod id `core:packs`, after WELCOME and before the game join; kmp-net itself carries it like any mod message (no layout change, PROTO stays 3).
+
 - **Mod channel kinds (PROTO 3):** payload `mod id str | body`. The mod id is a string, not ECOSYSTEM 2.5's index into a sorted channel list, because peers with different mod lists may share a session and indices would misroute. `MOD_STATE` is latest-value state from the host; its cap (1180) leaves room for the 16-byte envelope and the 4-byte mux forward header, so a message to a second copy forwarded through another client still fits one datagram. kmp-net delivers both kinds as application messages; the loader (modnet.rs) drops and counts a message for a mod that is not on, and never treats it as a violation.
 
 - Kinds below 32 are session-internal and fixed. Application kinds (32 and up) can be added or tuned with `Rules::set`.

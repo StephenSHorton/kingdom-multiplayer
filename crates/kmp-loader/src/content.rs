@@ -49,18 +49,25 @@ const CORE: &str = "UnityEngine.CoreModule.dll";
 
 pub struct ContentMod;
 
-/// Set once at least one pack entry loaded and the hooks went in. Only then is `content` in the
-/// handshake mods list: with no pack it is on for its probes alone (whenever the debug mod is on:
-/// a ctl port, the rig, a second copy), and that must not make a player with a ctl port refuse,
-/// or be refused by, everyone without one (Stephen 2026-12-12: debug stays out of the mods check).
+/// Set once at least one pack entry loaded and the hooks went in.
 static PACKS_LIVE: AtomicBool = AtomicBool::new(false);
+
+/// Whether pack hooks are installed (at least one entry loaded at boot).
+pub fn packs_live() -> bool {
+    PACKS_LIVE.load(Ordering::Acquire)
+}
 
 impl crate::mods::Mod for ContentMod {
     fn id(&self) -> &'static str {
         ID
     }
+    /// Never in the code-mods list: the packs themselves are the check. After the kmp WELCOME
+    /// the host offers its `client_required` packs (id, version, content hash) and a joiner
+    /// downloads what it lacks; a pack set that cannot be matched is refused there with the
+    /// `ModsMismatch` path (packnet.rs). So a player with no packs, or with `content` on only
+    /// for its probes (a ctl port), never refuses or is refused by anyone over `content` alone.
     fn in_handshake(&self) -> bool {
-        PACKS_LIVE.load(Ordering::Acquire)
+        false
     }
     unsafe fn on_load(&self, cx: &crate::mods::LoadCx) -> Result<crate::mods::Loaded, String> {
         use crate::mods::Loaded;
@@ -68,7 +75,14 @@ impl crate::mods::Mod for ContentMod {
             return Ok(Loaded::Off("MethodInfo layout check failed".into()));
         }
         let dirs = pack_dirs();
-        let (packs, defs) = load_packs(&dirs);
+        let (packs, defs, bundles) = load_packs_full(&dirs);
+        for p in &packs {
+            match (&p.error, &p.hash) {
+                (None, Some(h)) => info!("content: pack {} {} ({}, {} bytes, hash {})", p.id, p.version, p.multiplayer, p.bytes, &crate::packfiles::hex(h)[..16]),
+                (Some(e), _) => warn!("content: pack {} not loaded: {e}", p.id),
+                _ => {}
+            }
+        }
         for d in &defs {
             match &d.skipped {
                 None => info!("content: steed {}/{} '{}' = SteedType {} (base {}), net id {}", d.pack, d.key, d.name, d.mod_type, d.base, net_id(d, 0)),
@@ -76,16 +90,17 @@ impl crate::mods::Mod for ContentMod {
             }
         }
         let live = defs.iter().filter(|d| d.skipped.is_none()).count();
-        let debug_on = cx.test || cx.cfg.effective_ctl_port() != 0;
         {
             let mut r = lock(&REG);
             r.dirs = dirs.iter().map(|d| d.display().to_string()).collect();
             r.packs = packs;
             r.defs = defs;
+            r.bundles = bundles;
         }
         if live == 0 {
-            // Probes stay available on test launches; nothing is hooked.
-            return Ok(if debug_on { Loaded::On } else { Loaded::Off("no content pack with a loadable entry".into()) });
+            // On with nothing hooked: a joiner receives a host's packs only with `content` on
+            // (packnet.rs), and the probes stay available.
+            return Ok(Loaded::On);
         }
         // An unknown base skips that entry only (one bad pack must not take the others down).
         let names: Vec<String> = lock(&REG).defs.iter().map(|d| d.base.clone()).collect();
@@ -107,7 +122,7 @@ impl crate::mods::Mod for ContentMod {
         }
         let live = lock(&REG).defs.iter().filter(|d| d.skipped.is_none()).count();
         if live == 0 {
-            return Ok(if debug_on { Loaded::On } else { Loaded::Off("no content pack with a loadable entry".into()) });
+            return Ok(Loaded::On);
         }
         let n = install_hooks(cx.rt);
         PACKS_LIVE.store(true, Ordering::Release);
@@ -452,6 +467,7 @@ pub fn register_commands() {
         Command { name: "probe_steeds", main_thread: true, handler: cmd_probe_steeds, help: "{type?}: read-only: every steed prefab (Resources, SteedX.GetPrefabPath) with its abilities (GetComponentsInChildren), look fields and material; plus the current biome's steed list" },
         Command { name: "probe_recolor", main_thread: true, handler: cmd_probe_recolor, help: "read-only: the ridden steed's recolour state (look fields, SpriteRendererFX colours, materials) and the raw colours of its current sprite" },
         Command { name: "packs", main_thread: true, handler: cmd_packs, help: "content packs: folders searched, packs, steed entries with their SteedType, net id, colours, stats, template and skip reason; the ridden-steed sidecar" },
+        Command { name: "pack_tamper", main_thread: false, handler: crate::packnet::cmd_tamper, help: "{mode: off|flip|oversize|badfile|escape}: test profile only: corrupt the content packs this game offers to joiners from now on (a live host session too) (flip a byte on the wire, add a 5 MiB file, a program file or a ../ path), to prove a joiner refuses them" },
         Command { name: "recolor_test", main_thread: true, handler: cmd_recolor_test, help: "{channel: a|b|c, color: #rrggbb}: set one recolour channel on the ridden steed's renderer (key-rule probe)" },
     ] {
         ctl::register(c);
@@ -519,6 +535,31 @@ pub struct PackInfo {
     pub version: String,
     pub dir: String,
     pub error: Option<String>,
+    /// `client_required`, `host_only` or `local_only` (PACKS.md section 3).
+    pub multiplayer: String,
+    /// sha256 of the pack's canonical bundle (packfiles.rs), when its files passed the checks.
+    pub hash: Option<[u8; 32]>,
+    /// Bundle size in bytes.
+    pub bytes: usize,
+}
+
+/// The `multiplayer` values a pack may declare.
+pub const MULTIPLAYER_VALUES: [&str; 3] = ["client_required", "host_only", "local_only"];
+
+/// A pack this game runs for the current kmp session only: one the host sent (stored in the
+/// per-session cache) or one of our own that matches the host's exactly.
+#[derive(Clone, Debug)]
+pub struct SessionPack {
+    pub id: String,
+    pub version: String,
+    pub hash: [u8; 32],
+    /// "local" (our own installed copy matched the host's) or "downloaded".
+    pub source: &'static str,
+    pub bytes: usize,
+    pub dir: String,
+    pub defs: Vec<SteedDef>,
+    /// Download time in ms (0 for local).
+    pub ms: u64,
 }
 
 fn s_of(m: &std::collections::BTreeMap<String, crate::config::Value>, k: &str) -> Option<String> {
@@ -632,8 +673,19 @@ pub fn pack_dirs() -> Vec<PathBuf> {
 
 /// Every pack under the given folders (the first folder wins for a pack id).
 pub fn load_packs(dirs: &[PathBuf]) -> (Vec<PackInfo>, Vec<SteedDef>) {
+    let (p, d, _) = load_packs_full(dirs);
+    (p, d)
+}
+
+type Bundles = std::collections::BTreeMap<String, std::sync::Arc<Vec<u8>>>;
+
+/// [`load_packs`] plus each good pack's canonical bundle (what a host sends a joiner). Every pack
+/// is read once into memory under the packfiles.rs rules and parsed from those bytes, so what is
+/// hashed and offered is exactly what was loaded.
+pub fn load_packs_full(dirs: &[PathBuf]) -> (Vec<PackInfo>, Vec<SteedDef>, Bundles) {
     let mut packs: Vec<PackInfo> = Vec::new();
     let mut defs = Vec::new();
+    let mut bundles = Bundles::new();
     for root in dirs {
         let Ok(rd) = std::fs::read_dir(root) else { continue };
         let mut subs: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.join("mod.toml").is_file()).collect();
@@ -643,10 +695,16 @@ pub fn load_packs(dirs: &[PathBuf]) -> (Vec<PackInfo>, Vec<SteedDef>) {
             if packs.iter().any(|p| p.id == folder) {
                 continue;
             }
-            let mut info = PackInfo { id: folder.clone(), version: String::new(), dir: dir.display().to_string(), error: None };
-            match read_pack(&dir, &folder) {
-                Ok((ver, mut d)) => {
+            let mut info = PackInfo { id: folder.clone(), version: String::new(), dir: dir.display().to_string(), error: None, multiplayer: String::new(), hash: None, bytes: 0 };
+            let read = crate::packfiles::scan_dir(&dir).and_then(|files| read_pack_files(&files, &folder).map(|r| (r, files)));
+            match read {
+                Ok(((ver, mp, mut d), files)) => {
+                    let bundle = crate::packfiles::encode(&files);
                     info.version = ver;
+                    info.multiplayer = mp;
+                    info.hash = Some(crate::packfiles::hash(&bundle));
+                    info.bytes = bundle.len();
+                    bundles.insert(folder.clone(), std::sync::Arc::new(bundle));
                     defs.append(&mut d);
                 }
                 Err(e) => info.error = Some(e),
@@ -655,12 +713,15 @@ pub fn load_packs(dirs: &[PathBuf]) -> (Vec<PackInfo>, Vec<SteedDef>) {
         }
     }
     assign_ids(&mut defs);
-    (packs, defs)
+    (packs, defs, bundles)
 }
 
-fn read_pack(dir: &Path, folder: &str) -> Result<(String, Vec<SteedDef>), String> {
-    let text = std::fs::read_to_string(dir.join("mod.toml")).map_err(|e| format!("mod.toml: {e}"))?;
-    let (m, errs) = crate::config::parse(&text);
+/// Parses a pack from its checked files (packfiles.rs): the manifest, then every content entry.
+/// The same function reads an installed pack and one a host sent. Returns (version, multiplayer,
+/// steed entries).
+pub fn read_pack_files(files: &[crate::packfiles::PackFile], folder: &str) -> Result<(String, String, Vec<SteedDef>), String> {
+    let text = crate::packfiles::text(files, "mod.toml").ok_or("mod.toml missing")?;
+    let (m, errs) = crate::config::parse(text);
     if let Some(e) = errs.first() {
         return Err(format!("mod.toml: {e}"));
     }
@@ -672,19 +733,66 @@ fn read_pack(dir: &Path, folder: &str) -> Result<(String, Vec<SteedDef>), String
         return Err("mod.toml kind must be \"data\"".into());
     }
     let version = s_of(&m, "version").unwrap_or_default();
+    if !is_version(&version) {
+        return Err(format!("mod.toml version '{version}' is not MAJOR.MINOR.PATCH"));
+    }
+    let mp = s_of(&m, "multiplayer").unwrap_or_default();
+    if !MULTIPLAYER_VALUES.contains(&mp.as_str()) {
+        return Err(format!("mod.toml multiplayer '{mp}' must be one of {}", MULTIPLAYER_VALUES.join(", ")));
+    }
     let mut out = Vec::new();
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir.join("content")).map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "toml")).collect()).unwrap_or_default();
-    files.sort();
-    for f in files {
-        let key = f.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        let t = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
-        match parse_steed(&id, &key, &t) {
+    let mut entries: Vec<&crate::packfiles::PackFile> = files.iter().filter(|f| f.path.starts_with("content/")).collect();
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    for f in entries {
+        let key = f.path.trim_start_matches("content/").trim_end_matches(".toml");
+        let t = std::str::from_utf8(&f.bytes).map_err(|_| format!("{}: not UTF-8", f.path))?;
+        match parse_steed(&id, key, t) {
             Ok(Some(d)) => out.push(d),
             Ok(None) => {}
             Err(e) => return Err(format!("content/{key}.toml: {e}")),
         }
     }
-    Ok((version, out))
+    Ok((version, mp, out))
+}
+
+pub fn is_version(v: &str) -> bool {
+    let p: Vec<&str> = v.split('.').collect();
+    p.len() == 3 && p.iter().all(|x| !x.is_empty() && x.len() <= 6 && x.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The packs a host offers a joiner: good, `client_required`, with their bundles. Sorted by id.
+pub fn offers() -> Vec<(String, String, [u8; 32], std::sync::Arc<Vec<u8>>)> {
+    if !crate::mods::is_on(ID) {
+        return Vec::new();
+    }
+    let r = lock(&REG);
+    r.packs
+        .iter()
+        .filter(|p| p.error.is_none() && p.multiplayer == "client_required")
+        .filter_map(|p| Some((p.id.clone(), p.version.clone(), p.hash?, r.bundles.get(&p.id)?.clone())))
+        .collect()
+}
+
+/// This game's own installed `client_required` packs: (id, version, hash).
+pub fn local_entries() -> Vec<(String, String, [u8; 32])> {
+    offers().into_iter().map(|(i, v, h, _)| (i, v, h)).collect()
+}
+
+/// The pack set this game runs for the current session (the host's, matched or downloaded).
+/// Returns it with the steed ids derived from the whole set.
+pub fn set_session(mut packs: Vec<SessionPack>) -> Vec<SessionPack> {
+    packs.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut all: Vec<SteedDef> = packs.iter_mut().flat_map(|p| std::mem::take(&mut p.defs)).collect();
+    assign_ids(&mut all);
+    for p in packs.iter_mut() {
+        p.defs = all.iter().filter(|d| d.pack == p.id).cloned().collect();
+    }
+    lock(&REG).session = packs.clone();
+    packs
+}
+
+pub fn clear_session() {
+    lock(&REG).session.clear();
 }
 
 // ------------------------------------------------------------------ sidecar (pure)
@@ -845,6 +953,10 @@ struct Reg {
     /// (campaign key, [(player, id)]) the game's last save of that campaign holds, as read from /
     /// written to `<home>/sidecar/content/<key>.json`.
     side: Option<(String, Vec<(i32, String)>)>,
+    /// Each good pack's canonical bundle, by id (offered to joiners when `client_required`).
+    bundles: Bundles,
+    /// Packs for the current kmp session (packnet.rs); inert like all content in a session.
+    session: Vec<SessionPack>,
     /// What the local monarch rides now, not yet covered by a game save, and since when.
     side_pending: Pending,
     next_poll: u64,
@@ -861,6 +973,8 @@ static REG: Mutex<Reg> = Mutex::new(Reg {
     holder: 0,
     templates: Vec::new(),
     side: None,
+    bundles: Bundles::new(),
+    session: Vec::new(),
     side_pending: None,
     next_poll: 0,
     converted: 0,
@@ -1523,7 +1637,21 @@ fn cmd_packs(_: &Json) -> Json {
         let side = now.as_ref().and_then(|n| crate::sidecar::path(ID, &n.key).ok()).map(|p| p.display().to_string());
         let legacy = legacy_path(rt).filter(|p| p.exists()).map(|p| p.display().to_string());
         let r = lock(&REG);
-        let packs: Vec<Json> = r.packs.iter().map(|p| Json::obj().with("id", p.id.as_str()).with("version", p.version.as_str()).with("dir", p.dir.as_str()).with("error", p.error.clone())).collect();
+        let packs: Vec<Json> = r
+            .packs
+            .iter()
+            .map(|p| {
+                Json::obj()
+                    .with("id", p.id.as_str())
+                    .with("version", p.version.as_str())
+                    .with("dir", p.dir.as_str())
+                    .with("error", p.error.clone())
+                    .with("multiplayer", p.multiplayer.as_str())
+                    .with("hash", p.hash.as_ref().map(crate::packfiles::hex))
+                    .with("bytes", p.bytes)
+            })
+            .collect();
+        let session: Vec<Json> = r.session.iter().map(session_json).collect();
         let steeds: Vec<Json> = r
             .defs
             .iter()
@@ -1548,6 +1676,7 @@ fn cmd_packs(_: &Json) -> Json {
             .with("dirs", r.dirs.iter().map(|d| Json::from(d.as_str())).collect::<Vec<_>>())
             .with("packs", packs)
             .with("steeds", steeds)
+            .with("session_packs", session)
             .with("single_player", solo_now)
             .with("sidecar", side)
             .with("campaign", now.as_ref().map(|n| Json::obj().with("key", n.key.as_str()).with("slot", n.slot.as_str())))
@@ -1561,6 +1690,21 @@ fn cmd_packs(_: &Json) -> Json {
             .with("redirected", r.redirected)
             .with("mapped", r.mapped)
     }
+}
+
+pub fn session_json(p: &SessionPack) -> Json {
+    Json::obj()
+        .with("id", p.id.as_str())
+        .with("version", p.version.as_str())
+        .with("hash", crate::packfiles::hex(&p.hash))
+        .with("source", p.source)
+        .with("bytes", p.bytes)
+        .with("ms", p.ms)
+        .with("dir", p.dir.as_str())
+        .with(
+            "steeds",
+            p.defs.iter().map(|d| Json::obj().with("id", format!("{}/{}", d.pack, d.key)).with("steed_type", d.skipped.is_none().then_some(d.mod_type)).with("skipped", d.skipped.clone())).collect::<Vec<_>>(),
+        )
 }
 
 #[cfg(test)]
@@ -1722,5 +1866,21 @@ mod tests {
         assert_eq!((grey.mod_type, grey.skipped.clone()), (MOD_TYPE_BASE, None));
         let gun = defs.iter().find(|d| d.key == "chaingun").expect("chaingun");
         assert!(gun.skipped.is_some());
+        let p = packs.iter().find(|p| p.id == "steeds-extra").unwrap();
+        assert_eq!((p.multiplayer.as_str(), p.version.as_str()), ("client_required", "0.1.0"));
+        assert!(p.hash.is_some() && p.bytes > 0);
+    }
+
+    #[test]
+    fn manifests_are_checked() {
+        use crate::packfiles::tests::f;
+        let entry = f("content/a.toml", b"[entry]\nkey = \"a\"\ntype = \"projectile\"\n");
+        let man = |s: &str| vec![f("mod.toml", s.as_bytes()), entry.clone()];
+        let good = "id = \"p\"\nversion = \"1.2.3\"\nkind = \"data\"\nmultiplayer = \"client_required\"\n";
+        assert_eq!(read_pack_files(&man(good), "p").unwrap().1, "client_required");
+        assert!(read_pack_files(&man(good), "q").is_err(), "id differs from the folder");
+        assert!(read_pack_files(&man(&good.replace("data", "code")), "p").is_err());
+        assert!(read_pack_files(&man(&good.replace("client_required", "client_only")), "p").is_err());
+        assert!(read_pack_files(&man(&good.replace("1.2.3", "1.2")), "p").is_err());
     }
 }

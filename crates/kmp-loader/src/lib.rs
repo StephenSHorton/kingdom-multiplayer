@@ -29,6 +29,8 @@ pub mod mods;
 pub mod modnet;
 pub mod nplayer;
 pub mod offscreen;
+pub mod packfiles;
+pub mod packnet;
 pub mod overlay;
 pub mod players;
 pub mod riders;
