@@ -434,6 +434,9 @@ struct PendingDelete {
 #[derive(Default)]
 struct Ident {
     tag: Option<String>,
+    /// The save folder (`Application.persistentDataPath`) the tag was made from: old slot-keyed
+    /// mod files there follow slot changes (content's `ridden.toml`).
+    folder: Option<PathBuf>,
     /// Slot records read so far (`None` = no file).
     recs: Vec<(String, Option<SlotRec>)>,
     generation: u64,
@@ -515,8 +518,19 @@ unsafe fn save_tag(rt: &Runtime) -> String {
     let path = rt.call_static("UnityEngine.CoreModule.dll", "UnityEngine", "Application", "get_persistentDataPath", &mut []).ok().and_then(|s| rt.read_string(s)).unwrap_or_default();
     let t = profile_tag(&path);
     info!("sidecar: save folder {path:?} has registry tag {t}");
-    with_ident(|id| id.tag = Some(t.clone()));
+    with_ident(|id| {
+        id.tag = Some(t.clone());
+        id.folder = (!path.is_empty()).then(|| PathBuf::from(&path));
+    });
     t
+}
+
+/// Old slot-keyed mod files (from before campaign ids) follow a slot change, so a later first
+/// sight never hands a stale slot entry to another campaign.
+fn legacy_slot_change(id: &Ident, change: crate::content::LegacySlotChange) {
+    if let Some(f) = id.folder.as_ref() {
+        crate::content::legacy_slot_change(f, change);
+    }
 }
 
 /// Every slot's campaign object of the loaded save, in slot order (0 = empty).
@@ -652,6 +666,7 @@ fn wipe_tag(id: &mut Ident, root: &Path, tag: &str, why: &str) {
     }
     id.deleted += done.len() as u64;
     id.generation += 1;
+    legacy_slot_change(id, crate::content::LegacySlotChange::Wiped);
     id.event(
         "deleted everything",
         Json::obj().with("tag", tag.to_string()).with("why", why).with(
@@ -737,6 +752,7 @@ unsafe fn on_created(this: Ptr, idx: i32, chal: i32, made: Ptr, before: Vec<usiz
         id.generation += 1;
         if let Some(k) = slot {
             id.pending.retain(|p| p.idx != k);
+            legacy_slot_change(id, crate::content::LegacySlotChange::Replaced(k));
         }
         id.event(
             "created",
@@ -764,7 +780,11 @@ unsafe fn on_delete_called(idx: i32, before: Vec<usize>, via: &'static str) {
     let after = slot_ptrs(rt);
     let root = root();
     with_ident(|id| {
-        if !apply_delete(id, &root, &tag, idx, &before, &after, via) {
+        if apply_delete(id, &root, &tag, idx, &before, &after, via) {
+            // Applied now: an older request for this slot must not apply a second time (it
+            // would delete the campaign that just moved into the slot).
+            id.pending.retain(|p| p.idx != idx);
+        } else {
             let name = slot_name(&tag, None, idx);
             id.event("delete requested", Json::obj().with("slot", name).with("idx", idx).with("note", "campaign still in the list; checked again after the next save"));
             id.pending.retain(|p| p.idx != idx);
@@ -779,6 +799,7 @@ fn apply_delete(id: &mut Ident, root: &Path, tag: &str, idx: i32, before: &[usiz
     let Some(moves) = moves_after_delete(before, after, idx.max(0) as usize) else { return false };
     let name = slot_name(tag, None, idx);
     finalize_delete(id, root, &name, why);
+    legacy_slot_change(id, crate::content::LegacySlotChange::Deleted(idx));
     // Read every moving record first, clear the old names, then write the new ones (a shift
     // down moves s4 -> s3 while s5 -> s4).
     let recs: Vec<(String, String, Option<SlotRec>)> = moves.iter().map(|(j, k)| (slot_name(tag, None, *j as i32), slot_name(tag, None, *k as i32), None)).collect();
@@ -1348,6 +1369,22 @@ mod tests {
         // new id, not the deleted campaign's (the old defect).
         assert_eq!(resolve(id.rec(&root, &slot_name(t, None, 1)).as_ref(), 346, 0), Resolve::Mint { orphan: None });
         assert!(wipe_tag_in(&root, t).is_empty(), "nothing left to wipe");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deletes_creates_and_delete_everything_carry_the_old_slot_keyed_file_along() {
+        use crate::content::{sidecar_parse, sidecar_text};
+        let root = tmp_root("legacyfile");
+        let t = "0badf00d";
+        let file = root.join("kmp").join("content").join("ridden.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, sidecar_text(&[(1, 0, "x/one".into()), (3, 0, "x/three".into())])).unwrap();
+        let mut id = Ident { folder: Some(root.clone()), ..Ident::default() };
+        assert!(apply_delete(&mut id, &root, t, 0, &[10, 11, 12, 13], &[11, 12, 13], "test"));
+        assert_eq!(sidecar_parse(&std::fs::read_to_string(&file).unwrap()), vec![(0, 0, "x/one".to_string()), (2, 0, "x/three".to_string())], "entries follow their campaigns down");
+        wipe_tag(&mut id, &root, t, "test");
+        assert!(!file.exists(), "delete everything drops the old file too");
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -774,6 +774,46 @@ pub fn adopt_legacy_ridden_in(root: &Path, legacy: &Path, key: &str, slot: i32) 
     Ok(taken)
 }
 
+/// What happened to the campaign slots since the old slot-keyed file was written (the core
+/// identity service reports it, sidecar.rs), so its not-yet-moved entries keep pointing at the
+/// campaign they were written for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LegacySlotChange {
+    /// Slot `n` was deleted: its entries go, later slots move down one (`List.RemoveAt`).
+    Deleted(i32),
+    /// Slot `n` holds a new campaign (new game, restart): its old entries go.
+    Replaced(i32),
+    /// Delete everything: no entry is valid any more.
+    Wiped,
+}
+
+/// The old slot-keyed entries after `change`.
+pub fn legacy_after(entries: &[(i32, i32, String)], change: LegacySlotChange) -> Vec<(i32, i32, String)> {
+    match change {
+        LegacySlotChange::Wiped => vec![],
+        LegacySlotChange::Replaced(n) => entries.iter().filter(|e| e.0 != n).cloned().collect(),
+        LegacySlotChange::Deleted(n) => entries.iter().filter(|e| e.0 != n).map(|e| if e.0 > n { (e.0 - 1, e.1, e.2.clone()) } else { e.clone() }).collect(),
+    }
+}
+
+/// Applies `change` to the old file `<save folder>/kmp/content/ridden.toml` if it exists
+/// (removed once empty). Called by the core identity service whether or not this mod is on, so
+/// a later first sight never hands a stale slot entry to another campaign.
+pub fn legacy_slot_change(save_folder: &Path, change: LegacySlotChange) {
+    let path = save_folder.join("kmp").join("content").join("ridden.toml");
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    let before = sidecar_parse(&text);
+    let after = legacy_after(&before, change);
+    if after == before {
+        return;
+    }
+    let res = if after.is_empty() { std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display())) } else { write_atomic(&path, &sidecar_text(&after)) };
+    match res {
+        Ok(()) => info!("content: legacy ridden sidecar {}: {change:?}, {} -> {} entr(ies)", path.display(), before.len(), after.len()),
+        Err(e) => warn!("content: legacy ridden sidecar: {e}"),
+    }
+}
+
 /// The sidecar entries after setting (campaign, player) to `id` (None removes it).
 pub fn sidecar_set(entries: &[(i32, i32, String)], campaign: i32, player: i32, id: Option<&str>) -> Vec<(i32, i32, String)> {
     let mut v: Vec<(i32, i32, String)> = entries.iter().filter(|e| !(e.0 == campaign && e.1 == player)).cloned().collect();
@@ -1140,7 +1180,14 @@ unsafe extern "C-unwind" fn h_playersteed(this: Ptr, player: i32, mi: *const c_v
             if !solo(rt) {
                 return;
             }
-            // `this` is the campaign being dressed: its id comes from the core registry.
+            // `this` is the campaign being dressed: its id comes from the core registry, which
+            // places it by `currentCampaign`, so only the current campaign may be asked (another
+            // one would be taken for a new campaign in the current slot and minted over it).
+            let cur = rt.call_static(ACS, "", "CampaignSaveData", "get_current", &mut []).ok().unwrap_or(std::ptr::null_mut());
+            if !cur.is_null() && cur != this {
+                info!("content: ApplyAppearance on a campaign that is not the current one; sidecar not consulted");
+                return;
+            }
             let Some(now) = crate::sidecar::campaign_now(rt, this) else { return };
             let c = now.key.clone();
             let id = ensure_sidecar(rt, &now).into_iter().find(|e| e.0 == player).map(|e| e.1);
@@ -1597,6 +1644,27 @@ mod tests {
         let p = std::env::temp_dir().join(format!("kmp-content-test-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         p
+    }
+
+    #[test]
+    fn legacy_slot_entries_follow_deletes_restarts_and_delete_everything() {
+        let e = vec![(0, 0, "a/0".to_string()), (1, 0, "a/1".to_string()), (2, 0, "a/2".to_string()), (3, 1, "a/3".to_string())];
+        assert_eq!(legacy_after(&e, LegacySlotChange::Deleted(1)), vec![(0, 0, "a/0".to_string()), (1, 0, "a/2".to_string()), (2, 1, "a/3".to_string())], "slot 1 goes, later slots move down");
+        assert_eq!(legacy_after(&e, LegacySlotChange::Replaced(2)), vec![(0, 0, "a/0".to_string()), (1, 0, "a/1".to_string()), (3, 1, "a/3".to_string())], "a new campaign in slot 2 takes nothing");
+        assert!(legacy_after(&e, LegacySlotChange::Wiped).is_empty());
+        let root = tmp("legacy-change");
+        let file = root.join("kmp").join("content").join("ridden.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, sidecar_text(&e)).unwrap();
+        legacy_slot_change(&root, LegacySlotChange::Deleted(0));
+        assert_eq!(sidecar_parse(&std::fs::read_to_string(&file).unwrap()), vec![(0, 0, "a/1".to_string()), (1, 0, "a/2".to_string()), (2, 1, "a/3".to_string())]);
+        // After the shift the steed of the old slot 2 is adopted by the campaign now in slot 1.
+        let moved = adopt_legacy_ridden_in(&root, &file, "kmoved", 1).unwrap();
+        assert_eq!(moved, vec![(0, "a/2".to_string())]);
+        legacy_slot_change(&root, LegacySlotChange::Wiped);
+        assert!(!file.exists(), "delete everything removes the old file");
+        legacy_slot_change(&root, LegacySlotChange::Wiped); // no file: no-op
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
