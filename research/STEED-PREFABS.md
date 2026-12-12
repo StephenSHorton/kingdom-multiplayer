@@ -249,3 +249,20 @@ Game colours read from other steed prefabs (a palette for packs; CONFIRMED live)
 - CONFIRMED live (ridden warhorse, one channel set to a pure colour at a time with `recolor_test`, screenshots diffed): channel A paints the caparison cloth (196 changed screen pixels), channel B the horse's coat: legs, tail and mane (364 pixels). Channel C changed nothing visible on the warhorse. The armour plates and head keep their own colours.
 - INFERRED: the output is multiplicative, key grey times channel colour times biome light. With B pure green, white-key texels gave (5, 198, 11) on screen and #aaaaaa-key texels (5, 135, 11), a ratio of about 0.68 = 0xaa/0xff. The raw texels of the 47x36 rect are greys (#aaaaaa 133, #ffffff 61, #d5d5d5, #eaeaea, ...) and blue-grey armour colours, with 582 part-transparent texels. Which texel property selects channel A versus B inside the shader (alpha, or the ETC1 external alpha texture) is not decoded.
 - CONFIRMED live (run-1797068962): a clone whose `Steed` fields were set before `Awake` gets the colours through the game's own path: the renderer's instanced material read `_RecolorA` #a11717, `_RecolorB` #979cab after `Awake`, with `recolorToCoatOfArms` false.
+
+## 10. Arrow attacks and their prefabs (mod 4 probe, run-1797098070, build 27314101, Greece; CONFIRMED live)
+
+| `ArrowAttack` asset | Arrow prefab | Sprite px | Shot speed | Gravity scale | Pool sync id |
+|---|---|---|---|---|---|
+| `Archer_OakAndBirch_ArrowAttack` | Arrow | 8x4 | 10 | 1 | 2 |
+| `Archer_Greece_ArrowAttack`, `Warrior_Ghost_Greece_ArrowAttack` | Sling Bullet | 3x3 | 12 | 1.5 | 102 |
+| `Archer_OakAndBirch_FireArrowAttack` | Fire Arrow | 15x3 | 10 | 1 | none loaded |
+| `Archer_Greece_FireArrowAttack` | Fire Sling Bullet | 3x3 | 12 | 1.5 | 113 |
+| `GreedArcherAttack` | GreedProjectile | 5x5 | 8 | 0.5 | 107 |
+| `JavelinThrower_Egypt_JavelinAttack` | Javelin | none | 27 | 1 | none loaded |
+
+- All are loaded whatever the biome, so a pack's `arrow` base works in Greece too. None carries `Persistent`. All hit for 1 except the javelin (14). Arrows use the damage source Arrow (2), the greed one 32768.
+- Materials: `Pow-Diffuse`, except GreedProjectile: `Pow-Emissive`. Rigidbody mass 1 on the Arrow.
+- The warhorse's `BuffUnitsSteedAbility`: cooldown 20 s, stamina cost 0, duration 0.
+- `Rigidbody2D.collisionDetectionMode` has no setter left in this build (stripped).
+- A round that meets the kingdom's own intact wall stops there (the game's arrow rule; archers lob over it). 40 rounds into a level 5 wall took none of its 520 hit points.

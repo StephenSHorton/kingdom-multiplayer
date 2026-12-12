@@ -518,6 +518,16 @@ unsafe fn build_arms(rt: &Runtime, gi: usize, g: &Gun) -> Result<Arms, String> {
     let sr = crate::nplayer::component(rt, go, CORE, "UnityEngine", "SpriteRenderer", false)?;
     let first = rounds.first().map(|h| target(rt, *h)).filter(|s| !s.is_null()).ok_or("bullet sprite")?;
     invoke_inst(rt, sr, "set_sprite", &mut [first])?;
+    // Rounds glow: the game's own lit projectile (the greed archers' shot) uses `Pow-Emissive`.
+    let glow = all_of(rt, ak, 64)
+        .into_iter()
+        .filter_map(|a| field_ptr(rt, a, "_arrowPrefab").and_then(|p| get_obj(rt, p, "get_gameObject")))
+        .filter_map(|go| crate::nplayer::component(rt, go, CORE, "UnityEngine", "SpriteRenderer", true).ok())
+        .filter_map(|r| get_obj(rt, r, "get_sharedMaterial"))
+        .find(|m| obj_name(rt, *m).is_some_and(|n| n.starts_with("Pow-Emissive")));
+    if let Some(m) = glow {
+        let _ = invoke_inst(rt, sr, "set_sharedMaterial", &mut [m]);
+    }
     // The attack: the asset's clone with our bullet, no force error and no random water drop.
     let ok = crate::nplayer::unity_class(rt, "Object").ok_or("Object class")?;
     let inst = rt.methods_named(ok, "Instantiate", 1).into_iter().find(|m| !(rt.api.il2cpp_method_is_generic)(*m)).ok_or("Object.Instantiate(Object)")?;
@@ -539,6 +549,25 @@ struct Mark {
     obj: Ptr,
     centre: [f32; 2],
     hp: i32,
+}
+
+/// Every `Enemy` or `Wall` within `range` units of `x` with its hit points, for the report.
+unsafe fn near_json(rt: &Runtime, class: &str, x: f32, range: f32) -> Vec<Json> {
+    let mut v = Vec::new();
+    for e in crate::rules::find_objects(rt, class) {
+        let Some(p) = position(rt, e).filter(|p| (p[0] - x).abs() <= range) else { continue };
+        let go = get_obj(rt, e, "get_gameObject");
+        let d = go.and_then(|g| crate::nplayer::component(rt, g, ACS, "", "Damageable", true).ok());
+        v.push(
+            Json::obj()
+                .with("name", go.and_then(|g| obj_name(rt, g)))
+                .with("x", (p[0] as f64 * 100.0).round() / 100.0)
+                .with("hp", d.and_then(|d| get::<i32>(rt, d, "get_hitPoints")))
+                .with("dead", d.and_then(|d| get::<u8>(rt, d, "get_isDead")).map(|b| b != 0)),
+        );
+    }
+    v.truncate(20);
+    v
 }
 
 /// The nearest living greed ahead of `x` within `range` units.
@@ -823,6 +852,8 @@ pub fn cmd_gun(req: &Json) -> Json {
                 return fail("failed", format!("UpdateActionState: {e}"));
             }
         }
+        let x = position(rt, p).map(|x| x[0]).unwrap_or(0.0);
+        let (greed, walls) = (near_json(rt, "Enemy", x, 10.0), near_json(rt, "Wall", x, 10.0));
         let steed = field_ptr(rt, p, "_steed");
         let flag = |m: &str| steed.and_then(|s| get::<u8>(rt, s, m)).map(|v| v != 0);
         let (ready, progress, key) = (flag("IsManualAttackReady"), flag("IsAbilityInProgress"), key_held(rt));
@@ -849,6 +880,8 @@ pub fn cmd_gun(req: &Json) -> Json {
             .with("in_air", st.rounds.len())
             .with("impacts", st.fx.len())
             .with("pool", pool)
+            .with("greed_near", greed)
+            .with("walls_near", walls)
             .with("errors", st.errors)
             .with("last_error", st.last_error.clone())
             .with("log", st.log.iter().map(|l| Json::from(l.as_str())).collect::<Vec<_>>())

@@ -104,8 +104,10 @@ Spin-up and spin-down time are not numbers here: they are the lengths of the `sp
 | Table | Key | Rule |
 |---|---|---|
 | `[base]` | `prefab` | `arrow` (one rotated sprite, 8x4 class) or `fire_arrow` (own 4-key loop) (SPRITES.md §4) |
-| `[look]` | `sprite` | `src/<asset>.toml` with `kind = "projectile"` |
+| `[look]` | `sprite` | `src/<asset>.toml` with `kind = "projectile"` (first sequence = flight loop, drawn facing +x and mirrored, never rotated) |
+| | `impact` | optional; `src/<asset>.toml` with `kind = "effect"`, played once where a round lands |
 | `[stats]` | `hit_damage`, `perfect_damage_multiplier` | whole numbers >= 0 (`Arrow` int fields) |
+| | `speed_px` | whole game px per second, 32..2048 (default 512); rounds fly flat, without gravity |
 | | `can_bounce` | bool |
 
 ## 5. Frame map and sheet template
@@ -155,7 +157,7 @@ Mint (S7) owns the full spec: parts, variants, palette, patches, rig and review.
 | `artillery` | `rest` L, `brace` 1, `fire` 1, `reload` 1 | `fire`: `shell` |
 | `missile_rack` | `rest` L, `rack_raise` 1, `launch` 1, `rack_lower` 1, `reload` 1 | `launch`: `exhaust` |
 
-Where the emit point becomes a world position is mod 4 work. The dump shows that `ArrowAttack.FireArrow` takes its origin from the `source` GameObject's position plus the asset's `_arrowOriginOffset`, mirrored toward the target, and that `SpitSteedAbility.SpawnSpit(Transform)` spawns at the Transform it is given (the ability's own, from `OnSpitEnd`) plus `_spitOffset` (STEED-PREFABS §5-6). Neither component keeps a fire-origin Transform field; the emit point is passed in as the `source` object or the `SpawnSpit` argument.
+Mod 4 (`gun.rs`) turns the emit point into a world position: the layer object's position plus the point's offset from the pivot, mirrored by the steed's facing, handed to the game's `ArrowAttack.FireArrowInternal(source, position, perfect, force)`. The public entry points could not take it: the dump shows that `ArrowAttack.FireArrow` takes its origin from the `source` GameObject's position plus the asset's `_arrowOriginOffset`, mirrored toward the target, and that `SpitSteedAbility.SpawnSpit(Transform)` spawns at the Transform it is given (the ability's own, from `OnSpitEnd`) plus `_spitOffset` (STEED-PREFABS §5-6). Neither component keeps a fire-origin Transform field; the emit point is passed in as the `source` object or the `SpawnSpit` argument.
 
 ## 7. The example pack: `packs/steeds-extra/`
 
@@ -163,11 +165,12 @@ A placeholder, filled in for the chain-gun steed with numbers only and no art:
 - `mod.toml`: `client_required`, depends on `content >=0.1.0`.
 - `content/grey_warhorse.toml`: steed, the 3c proof: base and body `P1Warhorse`, `coat_color` #979cab (the regular horse's coat), `mane_color` #a11717 (the Norselands reindeer's mane) on the caparison, `recolor_to_coat_of_arms = false`, three stat multipliers, `power_weight = 3`. No art.
 - `content/chaingun.toml`: steed; `[base] prefab = "P1Warhorse"` (resolved by the 3c probe: no warhorse carries `SpitSteedAbility`, so mod 4 fires from its own code); `[look] body = "P1Warhorse"` with the weapon layer on the rider anchor, recolour off; speed and stamina multipliers; `power_weight = 8`; `mounted_gun` chain gun, `fire_rate = 10`, `range_px = 192`, overheat after 4 s, cool 2.5 s. All placeholder numbers, not balanced.
-- `content/chaingun_bullet.toml`: projectile from `arrow`, `hit_damage = 1`.
+- `content/chaingun_bullet.toml`: projectile from `arrow`, `hit_damage = 1`, `speed_px = 512`, impact `src/chaingun_impact.toml`.
 - `src/chaingun_weapon.toml`: weapon layer canvas 32x32, pivot (8, 0) (the gun stands 16 px up on the withers; the rider anchor is at the feet), `sorting = "front_rider"`, with `[parts.*]` and `[rig.*]` tables that `tools/art/gen_art.py` draws. References are the hammer and bow gallop items for scale, catapult, bomb and barrel for colour, and ballista, bomb, coin and flicker loops for motion. The five chain-gun sequences: `fire` is 4 keys over 6 ticks at 30 Hz, emitting `muzzle_l` and `muzzle_r` once each, so 2 rounds per 0.2 s = 10 per second, matching `fire_rate`. Emit points are `muzzle_l`, `muzzle_r` and `vent`.
-- `src/chaingun_bullet.toml`: projectile 8x4, pivot (4, 2), donor `arrow`.
+- `src/chaingun_bullet.toml`: projectile 8x4, pivot (4, 2), donor `arrow`: a brass slug with a two-drawing tracer flicker.
+- `src/chaingun_impact.toml`: effect 8x8, pivot (4, 4), three drawings at 10 Hz.
 
-`python -I tools/validate_packs.py --strict` passes it with no warnings. The sheet `sprites/chaingun_weapon.png` is generated locally (`python -I tools/art/gen_art.py packs/steeds-extra/src/chaingun_weapon.toml`, gitignored; decision 22). Without the sheet the loader skips `chaingun`; with it, `chaingun` loads **look only**: the weapon layer is drawn on the ridden steed and follows `content.layer` states, the ability (mod 4) is not built and does not fire. Ids come from the sorted keys, so with the sheet `chaingun` takes SteedType 100 and `grey_warhorse` 101 (the sidecar stores names, not numbers).
+`python -I tools/validate_packs.py --strict` passes it with no warnings. The sheets `sprites/chaingun_{weapon,bullet,impact}.png` are generated locally (`python -I tools/art/gen_art.py packs/steeds-extra/src/<asset>.toml` for each, gitignored; decision 22). Without the weapon sheet the loader skips `chaingun`; with it but without the bullet or impact sheet it loads **look only** (`content.packs` `note` says why); with all three it fires (mod 4, `gun.rs`, single player). A `mounted_gun` needs `[base] prefab` `P1Warhorse` or `P2Warhorse`: the trigger is the warhorses' own ability. Ids come from the sorted keys, so with the sheet `chaingun` takes SteedType 100 and `grey_warhorse` 101 (the sidecar stores names, not numbers).
 
 ## 8. The host sends its packs to joiners (built 2026-12-12)
 
@@ -200,6 +203,6 @@ Stephen 2026-12-12 (ECOSYSTEM §5 Q3): a joiner gets the host's `client_required
 
 - ~~Which prefab the chain gun clones~~: resolved by the 3c probe (STEED-PREFABS §9): the warhorse carries `BuffUnitsSteedAbility`, not spit, so the chain gun clones `P1Warhorse` and mod 4 fires from its own code. Cloning a spit steed with warhorse frames would need the frame remap (SPRITE-STUDIO §8).
 - ~~**Loader parser.** It needs integer arrays~~: one-line all-integer arrays parse to `Value::Ints` (config.rs); the loader reads weapon-layer specs at runtime (`layer.rs`: kind, ppu, canvas, pivot, mount, sorting, sequences in file order) and the sheet with its own PNG decoder (`png.rs`).
-- **Weapon layer gaps:** only the ridden steed gets the layer (a roaming mod steed shows none); the layer state is driven by `content.layer` only, since mod 4 does not exist; `body_map` (per-frame offsets) is not built, so the layer follows the anchor only.
+- **Weapon layer gaps:** only the ridden steed gets the layer (a roaming mod steed shows none); the gun drives the layer state (`gun.rs`), `content.layer` only while the gun rests; `body_map` (per-frame offsets) is not built, so the layer follows the anchor only.
 - **The recolour key rule** (`_RecolorA/B/C`): which `Steed` colour paints which body part is known live (STEED-PREFABS §9) and packs use it through `[look] coat_color` and friends. Which texel value selects a channel inside the shader is not decoded, so weapon-layer recolour stays `"off"`.
 - **Mint takes over.** When `kmp-mint` S6/S8 exist they implement this schema in Rust; these Python tools then become thin wrappers or are retired, with their self-test fixtures moved into Mint's tests.

@@ -185,7 +185,7 @@ def self_test():
               all(px[y][c * 65] == GUTTER for y in range(h) for c in range(16)))
         _, canvas, rows, size = generate(spec, a)
         check("spec rows from sequences", [n for _, n in rows] == [1, 4, 4, 4, 2])
-        check("spec size", size == (4 * 33 + 1, 5 * 17 + 1))
+        check("spec size", size == (4 * 33 + 1, 5 * 33 + 1))
         for bad, frag in ((b"[frame_map]\ncanvas = [64, 64]\npivot = [32, 0]\n", "rows"),
                           (b"[frame_map]\ncanvas = [64, 64]\npivot = [64, 0]\n[frame_map.rows]\nidle = 1\n", "pivot"),
                           (b"[frame_map]\ncanvas = [0, 64]\npivot = [0, 0]\n[frame_map.rows]\nidle = 1\n", "positive"),
