@@ -1468,6 +1468,7 @@ mod tests {
         for players in 1..=4 {
             for seed in 0..4 {
                 let mut r = Reign::new(launch(), players, Step::Dusk, seed, Rules { set: Some(SetKind::Launch), ..Rules::default() });
+                let mut last = r.p_card();
                 for _ in 0..15 {
                     r.start_island();
                     for _ in 0..7 {
@@ -1477,8 +1478,10 @@ mod tests {
                         assert!(n > players);
                         assert_eq!(empty, 0, "players {players} seed {seed} island {}", r.island());
                     }
+                    // The power measure (threat side) rises on every island, the last included.
+                    assert!(r.p_card() > last, "P_card flat on island {}: {} -> {}", r.island(), last, r.p_card());
+                    last = r.p_card();
                 }
-                // Power keeps rising for the whole reign.
                 assert!(r.p_card() > 400.0, "{}", r.p_card());
             }
         }
