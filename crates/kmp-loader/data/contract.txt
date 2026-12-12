@@ -573,3 +573,12 @@ method opt UnityEngine.CoreModule.dll UnityEngine Material IsKeywordEnabled 1
 method opt UnityEngine.CoreModule.dll UnityEngine Material get_shader 0
 method opt UnityEngine.CoreModule.dll UnityEngine Material get_shaderKeywords 0
 # IslandSaveData.ObjectData (private nested class): field `name` read by name at runtime
+# content weapon layer, look only (layer.rs): rider anchor child, rider's material and facing
+field  opt Assembly-CSharp.dll - Steed riderAnchor
+method opt UnityEngine.CoreModule.dll UnityEngine SpriteRenderer set_flipX 1
+method opt UnityEngine.CoreModule.dll UnityEngine Transform get_localPosition 0
+method opt UnityEngine.CoreModule.dll UnityEngine GameObject get_layer 0
+method opt UnityEngine.CoreModule.dll UnityEngine GameObject set_layer 1
+method opt UnityEngine.CoreModule.dll UnityEngine Resources FindObjectsOfTypeAll 1
+method opt UnityEngine.CoreModule.dll UnityEngine Material get_renderQueue 0
+method opt UnityEngine.CoreModule.dll UnityEngine Transform get_parent 0

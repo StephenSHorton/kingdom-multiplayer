@@ -1,0 +1,36 @@
+# Crownkit palette ramps for generated art (docs/design/STYLE-BIBLE.md section 3).
+# Every value is an opaque texel colour read from the game's own sprites at runtime with
+# `content.sprite_colors` (GPU read-back of the loaded atlas; build 27314101, 2026-12-12,
+# run-1797087342). These are colour values only: no game pixels are stored here.
+# Ramps run dark to light. The game multiplies them by the biome light through the material.
+
+[ramp.iron]
+# Steel of the warhorse barding (player_warhorse_idle_0): its five-step blue-grey armour ramp.
+source = "player_warhorse_idle_0 armour"
+colours = ["#18273a", "#29394c", "#3c4b5c", "#4f5c6c", "#747f8c"]
+
+[ramp.brass]
+# Gold: bomb wood shadow steps under the coin's gold (coin_spin_0, bomb_main).
+source = "bomb_main #765035 #946945, coin_spin_0 #cba24c #f4bd4e"
+colours = ["#765035", "#946945", "#cba24c", "#f4bd4e"]
+
+[ramp.wood]
+# Siege wood (catapult_frame).
+source = "catapult_frame"
+colours = ["#3f2f2f", "#5c4032", "#795034", "#a37956"]
+
+[ramp.heat]
+# Glowing metal, dark red to yellow: the king's flaming hammer (player_armour_king_hammer_back_idle_greece_0).
+source = "player_armour_king_hammer_back_idle_greece_0 flame"
+colours = ["#741422", "#c3311f", "#f76012", "#f99917"]
+
+[ramp.flash]
+# Muzzle flash: the hammer flame's hottest steps.
+source = "player_armour_king_hammer_back_idle_greece_0 flame tips"
+colours = ["#f76012", "#f99917", "#feea11"]
+
+[ramp.smoke]
+# Vent smoke: hearth stone greys (campfire_00). The game's own puffs (horse_puff_*) are white
+# with partial alpha, which packs may not use (binary alpha), so smoke is drawn in opaque greys.
+source = "campfire_00 stones"
+colours = ["#6f6c6a", "#8a8880", "#97948c"]

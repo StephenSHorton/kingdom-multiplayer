@@ -32,6 +32,8 @@ pub mod offscreen;
 pub mod packfiles;
 pub mod packnet;
 pub mod overlay;
+pub mod png;
+pub mod layer;
 pub mod players;
 pub mod riders;
 pub mod rules;

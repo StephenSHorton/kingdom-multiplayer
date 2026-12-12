@@ -73,3 +73,12 @@ The rules are in `CLAUDE.md`. This file records what was measured in the game.
 - Checked 1:1 and at 3-4x nearest-neighbour in rig shots (run-1797068962): the recoloured
   warhorse keeps hard pixel edges and the game's shading steps; the armour and head keep the
   vanilla colours.
+
+## Weapon layer on a steed (content `layer.rs`; 2026-12-12, build 27314101)
+- Rules and palette for generated art: `docs/design/STYLE-BIBLE.md` (ramps read with `content.sprite_colors`, recorded in `tools/art/palette.toml`).
+- **Anchor:** the steed's `riderAnchor` ("Rider Offset Anchor") sits at local (0, 0), the steed's feet. The layer is a child of it, so it rides the gallop's anchor curve; the art carries its own height (the chain gun stands 16 px up on the withers).
+- **Layering is by z, not sorting order.** Every steed renderer is on sorting layer 0, order 0, queue 3000, and `Custom/PowerSprite2` depth-tests: body z 1.001, King rider 1.000, Crown 0.999, RecoverEffect 0.998, Glow 1.009, back hammer 1.011. `front_rider` puts our world z one step (0.001) below the lowest rider z; `behind_rider` halfway between body and rider. Sorting order +1 alone left the layer hidden behind the rider (seen live).
+- **Material:** the steed's own `Pow-Diffuse` (used by the hoof puff): lit by the biome and time of day, not recoloured, not emissive. The rider's `Pow-Emissive-Recolor` tinted our texels and is not used.
+- **Facing:** the steed turns by root scale x = -1 (flipX stays false), so the child mirrors with it; seen facing left in run-1797089453.
+- **Camera at the Greece camp:** 96 screen px per unit in the 960x540 window = **3 screen px per game px** (`offscreen.markers.view` half width 5 units). The HUD figure above (1 px) is another camera state; both scale our world texels with the game's.
+- Checked at 1:1 and 3x-4x nearest on the final 32x32 sheet: run-1797089453 (day 19 11 h rest and fire key 0, both facings) and run-1797090811 (day 18 20 h: rest, fire key 2, overheat keys 0 and 1, spin_up key 1, held with `content.layer`). Hard pixel edges, same pixel size as the warhorse armour and the King, colours inside the measured ramps. The camp scene stays bright at 20-21 h, so those shots do not show the light change; the gallop shots of run-1797089057 (old 32x36 sheet nudged to the same place, darker stretch east of the camp) show the layer darkening with the scene like the horse.

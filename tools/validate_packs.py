@@ -928,7 +928,9 @@ def self_test():
             shutil.copytree(example, pack, ignore=shutil.ignore_patterns("sprites", "*.png"))
             for f, old, new in edits:
                 _edit(os.path.join(pack, f), old, new)
-            sheet_w, sheet_h = sheet_size([32, 16], [1, 4, 4, 4, 2])
+            with open(os.path.join(example, S), "rb") as f:
+                _spec = tomllib.load(f)  # the unedited example: the sheet size the valid spec needs
+            sheet_w, sheet_h = sheet_size(_spec["asset"]["canvas"], [len(q["keys"]) for q in _spec["sequence"].values()])
             if action == "stray":
                 open(os.path.join(pack, "notes.txt"), "w").close()
             elif action == "src_png":

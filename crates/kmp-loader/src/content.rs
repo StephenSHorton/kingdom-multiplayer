@@ -124,6 +124,22 @@ impl crate::mods::Mod for ContentMod {
         if live == 0 {
             return Ok(Loaded::On);
         }
+        let layers: Vec<crate::layer::Loaded> = {
+            let r = lock(&REG);
+            r.defs
+                .iter()
+                .filter(|d| d.skipped.is_none())
+                .filter_map(|d| {
+                    let lr = d.layer.as_ref()?;
+                    let dir = r.packs.iter().find(|p| p.id == d.pack)?.dir.clone();
+                    crate::layer::load(Path::new(&dir), &format!("{}/{}", d.pack, d.key), lr).map_err(|e| warn!("content: weapon layer {}/{}: {e}", d.pack, d.key)).ok()
+                })
+                .collect()
+        };
+        for l in &layers {
+            info!("content: weapon layer {} for {} ({} sequences, sheet {}x{}), look only", l.spec.id, l.id, l.spec.seqs.len(), l.img.w, l.img.h);
+        }
+        crate::layer::set_layers(layers);
         let n = install_hooks(cx.rt);
         PACKS_LIVE.store(true, Ordering::Release);
         info!("content: {live} steed(s) loaded, {n} hooks");
@@ -131,31 +147,34 @@ impl crate::mods::Mod for ContentMod {
     }
     unsafe fn on_tick(&self, rt: &Runtime) {
         tick_sidecar(rt);
+        if crate::layer::has_layers() {
+            crate::layer::tick(rt, solo(rt));
+        }
     }
     fn register_commands(&self) {
         register_commands();
     }
 }
 
-fn fail(code: &str, e: impl Into<String>) -> Json {
+pub(crate) fn fail(code: &str, e: impl Into<String>) -> Json {
     Json::obj().with("ok", false).with("error", e.into()).with("code", code)
 }
 
 // ------------------------------------------------------------------ small il2cpp helpers
 
-unsafe fn get_obj(rt: &Runtime, obj: Ptr, m: &str) -> Option<Ptr> {
+pub(crate) unsafe fn get_obj(rt: &Runtime, obj: Ptr, m: &str) -> Option<Ptr> {
     invoke_inst(rt, obj, m, &mut []).ok().filter(|p| !p.is_null())
 }
 
-unsafe fn obj_name(rt: &Runtime, obj: Ptr) -> Option<String> {
+pub(crate) unsafe fn obj_name(rt: &Runtime, obj: Ptr) -> Option<String> {
     invoke_inst(rt, obj, "get_name", &mut []).ok().and_then(|s| rt.read_string(s))
 }
 
-unsafe fn field_ptr(rt: &Runtime, obj: Ptr, name: &str) -> Option<Ptr> {
+pub(crate) unsafe fn field_ptr(rt: &Runtime, obj: Ptr, name: &str) -> Option<Ptr> {
     field_addr(rt, obj, name).map(|a| *(a as *const Ptr)).filter(|p| !p.is_null())
 }
 
-unsafe fn field_i32(rt: &Runtime, obj: Ptr, name: &str) -> Option<i32> {
+pub(crate) unsafe fn field_i32(rt: &Runtime, obj: Ptr, name: &str) -> Option<i32> {
     field_addr(rt, obj, name).map(|a| *(a as *const i32))
 }
 
@@ -252,7 +271,7 @@ unsafe fn abilities_json(rt: &Runtime, go: Ptr) -> Vec<Json> {
 }
 
 /// Shader, keywords and recolour colours of a material.
-unsafe fn material_json(rt: &Runtime, mat: Ptr) -> Json {
+pub(crate) unsafe fn material_json(rt: &Runtime, mat: Ptr) -> Json {
     let mut j = Json::obj().with("name", obj_name(rt, mat));
     if let Some(sh) = get_obj(rt, mat, "get_shader") {
         j = j.with("shader", obj_name(rt, sh));
@@ -383,13 +402,13 @@ pub(crate) unsafe fn cur_biome_assets(rt: &Runtime) -> Option<Ptr> {
     get_obj(rt, holder, "get_curBiomeAssets")
 }
 
-unsafe fn ridden_steed(rt: &Runtime) -> Option<Ptr> {
+pub(crate) unsafe fn ridden_steed(rt: &Runtime) -> Option<Ptr> {
     let p = crate::coop::player(rt, crate::coop::is_client(rt))?;
     field_ptr(rt, p, "_steed")
 }
 
 /// Distinct opaque colours of a sprite's texels with their counts (GPU read-back of the atlas).
-unsafe fn sprite_colors(rt: &Runtime, sprite: Ptr) -> Result<Json, String> {
+pub(crate) unsafe fn sprite_colors(rt: &Runtime, sprite: Ptr) -> Result<Json, String> {
     let tex = get_obj(rt, sprite, "get_texture").ok_or("sprite texture")?;
     let tr = rt.unbox::<[f32; 4]>(invoke_inst(rt, sprite, "get_textureRect", &mut [])?).ok_or("textureRect")?;
     let r = [tr[0].round() as i32, tr[1].round() as i32, tr[2].round() as i32, tr[3].round() as i32];
@@ -468,6 +487,9 @@ pub fn register_commands() {
         Command { name: "probe_recolor", main_thread: true, handler: cmd_probe_recolor, help: "read-only: the ridden steed's recolour state (look fields, SpriteRendererFX colours, materials) and the raw colours of its current sprite" },
         Command { name: "packs", main_thread: true, handler: cmd_packs, help: "content packs: folders searched, packs, steed entries with their SteedType, net id, colours, stats, template and skip reason; the ridden-steed sidecar" },
         Command { name: "pack_tamper", main_thread: false, handler: crate::packnet::cmd_tamper, help: "{mode: off|flip|oversize|badfile|escape}: test profile only: corrupt the content packs this game offers to joiners from now on (a live host session too) (flip a byte on the wire, add a 5 MiB file, a program file or a ../ path), to prove a joiner refuses them" },
+        Command { name: "layer", main_thread: true, handler: crate::layer::cmd_layer, help: "{state?, key?, nudge?: [dx, dy]}: the weapon layer on the ridden pack steed (look only): play a sequence, hold one key (null releases), nudge in game px; reports the layers, state and our renderer" },
+        Command { name: "layer_probe", main_thread: true, handler: crate::layer::cmd_layer_probe, help: "read-only: the ridden steed's sprite renderers (body, rider layers, weapon layer) with sorting, material, facing and position in game px, and the rider anchor" },
+        Command { name: "sprite_colors", main_thread: true, handler: crate::layer::cmd_sprite_colors, help: "{names?: [..], prefix?}: read-only: raw texel colours (GPU read-back) of loaded sprites by exact name, and the loaded sprite names with a prefix (palette measurement for tools/art)" },
         Command { name: "recolor_test", main_thread: true, handler: cmd_recolor_test, help: "{channel: a|b|c, color: #rrggbb}: set one recolour channel on the ridden steed's renderer (key-rule probe)" },
     ] {
         ctl::register(c);
@@ -527,6 +549,10 @@ pub struct SteedDef {
     pub index: usize,
     /// Base `SteedType` value, resolved by name at load (-1 until then).
     pub base_type: i32,
+    /// `[look] weapon_layer` (`src/<asset>.toml`): drawn look only (layer.rs).
+    pub layer: Option<String>,
+    /// What of the entry is not built and so not used (shown by `content.packs`).
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -585,7 +611,7 @@ pub fn parse_steed(pack: &str, file_key: &str, text: &str) -> Result<Option<Stee
     }
     let base = s_of(&m, "base.prefab").ok_or("[base] prefab missing")?;
     let body = s_of(&m, "look.body").ok_or("[look] body missing")?;
-    let mut d = SteedDef { pack: pack.into(), key: key.clone(), name: s_of(&m, "entry.name").unwrap_or(key), base: base.clone(), body: body.clone(), colours: vec![], coat_of_arms: None, muls: vec![], bools: vec![], skipped: None, mod_type: -1, index: 0, base_type: -1 };
+    let mut d = SteedDef { pack: pack.into(), key: key.clone(), name: s_of(&m, "entry.name").unwrap_or(key), base: base.clone(), body: body.clone(), colours: vec![], coat_of_arms: None, muls: vec![], bools: vec![], skipped: None, mod_type: -1, index: 0, base_type: -1, layer: s_of(&m, "look.weapon_layer"), note: None };
     for (k, field, setter) in COLOURS {
         if let Some(v) = s_of(&m, &format!("look.{k}")) {
             let c = parse_hex(&v).ok_or_else(|| format!("[look] {k} = \"{v}\" is not #rrggbb"))?;
@@ -612,8 +638,11 @@ pub fn parse_steed(pack: &str, file_key: &str, text: &str) -> Result<Option<Stee
         d.skipped = Some(format!("[base] prefab {base} is unresolved"));
     } else if body != base {
         d.skipped = Some(format!("[look] body {body} differs from [base] prefab {base}: the runtime frame remap is not built"));
-    } else if m.contains_key("ability.kind") || m.contains_key("look.weapon_layer") {
-        d.skipped = Some("its ability / weapon layer belongs to mod 4, which is not built".into());
+    } else if m.contains_key("ability.kind") && d.layer.is_none() {
+        d.skipped = Some("its ability belongs to mod 4, which is not built, and it has no weapon layer to show".into());
+    } else if m.contains_key("ability.kind") {
+        // The weapon layer is drawn (look only); firing is mod 4.
+        d.note = Some("look only: the weapon layer is drawn, the ability (mod 4) is not built and does not fire".into());
     }
     Ok(Some(d))
 }
@@ -705,6 +734,13 @@ pub fn load_packs_full(dirs: &[PathBuf]) -> (Vec<PackInfo>, Vec<SteedDef>, Bundl
                     info.hash = Some(crate::packfiles::hash(&bundle));
                     info.bytes = bundle.len();
                     bundles.insert(folder.clone(), std::sync::Arc::new(bundle));
+                    for x in d.iter_mut() {
+                        if let (None, Some(r)) = (&x.skipped, x.layer.clone()) {
+                            if let Err(e) = crate::layer::load(&dir, &format!("{folder}/{}", x.key), &r) {
+                                x.skipped = Some(format!("weapon layer: {e}"));
+                            }
+                        }
+                    }
                     defs.append(&mut d);
                 }
                 Err(e) => info.error = Some(e),
@@ -993,6 +1029,14 @@ fn def_of_type(ty: i32) -> Option<SteedDef> {
 
 fn def_of_id(id: &str) -> Option<SteedDef> {
     lock(&REG).defs.iter().find(|d| d.skipped.is_none() && format!("{}/{}", d.pack, d.key) == id).cloned()
+}
+
+/// `pack/key` of the loaded def with a weapon layer for a mod `SteedType`.
+pub fn layer_id_of_type(ty: i32) -> Option<String> {
+    if ty < MOD_TYPE_BASE {
+        return None;
+    }
+    lock(&REG).defs.iter().find(|d| d.skipped.is_none() && d.mod_type == ty && d.layer.is_some()).map(|d| format!("{}/{}", d.pack, d.key))
 }
 
 /// Base type of a mod type (unchanged for any other value).
@@ -1668,6 +1712,8 @@ fn cmd_packs(_: &Json) -> Json {
                     .with("coat_of_arms", d.coat_of_arms)
                     .with("stats", d.muls.iter().map(|(f, m)| Json::obj().with("field", *f).with("mul", *m)).collect::<Vec<_>>())
                     .with("skipped", d.skipped.clone())
+                    .with("weapon_layer", d.layer.clone())
+                    .with("note", d.note.clone())
                     .with("template_built", live && r.templates.iter().any(|t| t.0 == d.index))
             })
             .collect();
@@ -1729,6 +1775,11 @@ mod tests {
     fn unbuilt_features_are_skipped_not_failed() {
         let gun = GREY.replace("[power]", "[ability]\nkind = \"mounted_gun\"\n[power]");
         assert!(parse_steed("p", "grey_warhorse", &gun).unwrap().unwrap().skipped.unwrap().contains("mod 4"));
+        // With a weapon layer it loads, look only (the layer's files are checked by read_pack).
+        let shown = gun.replace("[stats]", "weapon_layer = \"src/w.toml\"\n[stats]");
+        let d = parse_steed("p", "grey_warhorse", &shown).unwrap().unwrap();
+        assert_eq!((d.skipped, d.layer.as_deref()), (None, Some("src/w.toml")));
+        assert!(d.note.unwrap().contains("look only"));
         let remap = GREY.replacen("prefab = \"P1Warhorse\"", "prefab = \"Lizard\"", 1);
         assert!(parse_steed("p", "grey_warhorse", &remap).unwrap().unwrap().skipped.unwrap().contains("frame remap"));
         let probe = GREY.replacen("prefab = \"P1Warhorse\"", "prefab = \"probe:spit_ability\"", 1);
@@ -1862,13 +1913,57 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs");
         let (packs, defs) = load_packs(&[root]);
         assert!(packs.iter().any(|p| p.id == "steeds-extra" && p.error.is_none()), "{packs:?}");
-        let grey = defs.iter().find(|d| d.key == "grey_warhorse").expect("grey_warhorse");
-        assert_eq!((grey.mod_type, grey.skipped.clone()), (MOD_TYPE_BASE, None));
+        // The chain gun's sheet is rendered locally by tools/art (gitignored): with it the chain
+        // gun loads and sorts first; without it, it is skipped.
+        // A missing or stale local sheet skips the chain gun with a sheet reason (both cases are
+        // covered in the_chaingun_loads_once_its_sheet_exists); it never fails the pack.
         let gun = defs.iter().find(|d| d.key == "chaingun").expect("chaingun");
-        assert!(gun.skipped.is_some());
         let p = packs.iter().find(|p| p.id == "steeds-extra").unwrap();
         assert_eq!((p.multiplayer.as_str(), p.version.as_str()), ("client_required", "0.1.0"));
         assert!(p.hash.is_some() && p.bytes > 0);
+        let gun_live = gun.skipped.is_none();
+        if let Some(why) = &gun.skipped {
+            assert!(why.contains("sprites/chaingun_weapon.png"), "{why}");
+        }
+        let grey = defs.iter().find(|d| d.key == "grey_warhorse").expect("grey_warhorse");
+        assert_eq!((grey.mod_type, grey.skipped.clone()), (MOD_TYPE_BASE + gun_live as i32, None));
+    }
+
+    /// A copy of the example pack: without its sheet the chain gun is skipped and the grey
+    /// warhorse is SteedType 100; with a sheet of the right size the chain gun loads (look only)
+    /// and takes 100 (sorted pack/key list), the grey warhorse 101.
+    #[test]
+    fn the_chaingun_loads_once_its_sheet_exists() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/steeds-extra");
+        let tmp = std::env::temp_dir().join(format!("kmp-layer-test-{}", std::process::id()));
+        let pack = tmp.join("steeds-extra");
+        let _ = std::fs::remove_dir_all(&tmp);
+        for sub in ["content", "src"] {
+            std::fs::create_dir_all(pack.join(sub)).unwrap();
+            for e in std::fs::read_dir(src.join(sub)).unwrap() {
+                let e = e.unwrap();
+                std::fs::copy(e.path(), pack.join(sub).join(e.file_name())).unwrap();
+            }
+        }
+        std::fs::copy(src.join("mod.toml"), pack.join("mod.toml")).unwrap();
+        let (_, defs) = load_packs(&[tmp.clone()]);
+        let gun = defs.iter().find(|d| d.key == "chaingun").unwrap();
+        assert!(gun.skipped.as_deref().unwrap_or("").contains("sprites/chaingun_weapon.png is missing"), "{:?}", gun.skipped);
+        assert_eq!(defs.iter().find(|d| d.key == "grey_warhorse").unwrap().mod_type, MOD_TYPE_BASE);
+        let spec = crate::layer::parse_spec("chaingun_weapon", &std::fs::read_to_string(pack.join("src/chaingun_weapon.toml")).unwrap()).unwrap();
+        let (w, h) = spec.sheet_size();
+        std::fs::create_dir_all(pack.join("sprites")).unwrap();
+        std::fs::write(pack.join("sprites/chaingun_weapon.png"), crate::png::tests_support::blank_png(w as u32, h as u32)).unwrap();
+        let (_, defs) = load_packs(&[tmp.clone()]);
+        let gun = defs.iter().find(|d| d.key == "chaingun").unwrap();
+        assert_eq!((gun.skipped.clone(), gun.mod_type), (None, MOD_TYPE_BASE));
+        assert!(gun.note.as_deref().unwrap().contains("look only"));
+        assert_eq!(defs.iter().find(|d| d.key == "grey_warhorse").unwrap().mod_type, MOD_TYPE_BASE + 1);
+        // Wrong size: skipped with the reason.
+        std::fs::write(pack.join("sprites/chaingun_weapon.png"), crate::png::tests_support::blank_png(w as u32 + 1, h as u32)).unwrap();
+        let (_, defs) = load_packs(&[tmp.clone()]);
+        assert!(defs.iter().find(|d| d.key == "chaingun").unwrap().skipped.as_deref().unwrap().contains("its spec needs"));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
