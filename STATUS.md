@@ -459,13 +459,24 @@ INSTALL STATE: game folder `version.dll` = sha256 97004c3c82feddec1961e5ddf5b9d9
   - `mods` shows director disabled with 0 links, and ctl `director` is unknown. Wavecalc Debug gives 20/20/22/32/39/39 (unchanged).
   - `drive.py join 3`. Client 1 took 12 camp coins and dropped 2 next to client 2, which picked both up (c10 / c2, the same on all 3 instances).
   - `counts 3`: exc 0 and kmpERR 0 on all, and inpool 0 on the host. Client i2 inpool 2: the known "Coin already in pool" from the 12-11 note above, present on master.
-- LIVE final 3-instance regression run-1797074552 (final loader 8d46c8cf, director OFF):
+- LIVE 2-instance run-1797075628 (final loader 0abdd50d = HEAD code, director mod on, no `opt_in_new`): a sidecar `c346-b0.json` (opted in, last_n 1, bank 2.5) was written into i0's home before `drive.py join 2`.
+  - Host: "sidecar loaded (opted in true, tier Dusk, n 1, bank 2.50)", then active. The fresh campaign's fingerprint read 08df580a27b9adfd.
+  - Night 1 dusk, both side builds: "night 1 was planned before (sidecar last_n); no second plan, product only" (the reload guard).
+  - Night 2 plan at N 2: `bank_in` 2.5 (carried from the sidecar) -> 2.9, 1 TrollWeak appended, and both builds matched the plan (5+1, 5).
+  - `counts 2`: exc 0, inpool 0, kmpERR 0 on both. `wavecalc director` after dusk returned no rows (tonight's wave events are used up by then; it works in daytime).
+- One applier at N >= 3 (solo run-1797069141 log): the `wavecalc director` builds at players 4 and 6 log `rules: wave ... factors regular 1.50` / `2.00 ... scaled []`. Rules did not multiply, and both gave 27 TrollWeak per side = curve 9 x cap 3.0.
+- Entity cap live (seeded run): nights 159 and 160 had vanilla 162 with 146 / 157 enemies already alive, so `entity_room` was 0, `entity_cap_trimmed` true, and nothing was appended.
+- LIVE final 3-instance regression run-1797074552 (loader 8d46c8cf, director OFF; that dll differs from HEAD by a code comment and by the ctl opt-in fingerprint fix, which only runs with the mod on):
   - `mods` shows director disabled, and ctl `director` is unknown. Wavecalc Debug gives 20/20/22/32/39/39.
   - `drive.py join 3`. Client 1 took 12 camp coins and dropped 2 next to client 2, which picked both up (c10 / c2 on all 3).
   - `counts 3`: exc 0 and kmpERR 0 on all, and inpool 0 on the host. Client i2 inpool 2 is the known item.
 - Isolation, every run: registry restored, audio peak 0, no game left, Steam version.dll a647d4d7 before and after.
 - Open:
-  - Sidecar reload was proven by unit test only: a rig run has its own home, so a second launch cannot see the first run's sidecar, and the rig has no go-to-menu-and-continue.
+  - Sidecar reload in one launch (menu and continue) was not run. Loading a sidecar was proven by writing one into the run's home before the campaign started.
+  - The unlock profile (`profile.json` write on CurrentLand going up) has not run, live or in a unit test. Island travel and a host leaving the campaign with the director on were not run either.
+  - The boss side table holds raw `Boss` pointers with no GC handle. In the seeded run, 2 bosses were levelled and 1 restored; the other was still alive or held when the run was killed.
+  - A fingerprint mismatch replaces the other campaign's sidecar (its tier lock and rhythm are lost). It fails safe: the campaign is not opted in.
+  - A reload after a dawn plan loses that night's appends: credits are spent and the wave gets the product only.
   - A catapult spawned by `debug.spawn` read 0 on a fresh campaign (a bare instance); the seeded campaign's own catapult read 1.
   - `appended_spawned` is low after `set_time` jumps (the night is skipped before every enemy spawns).
   - The bank grows with degraded-purchase refunds until D6 exists (fresh night 16: bank 92; seeded night 159: 277).
