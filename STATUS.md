@@ -435,7 +435,7 @@ INSTALL STATE: game folder `version.dll` = sha256 97004c3c82feddec1961e5ddf5b9d9
   - D8: `<home>/director.jsonl` gets plan, wave and outcome lines with the §9.2 fields; non-finite values are logged as null. ctl `director {set, dump_plan, probe, force_power, replan}`; `wavecalc {players, director:{n?, tier?, power?}}` is a dry run.
 - `crates/kmp-loader/src/sidecar.rs` (core R4b): files at `<home>/sidecar/<mod>/<key>.json`. Names must match `[A-Za-z0-9_-]{1,64}` and writes are atomic (tmp + rename).
   - It hooks `GlobalSaveData.SaveAsync` (where `ProgramDirector`'s save and `Game.TriggerSave` start) and runs mod flushers right after it. `CloudSaveManager.OnFilerFileSaved*` were tried first and never fired: they are subscribed only while cloud callbacks are on.
-  - The campaign key is `c<realStartDateTime>-b<biome>`. **`realStartDateTime` is a day of year (346 on 12-12), not a time**, so the sidecar also stores a fingerprint: island 0's `IslandSaveData.realStartDateTime` (DateTime ticks). A different fingerprint, a later reign, or the same reign more than 3 nights ahead means the file belongs to another campaign; it is replaced and not opted in (unless `opt_in_new` applies).
+  - The campaign key is `c<realStartDateTime>-b<biome>-f<fingerprint>` (review fix: it was `c<day>-b<biome>`). **`realStartDateTime` is a day of year (346 on 12-12), not a time**, so the key holds island 0's `IslandSaveData.realStartDateTime` (DateTime ticks) as the per-campaign part; the director waits until it is readable. A file of the same campaign that is ahead of the game (a later reign, or more than 3 nights ahead) keeps opt-in, tier and seed and resyncs its night counters.
   - The director writes at opt-in, at every dawn plan and with every game save. A night already planned before a reload is not planned again.
 - kmp-rig `launch --extra-toml <file>` appends a file to every instance's kmp.toml (rig runs only; it is how the director was turned on).
 - Tests: kmp-loader 136, kmp-rig 19, kmp-director 45 (40 + 5 parity, unchanged). Contract 429 ok; overlap PASSED.
@@ -474,8 +474,8 @@ INSTALL STATE: game folder `version.dll` = sha256 97004c3c82feddec1961e5ddf5b9d9
 - Open:
   - Sidecar reload in one launch (menu and continue) was not run. Loading a sidecar was proven by writing one into the run's home before the campaign started.
   - The unlock profile (`profile.json` write on CurrentLand going up) has not run, live or in a unit test. Island travel and a host leaving the campaign with the director on were not run either.
-  - The boss side table holds raw `Boss` pointers with no GC handle. In the seeded run, 2 bosses were levelled and 1 restored; the other was still alive or held when the run was killed.
-  - A fingerprint mismatch replaces the other campaign's sidecar (its tier lock and rhythm are lost). It fails safe: the campaign is not opted in.
+  - (Fixed in review: the boss side table now holds GC handles, freed on restore.) In the seeded run, 2 bosses were levelled and 1 restored; the other was still alive or held when the run was killed.
+  - (Fixed in review: the fingerprint is part of the key, so two campaigns never share a sidecar file.) The core R4b "delete with the campaign" is not built: a deleted campaign's sidecar stays in `<home>/sidecar/director/`.
   - A reload after a dawn plan loses that night's appends: credits are spent and the wave gets the product only.
   - A catapult spawned by `debug.spawn` read 0 on a fresh campaign (a bare instance); the seeded campaign's own catapult read 1.
   - `appended_spawned` is low after `set_time` jumps (the night is skipped before every enemy spawns).
