@@ -466,6 +466,18 @@ INSTALL STATE: game folder `version.dll` = sha256 97004c3c82feddec1961e5ddf5b9d9
   - `counts 2`: exc 0, inpool 0, kmpERR 0 on both. `wavecalc director` after dusk returned no rows (tonight's wave events are used up by then; it works in daytime).
 - One applier at N >= 3 (solo run-1797069141 log): the `wavecalc director` builds at players 4 and 6 log `rules: wave ... factors regular 1.50` / `2.00 ... scaled []`. Rules did not multiply, and both gave 27 TrollWeak per side = curve 9 x cap 3.0.
 - Entity cap live (seeded run): nights 159 and 160 had vanilla 162 with 146 / 157 enemies already alive, so `entity_room` was 0, `entity_cap_trimmed` true, and nothing was appended.
+- REVIEW (12-12): the fixes are listed in the commit messages (a3d41bd, 21aa35d). In short: the fingerprint was removed, the boss table holds GC handles, coop-rules `wavecalc` runs in a director dry scope, `OWNS_ADD` and the `GetEnemies` context are unwind-safe, bad `[director]` values in kmp.toml are reported, and the plan and `wavecalc` share one route rule.
+  - run-1797076613 (2 instances, director on, loader a3d41bd):
+    - Host night 1 at N 2: `adds` TrollWeak curve 1.75, game_mult 2.0 (the VeryHard dial), mult 2.0. By hand: 1 x min(2.0 x Nf 1.0 x 1.0, 3.0) = 2.0, and 3.5 rounds to 4 per side, as built.
+    - Night 2 with `rules force_n 4` (Nf 1.5): mult 3.0 = min(2.0 x 1.5, 3.0). 2.5 x 3 = 7.5 rounds to 8 per side, plus 1 appended TrollWeak. `rules_add_scaled` stayed 0, so there was one applier.
+    - A plain `wavecalc` with a plan frozen left `builds`, bank and `last_n` unchanged.
+    - The client stayed inactive ("co-op client: the host plans"). `counts 2` was clean.
+  - run-1797076850 (relaunch of the same save): island 0's start time read differently than in the first run, so the fingerprint is stamped at load.
+  - run-1797077430 (loader 21aa35d): the director was started paused (`[director] enabled = false`). The first run's sidecar (with its old `fp`) was copied in, then `director set {enabled:true}`. Log: "sidecar loaded (opted in true, tier Dusk, n 3, bank 2.61)", then active. The pre-review code would have rejected that file on the fingerprint.
+  - run-1797077495 (3 instances, director OFF, loader 21aa35d):
+    - `mods` shows the director disabled, and `director` is an unknown command. `wavecalc` gives 20/20/22/32/39/39.
+    - Client 1 took 12 camp coins and dropped 2 by client 2, which picked both up (c10 / c2 on all 3 instances).
+    - `counts 3`: exc 0 and kmpERR 0 on all, inpool 0 on the host. Client i2 showed inpool 6, the known client "Coin already in pool" item.
 - LIVE final 3-instance regression run-1797074552 (loader 8d46c8cf, director OFF; that dll differs from HEAD by a code comment and by the ctl opt-in fingerprint fix, which only runs with the mod on):
   - `mods` shows director disabled, and ctl `director` is unknown. Wavecalc Debug gives 20/20/22/32/39/39.
   - `drive.py join 3`. Client 1 took 12 camp coins and dropped 2 next to client 2, which picked both up (c10 / c2 on all 3).
