@@ -33,11 +33,11 @@ pub fn valid_name(s: &str) -> bool {
 }
 
 /// The campaign key from `CampaignSaveData.realStartDateTime` (a day of the year in this build,
-/// not a time), the biome index and the campaign fingerprint (island 0's start `DateTime` ticks,
-/// unique per campaign). The fingerprint is what makes the key per campaign: day and biome alone
-/// are shared by every campaign started on the same day of the year in that biome, in any slot.
-pub fn campaign_key(real_start: i64, biome: i32, fp: u64) -> String {
-    format!("c{}-b{}-f{fp:016x}", real_start.max(0), biome.max(0))
+/// not a time) and the biome index. Two campaigns started on the same day of the year in the same
+/// biome share it (no stable per-campaign id exists in the save; island 0's start `DateTime` is
+/// stamped at every load), so a mod must check the file's counters against the game's.
+pub fn campaign_key(real_start: i64, biome: i32) -> String {
+    format!("c{}-b{}", real_start.max(0), biome.max(0))
 }
 
 /// `<root>/sidecar/<mod>/<key>.json`, or why not.
@@ -202,10 +202,9 @@ mod tests {
             assert!(path_in(&root, bad, "k").is_err(), "mod id {bad:?} must be refused");
         }
         assert!(valid_name("c-1_b2"));
-        assert_eq!(campaign_key(345, 3, 0x08df_580a_27b9_adfd), "c345-b3-f08df580a27b9adfd");
-        assert_eq!(campaign_key(-5, -1, 0), "c0-b0-f0000000000000000");
-        assert_ne!(campaign_key(345, 0, 1), campaign_key(345, 0, 2), "two campaigns started on the same day in the same biome");
-        assert!(valid_name(&campaign_key(i32::MAX as i64, 99, u64::MAX)));
+        assert_eq!(campaign_key(345, 3), "c345-b3");
+        assert_eq!(campaign_key(-5, -1), "c0-b0");
+        assert!(valid_name(&campaign_key(i32::MAX as i64, 99)) && valid_name(&format!("{}-prev", campaign_key(i32::MAX as i64, 99))));
     }
 
     #[test]

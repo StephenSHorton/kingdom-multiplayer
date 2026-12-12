@@ -555,9 +555,6 @@ struct Campaign {
     /// `CampaignSaveData.reign` the counters belong to (a lost crown starts a new reign and its
     /// day count from 1 again).
     reign: i32,
-    /// Fingerprint of the campaign: island 0's `IslandSaveData.realStartDateTime` (DateTime
-    /// ticks). 0 = not readable yet.
-    fp: u64,
 }
 
 /// Tonight's frozen plan and what happened to it.
@@ -970,7 +967,6 @@ fn camp_json(c: &Campaign) -> Json {
         .with("seed", format!("{:016x}", c.seed))
         .with("last_n", c.last_n)
         .with("reign", c.reign)
-        .with("fp", format!("{:016x}", c.fp))
         .with("ema", c.ema.value.map(fin))
         .with("rhythm", rhythm_json(&c.rhythm))
         .with("seen", c.seen.iter().map(|k| Json::from(kind_name(*k))).collect::<Vec<_>>())
@@ -997,12 +993,7 @@ fn camp_from(j: &Json, key: &str, s: &Settings) -> Campaign {
         dirty: false,
         land: None,
         reign: j.num("reign").map(|x| x as i32).unwrap_or(0),
-        fp: sidecar_fp(j),
     }
-}
-
-fn sidecar_fp(j: &Json) -> u64 {
-    j.str("fp").and_then(|h| u64::from_str_radix(h, 16).ok()).unwrap_or(0)
 }
 
 fn derive_seed(s: &Settings, key: &str) -> u64 {
@@ -1038,7 +1029,6 @@ fn new_campaign(key: &str, s: &Settings, tier: TierId) -> Campaign {
         dirty: true,
         land: None,
         reign: 0,
-        fp: 0,
     }
 }
 
@@ -1054,17 +1044,10 @@ pub fn stale_sidecar(saved_reign: i32, saved_n: u32, reign: i32, n: u32) -> bool
     saved_reign > reign || (saved_reign == reign && saved_n > n + STALE_SLACK)
 }
 
-/// Another campaign's file for sure: both fingerprints known and different.
-pub fn fp_mismatch(saved: u64, now: u64) -> bool {
-    saved != 0 && now != 0 && saved != now
-}
-
-/// Island 0's start time (DateTime ticks) of the campaign, 0 if not readable.
-unsafe fn campaign_fp(rt: &Runtime, cs: Ptr) -> u64 {
-    let Some(list) = rt.get_field::<Ptr>(cs, "_islands").filter(|p| !p.is_null()) else { return 0 };
-    let Some(isd) = list_items(rt, list, 1).first().copied().filter(|p| !p.is_null()) else { return 0 };
-    field_addr(rt, isd, "realStartDateTime").map(|a| *(a as *const u64) & 0x3FFF_FFFF_FFFF_FFFF).unwrap_or(0)
-}
+/// No per-campaign fingerprint exists in the save: island 0's `IslandSaveData.realStartDateTime`
+/// looked like one but is stamped when the island is loaded (review run: it changed when the host
+/// started its session and again on every reload), so it must never decide which campaign a file
+/// belongs to.
 
 const PROFILE_KEY: &str = "profile";
 
@@ -1877,14 +1860,7 @@ unsafe fn poll(rt: &Runtime) {
     let cs = cs.unwrap_or(std::ptr::null_mut());
     let real = rt.get_field::<i32>(cs, "realStartDateTime").unwrap_or(0) as i64;
     let biome = rt.get_field::<i32>(cs, "biomeIndex").unwrap_or(0);
-    let fp = campaign_fp(rt, cs);
-    if fp == 0 {
-        // The fingerprint is part of the key (the only per-campaign part): wait for it rather
-        // than load or write a file under a key two campaigns can share.
-        undo_very_hard(Some(rt), "campaign fingerprint not readable yet");
-        return set_inactive("campaign fingerprint not readable yet");
-    }
-    let key = crate::sidecar::campaign_key(real, biome, fp);
+    let key = crate::sidecar::campaign_key(real, biome);
     let d = managers_field(rt, "director").unwrap_or(std::ptr::null_mut());
     let reign = call_i32(rt, d, "get_TotalDaysInReign").unwrap_or(0).max(0) as u32;
     let land = call_i32(rt, cs, "get_CurrentLand");
@@ -1898,26 +1874,19 @@ unsafe fn poll(rt: &Runtime) {
             load_unlocks(st);
             st.plan = None;
             st.camp = match &loaded {
-                Ok(Some(j)) if fp_mismatch(sidecar_fp(j), fp) => {
+                Ok(Some(j)) if stale_sidecar(j.num("reign").map(|x| x as i32).unwrap_or(0), j.num("last_n").map(|x| x.max(0.0) as u32).unwrap_or(0), reign_no, reign) => {
+                    // Counters ahead of the game: most likely another campaign started on the same
+                    // day of the year in this biome (the key cannot tell them apart). Keep the old
+                    // file as `<key>-prev` (one generation) rather than destroy its tier lock, and
+                    // start over here, not opted in unless opt_in_new applies.
                     let opt = s.opt_in_new && reign <= 1;
-                    warn!("director: campaign {key}: sidecar belongs to another campaign in this slot (it: reign {:?} day {:?} fp {:?}; the game: reign {reign_no} day {reign} fp {fp:016x}); starting over, opted in {opt}", j.num("reign"), j.num("last_n"), j.str("fp"));
+                    let prev = format!("{key}-prev");
+                    let kept = crate::sidecar::save(ID, &prev, j).is_ok();
+                    warn!("director: campaign {key}: sidecar is ahead of the game (it: reign {:?} day {:?}; the game: reign {reign_no} day {reign}); kept as {prev} ({kept}); starting over, opted in {opt}", j.num("reign"), j.num("last_n"));
                     let mut c = new_campaign(&key, &s, s.tier);
                     c.opted_in = opt;
                     c.reign = reign_no;
-                    c.fp = fp;
                     flush_now(&mut c, "stale sidecar replaced");
-                    Some(c)
-                }
-                Ok(Some(j)) if stale_sidecar(j.num("reign").map(|x| x as i32).unwrap_or(0), j.num("last_n").map(|x| x.max(0.0) as u32).unwrap_or(0), reign_no, reign) => {
-                    // This campaign's own file (the key holds its fingerprint) with counters ahead
-                    // of the game, e.g. a save restored from the cloud: keep the opt-in, tier and
-                    // seed (the tier lock), restart the night counters from the game's.
-                    let mut c = camp_from(j, &key, &s);
-                    warn!("director: campaign {key}: sidecar ahead of the game (it: reign {:?} day {:?}; the game: reign {reign_no} day {reign}); keeping opt-in {} and tier {}, night counters restart", j.num("reign"), j.num("last_n"), c.opted_in, c.tier.name());
-                    c.reign = reign_no;
-                    c.last_n = reign.saturating_sub(1);
-                    c.fp = fp;
-                    flush_now(&mut c, "counters resynced");
                     Some(c)
                 }
                 Ok(Some(j)) => {
@@ -1929,7 +1898,6 @@ unsafe fn poll(rt: &Runtime) {
                     let tier = pick_tier(st, &s, s.tier).unwrap_or(TierId::Dusk);
                     let mut c = new_campaign(&key, &s, tier);
                     c.reign = reign_no;
-                    c.fp = fp;
                     info!("director: campaign {key}: new campaign opted in at {} (opt_in_new)", tier.name());
                     flush_now(&mut c, "opt-in");
                     Some(c)
@@ -1953,10 +1921,6 @@ unsafe fn poll(rt: &Runtime) {
     }
     // A new reign (the crown was lost and an heir took over): the reign's day count starts again.
     with_state(|st| {
-        if let Some(c) = st.camp.as_mut().filter(|c| c.fp == 0 && fp != 0) {
-            c.fp = fp;
-            c.dirty = true;
-        }
         if let Some(c) = st.camp.as_mut().filter(|c| c.opted_in && reign_no > c.reign) {
             info!("director: new reign {reign_no} (was {}): night counter restarts", c.reign);
             c.reign = reign_no;
@@ -2141,11 +2105,10 @@ fn cmd_director(req: &Json) -> Json {
                         let c = st.camp.as_mut().ok_or("no campaign seen yet (wait a second after the campaign starts)")?;
                         if want && !c.opted_in {
                             let key = c.key.clone();
-                            let (reign, fp) = (c.reign, c.fp);
+                            let reign = c.reign;
                             *c = new_campaign(&key, &s, tier);
                             // Keep what the poll already read, so the opt-in write has them.
                             c.reign = reign;
-                            c.fp = fp;
                             flush_now(c, "opt-in (ctl)");
                             info!("director: campaign {key} opted in at {} (ctl)", tier.name());
                         } else if !want && c.opted_in {
@@ -2594,8 +2557,6 @@ mod tests {
         assert!(!stale_sidecar(1, 12, 2, 1), "a later reign of this campaign");
         assert!(stale_sidecar(1, 12, 1, 1), "slot restarted: day 1 again");
         assert!(stale_sidecar(3, 2, 1, 5), "older campaign had more reigns");
-        assert!(fp_mismatch(5, 6));
-        assert!(!fp_mismatch(0, 6) && !fp_mismatch(5, 0) && !fp_mismatch(7, 7), "unknown fingerprints never decide");
     }
 
     #[test]
