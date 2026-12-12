@@ -233,3 +233,69 @@ Every option must meet the repo art rule (CLAUDE.md): the game's pixel scale, po
 - Whether `GenericButtonsModal` is present in the gameplay scene.
 - Whether `Payable.GetPlayerPrice` is the price every pay path uses, and whether clients count against it.
 - The bodies of `PayableUpgrade.UpgradeNow`, `TimedStatue`, `AnubisStatue` blessing and `MasonShrine`.
+
+## 15. C0 checks (AUGMENTS.md build step C0)
+
+Dump-only answers to the four C0 questions. Same labels as §0: **CONFIRMED** = seen in the 27314101 dump (file named), **INFERRED** = follows from it but a branch, an asset value or a runtime fact was not seen. RVAs are from `dump/index/methods.tsv` (build 27314101). Where a claim was read from the shipped `GameAssembly.dll` bytes rather than the dump, it says so; that file's sha256 matches the 27314101 line in `crates/kmp-loader/data/known_builds.txt`.
+
+### 15.1 Who calls `Portal.Crumble`
+
+- `Portal.Crumble(short nextObjectNetId)` (0x1E658B0) is **virtual**: it is slot 22 of `Portal`'s vtable, next to `SpawnEnemies` in slot 23 (CONFIRMED, `inspector/cpp/appdata/il2cpp-types.h`, `Portal__VTable`). Its metadata caller count is 0 because every call goes through the vtable (CONFIRMED, `ilspy-cs/Assembly-CSharp/Portal.cs` attributes).
+- The vtable call sites were found by scanning the annotated ISIL for the one-short-argument virtual-invoke thunk used with slot 22. That scan covers one thunk and one slot only; a caller using a different invoke helper would be missed. It found three sites (CONFIRMED, `cpp2il-isil-annotated/Assembly-CSharp/Portal.txt`, `WorldEatingSerpent.txt`):
+  1. `Portal.HandleOnDeath(GameObject killer)`: the portal's own death handler. After it refreshes the nearby payable trees, it calls `Crumble(-1)`, then `EnemyManager.PortalDestroyed(this)` (the retaliation queue). `HandleOnDeath` has no authority check of its own (CONFIRMED: no `HasWorldAuth` in its call list).
+  2. `Portal.RecvCrumble()`: the client-side RPC handler. It reads one short (the next net id) and calls `Crumble(id)` (CONFIRMED). This is how a client's portal crumbles.
+  3. `WorldEatingSerpent.OnDefeatedCallback()`: the serpent boss's defeat calls slot 22 with a short argument (CONFIRMED). The object it calls on is the serpent's portal (INFERRED from the field read; not traced).
+- Inside `Crumble` (CONFIRMED call list): camera shake, debris, sounds, `Kingdom.RemovePortal`, `CampaignSaveData.ReignInfo.UpdateCurrentLandInfo`. Only when `NetworkBigBoss.HasWorldAuth` does it register the replacement object and send `SendCrumble(netId)` to clients. So a post-hook on `Portal.Crumble` fires **once on the host (from `HandleOnDeath`) and once on each client (from `RecvCrumble`)** (INFERRED from the two paths; whether a client's own `Damageable` can also reach `HandleOnDeath` was not traced). A host-only effect (Gem Hound's gem) must gate on `HasWorldAuth` inside the hook.
+- **`WorldEatingSerpentPortal.Crumble` (0x21804A0) is a full override that does not call the base** (CONFIRMED: it has no call to 0x1E658B0; it does its own `set_state`, `Kingdom.RemovePortal` and `UpdateCurrentLandInfo`). A hook on `Portal.Crumble` therefore misses serpent portals. Hook both targets, or hook `Kingdom.RemovePortal` (0x1BD3130), which both bodies call.
+- **A save load does not call `Crumble`.** `Portal.Persistent.IBehaviour.ApplyData` calls `SetCrumbleState()` (CONFIRMED caller attribute), which sets the crumbled visuals directly. Portals already destroyed in a loaded save fire no Crumble hook, which is what a "portal destroyed" draft trigger wants.
+
+### 15.2 How a tower archer is identified
+
+- An `Archer` has two guard-slot fields (CONFIRMED, `cpp2il-diffable-cs/.../Archer.cs`):
+  - `_guardSlot` at 0x1D8 (`GuardSlot`). `SetGuardSlot(slot)` writes it and calls `GuardSlot.AssignArcher` (CONFIRMED). It means the archer has been given a slot, whether it is standing in it or still walking to it.
+  - `<inGuardSlot>k__BackingField` at 0x1E0 (bool, getter `inGuardSlot`). `EnterGuardSlot` sets it to true after `AssignArcher`; `ExitGuardSlot` sets it to false (CONFIRMED: both call `set_inGuardSlot`, usym 776 at 0x181996C00). `ExitGuardSlot` also turns the archer back into a hunter and re-enables three `damagedBy` flags.
+- `SetGuardSlot` copies `towerShootRange` (0x64) into the enemy scanner's `range` and `rangeBehind` (CONFIRMED, `Archer.txt`). This is the only reader of `towerShootRange` in `Archer`. **So a write to `towerShootRange` reaches an archer only the next time it is given a slot** (INFERRED: card #2 "Tall Watch" must also write `_enemyScanner` range on archers already in a slot).
+- `Archer.GoToTower` is a behaviour state constant (4) next to the other state flags (CONFIRMED). It marks an archer on its way, not one in the tower.
+- **Rule for "tower archer": `inGuardSlot == true`** (CONFIRMED meaning). Add "and the slot belongs to a `Tower`" if non-tower slots matter. Code alone cannot show which prefabs carry a `GuardSlot`:
+  - `GuardSlot` registers itself into `Kingdom._guardSlots` (0x280) from `GuardSlot.Start`, and again from `ExitArcher` (CONFIRMED caller attributes). It is removed in `OnDestroy`.
+  - `TowerTaxPayer._guardSlots` (0x20) and `OilFireArcherTower._fakeArcherGuardSlot` (0xF0) reference slots (CONFIRMED fields).
+  - That every slot sits under a tower is INFERRED. Check with `GetComponentInParent<Tower>` on the slot's GameObject, or one live `kmp-rig` probe.
+- `Kingdom.occupyTowerDistance` (0x5C) and `GuardSlot.useOccupyTowerDistance` (0x32) are tower-occupation knobs (CONFIRMED fields, readers not traced).
+
+### 15.3 Out-of-line copies of `GetDeityStatus`
+
+- `CampaignSaveData.GetDeityStatus(Statue.Deity, CampaignSaveData)` has **one native body**, at 0x1F18A60 (CONFIRMED, `index/usym_funcs.tsv`). No other usym range carries its method index (16280) as the dominant index. The one near-match, `GetSteedStatus`, is the known first-record artefact (DUMP.md pitfall).
+- All callers call that address directly: 24 call sites, matching the metadata `CallerCount` of 24 (CONFIRMED, annotated ISIL plus `ilspy-cs/.../CampaignSaveData.cs`). By method:
+  - `Archer.PlayerShoot`, `Archer+<Shoot>d__225.MoveNext`;
+  - `JavelinThrower.ShouldShootEnemy`, `.PlayerShoot`, `.TryMeeleDamage`, `JavelinThrower+<Shoot>d__164.MoveNext`;
+  - `Knight.OnEnable`, `Pikeman.OnEnable`, `WarriorGhostLeader.OnEnable`;
+  - `Farmhouse.Update`, `Farmhouse.CurrentMaxFarmlands`;
+  - `Wall.GetTotalMaxHitPoints`;
+  - `PopulationController.CanSpawnWinterCritters`;
+  - `Statue.get_deityStatus`, `TimedStatue.OnDayStart`;
+  - `WarriorGhost+<Shoot>d__83.MoveNext`;
+  - `DebugTools` ×2;
+  - `SaveIconPanel.RefreshForSlot` ×6 (the save-slot UI).
+- **One detour on 0x1F18A60 catches every reader.** The "Deity override service" in AUGMENTS.md needs no second target.
+- Timing caveat (CONFIRMED readers, INFERRED effect): `Knight`, `Pikeman` and `WarriorGhostLeader` read the status only in `OnEnable`. A status that changes mid-island reaches those units only when they are next enabled. That is why `Kingdom.ActivateStatueBuffForCollection` must also be called, as AUGMENTS already plans.
+
+### 15.4 The `SetCurrentLand` / first-dawn edge
+
+- **`Game.SetCurrentLand(int)` (0x1AE78B0) marks a level load, not a landing.** It has three call sites (CONFIRMED by VA in the annotated ISIL):
+  - two in `ProgramDirector+<_Run>d__30.MoveNext` (the boot/scene state machine);
+  - one in `IslandSaveData.LoadWorldFromHostStream` (client world load).
+- It sets `currentLand`, picks the biome's `LevelConfig` and handles challenge configs (CONFIRMED call list). It runs again when a save is loaded mid-island, so a "landing" trigger keyed on it alone would re-fire on every load.
+- **`Kingdom.OnDayStart` is a night-to-day edge inside `Kingdom.Update`** (CONFIRMED, `Kingdom.txt`). When `Director.IsDaytime` is true and the kingdom's own `isDaytime` flag (0x368) is false, `Update`:
+  - sets the flag;
+  - calls `ShopPlanner.OnBorderUpdate`;
+  - if `Director.CurrentIslandDays > 1` **and** `TotalDaysInReign > 1`, rings the castle bell, plays the wave-defeated sound and shows the day counter;
+  - always calls `CheckBecomeSafe` and then invokes `OnDayStart`.
+  
+  Both "> 1" tests jump to the `CheckBecomeSafe` call. This was confirmed by reading the jump target in the shipped DLL bytes, which resolve to `CheckBecomeSafe` (0x181BBD040). So **`OnDayStart` also fires on island day 1**, just without the bell and the counter.
+- **Level load seeds the flag, so loading never raises `OnDayStart`.** `Kingdom.OnLevelLoaded` sets `isDaytime` from `Director.IsDaytime` (CONFIRMED). A save loaded at noon fires no dawn edge until the next real dawn.
+- **The new-island case hinges on an asset value.** `Director.Init` starts the clock at `sailInTime`, a serialized float, and sets `_islandDays = 1` (CONFIRMED). If `sailInTime` falls before `dayStart`, the first dawn on a new island is a real edge on island day 1. If it falls after, the island opens in daylight and the first `OnDayStart` is the following dawn. The value is in the scene or prefab, not in the dump (open: one live probe, or the UnityPy asset pass in research/DIRECTOR-D1.md).
+- **Recommended trigger for the opening pick** (INFERRED, robust to both cases):
+  - Post-hook `Kingdom.OnLevelLoaded`. If this is a new island (`Director.CurrentIslandDays == 1`, `_landedOnIslandDay` / `CampaignSaveData` "new island" state) and `isDaytime` is already true, treat the load as the dawn.
+  - Otherwise wait for the first `OnDayStart` with `CurrentIslandDays == 1`.
+  - Either way, record "opening pick done for land L, reign R" in the sidecar, so a reload never repeats it.
+  - Related: `CampaignSaveData.ApplyRampupDays(sailingIn, newReignForIslandPostLoss, currentCampaignDay, newIsland)` is where the host stamps the landing day into `Director` (`SetIslandLandCampaignDate`, then `SetIslandLandDate`), from `ApplyToScene` (CONFIRMED calls; which flag gates which call is INFERRED). A post-hook there is a second "we just landed" signal that a mid-island load does not give, provided the `sailingIn` / `newIsland` arguments are read in the hook.
