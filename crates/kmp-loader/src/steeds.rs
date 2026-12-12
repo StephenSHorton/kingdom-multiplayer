@@ -289,9 +289,10 @@ unsafe fn tick_host(rt: &Runtime, now: u64) {
             x.free = free;
         });
     }
-    // Free steeds wander: where they are goes along, but alone is no reason to send.
+    // Free steeds wander and the game syncs that; the list only follows by whole units, so a
+    // client that makes a missing one puts it where it is now.
     let (body, full) = with(|x| {
-        let still: Vec<Free> = x.free.iter().map(|f| Free { x: 0.0, ..f.clone() }).collect();
+        let still: Vec<Free> = x.free.iter().map(|f| Free { x: f.x.round(), ..f.clone() }).collect();
         (encode(&rows, &still), encode(&rows, &x.free))
     });
     with(|x| x.table = rows);
@@ -427,9 +428,11 @@ unsafe fn make_missing(rt: &Runtime, now: u64) {
             let d = content::def_of_id(&f.id).ok_or("not known here")?;
             let t = content::template_of(rt, &d).ok_or("no template")?;
             let st = np::instantiate(rt, t)?;
-            let near = crate::coop::player(rt, true).and_then(|p| get_obj(rt, p, "get_transform")).and_then(|t| invoke_inst(rt, t, "get_position", &mut []).ok()).and_then(|b| rt.unbox::<[f32; 3]>(b)).ok_or("position")?;
-            let mut v = [f.x, near[1], near[2]];
-            invoke_inst(rt, get_obj(rt, st, "get_transform").ok_or("transform")?, "set_position", &mut [v.as_mut_ptr() as *mut c_void])?;
+            // Height and depth are the prefab's own, as when the game makes a steed the host sent.
+            let tr = get_obj(rt, st, "get_transform").ok_or("transform")?;
+            let mut v = rt.unbox::<[f32; 3]>(invoke_inst(rt, tr, "get_position", &mut [])?).ok_or("position")?;
+            v[0] = f.x;
+            invoke_inst(rt, tr, "set_position", &mut [v.as_mut_ptr() as *mut c_void])?;
             take_id(rt, f.net, st)?;
             np::register(rt, st, f.net)
         })();

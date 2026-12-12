@@ -365,6 +365,9 @@ def main():
     if a[0] == "packs":
         return packs(int(a[1]), "--hosted" in a)
     if a[0] == "steeds":
+        end = time.time() + 5
+        while time.time() < end and steeds(int(a[1]), quiet=True):
+            time.sleep(0.5)
         return steeds(int(a[1]))
     if a[0] == "grant":
         return grant(int(a[1]), a[2], int(a[3]))
