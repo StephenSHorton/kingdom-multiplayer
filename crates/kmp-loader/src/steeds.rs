@@ -384,12 +384,16 @@ unsafe fn tick_client(rt: &Runtime, now: u64) {
         return;
     }
     for m in np::seen_monarchs(rt) {
-        let Some(want) = table.iter().find(|r| r.slot == m.slot) else { continue };
+        let Some(mut want) = table.iter().find(|r| r.slot == m.slot).cloned() else { continue };
         let p = m.monarch as Ptr;
         // A monarch without a steed is wrong too (type -1), once the host enforces the slot.
         let (st, s) = shown(rt, p).map(|(st, s)| (Some(st), s)).unwrap_or((None, Shown { ty: -1, id: None }));
         let net = np::sigma(me, want.net);
-        if !wrong(want, &s) {
+        if want.id.is_empty() && wrong(&want, &s) {
+            // A host-only pack's base may be missing in this biome: the game's stand-in is right.
+            want.ty = steed_for(rt, want.ty).map_or(want.ty, |p| p.1);
+        }
+        if !wrong(&want, &s) {
             with(|x| x.wait.remove(&m.slot));
             let Some(st) = st.filter(|_| s.id.is_some() && want.net >= 0) else { continue };
             if np::net_id_of(rt, st) != Some(net) {
@@ -402,7 +406,7 @@ unsafe fn tick_client(rt: &Runtime, now: u64) {
         }
         let known = st.is_none() || want.net >= 0 && np::object_for_id(rt, net).is_some_and(|g| crate::overlay::alive(rt, g));
         let due = with(|x| match x.wait.get(&m.slot) {
-            Some((r, at)) if r == want => now >= *at,
+            Some((r, at)) if *r == want => now >= *at,
             _ => {
                 let wait = if known { SETTLE_MS } else { 0 };
                 x.wait.insert(m.slot, (want.clone(), now + wait));
@@ -487,13 +491,18 @@ unsafe fn discard(rt: &Runtime, steed: Ptr) {
     }
 }
 
-/// Puts `monarch` on a new steed of `ty`. `net` (clients): the id the host has it under; on the
-/// host `Player.Ride` registers it (content.rs `h_code`, nplayer.rs `h_steedcode`).
-unsafe fn give(rt: &Runtime, slot: u8, monarch: Ptr, ty: i32, net: Option<i16>) -> Result<i32, String> {
+/// The prefab the game has for `ty` in this biome, and its type (another one when it lacks `ty`).
+unsafe fn steed_for(rt: &Runtime, ty: i32) -> Result<(Ptr, i32), String> {
     let assets = content::cur_biome_assets(rt).ok_or("no biome assets")?;
     let mut t = ty;
     let prefab = invoke_inst(rt, assets, "GetSteedByType", &mut [&mut t as *mut i32 as *mut c_void]).ok().filter(|p| !p.is_null()).ok_or("GetSteedByType gave nothing")?;
-    let got = field_i32(rt, prefab, "steedType").unwrap_or(-1);
+    Ok((prefab, field_i32(rt, prefab, "steedType").unwrap_or(-1)))
+}
+
+/// Puts `monarch` on a new steed of `ty`. `net` (clients): the id the host has it under; on the
+/// host `Player.Ride` registers it (content.rs `h_code`, nplayer.rs `h_steedcode`).
+unsafe fn give(rt: &Runtime, slot: u8, monarch: Ptr, ty: i32, net: Option<i16>) -> Result<i32, String> {
+    let (prefab, got) = steed_for(rt, ty)?;
     if got != ty {
         return Err(format!("this biome has no steed of type {ty} (the game offers type {got} instead)"));
     }
