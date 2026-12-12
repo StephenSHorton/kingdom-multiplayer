@@ -575,6 +575,11 @@ unsafe extern "C-unwind" fn h_canpay(this: Ptr, p: Ptr, mi: *const c_void) -> u8
 }
 
 unsafe extern "C-unwind" fn h_add(this: Ptr, ty: i32, curve: Ptr, day: i32, mult: f32, list: Ptr, log: *mut Ptr, mi: *const c_void) {
+    // The threat director applies the whole capped product itself for this call (one applier,
+    // DIFFICULTY.md §7.3): pass its multiplier through unchanged.
+    if crate::director::owns_add() {
+        return tramp!(T_ADD, AddFn)(this, ty, curve, day, mult, list, log, mi);
+    }
     let f = catch_unwind(|| {
         let f = crate::players::players().wave_factor(cat_of(ty));
         lock(&WAVE_ADDS).push((ty, mult, f));
@@ -770,7 +775,7 @@ fn err(e: impl Into<String>) -> Json {
 fn register_commands() {
     for c in [
         Command { name: "rules", main_thread: true, handler: cmd_rules, help: "{set?:{key:value}, force_n?}: M6 rules state (config, session players, wave factors, crowns, has_lost, counters); set changes the runtime config (keys as in kmp.toml without the section)" },
-        Command { name: "wavecalc", main_thread: true, handler: cmd_wavecalc, help: "{players?:[1,3], name?}: builds the same wave with EnemyManager.GetEnemies for each player count (no spawn) and lists the enemies per type" },
+        Command { name: "wavecalc", main_thread: true, handler: cmd_wavecalc, help: "{players?:[1,3], name?, director?:{n?, tier?, power?}}: builds the same wave with EnemyManager.GetEnemies for each player count (no spawn) and lists the enemies per type; with director (mod on) prices tonight's scheduled wave with the threat director's product and shows the plan it would make (dry run)" },
         Command { name: "wavespawn", main_thread: true, handler: cmd_wavespawn, help: "{name?}: spawns a wave now (EnemyManager.SpawnWaveImmediate; debug wave or the named/first regular wave)" },
         Command { name: "crownloss", main_thread: true, handler: cmd_crownloss, help: "{slot, phase: drop|steal}: host only. drop = the slot's monarch loses its crown (Player.LoseCrownDebug); steal = FORCED: a foe takes the nearest dropped crown (set_heldByFoe) and the game's Enemy.HandleCrownLoss runs" },
         Command { name: "boat", main_thread: true, handler: cmd_boat, help: "{force_boat?}: every BoatSailPosition: sail x, pay distance, per-slot distance, vanilla and ruled CanPay(host)" },
@@ -890,6 +895,27 @@ unsafe fn pick_wave(rt: &Runtime, em: Ptr, name: Option<&str>) -> Option<Ptr> {
 }
 
 fn cmd_wavecalc(req: &Json) -> Json {
+    // `director: {n?, tier?, power?}`: the threat director's plan for tonight's scheduled wave at
+    // each player count (dry run, DIFFICULTY.md §9.3).
+    if let Some(d) = req.get("director") {
+        let counts: Vec<i64> = match req.get("players") {
+            Some(Json::Arr(a)) => a.iter().filter_map(|x| if let Json::Num(n) = x { Some(*n as i64) } else { None }).collect(),
+            _ => vec![],
+        };
+        if counts.is_empty() {
+            return crate::director::wavecalc(d);
+        }
+        let prev = crate::players::players().wave_override();
+        let rows: Vec<Json> = counts
+            .iter()
+            .map(|n| {
+                crate::players::players().force_wave_count((*n).max(1));
+                crate::director::wavecalc(d).with("players", *n)
+            })
+            .collect();
+        crate::players::players().force_wave_count(prev);
+        return Json::obj().with("director", Json::Arr(rows));
+    }
     let Some(s) = crate::shared() else { return err("runtime not up") };
     let rt = &s.rt;
     let counts: Vec<i64> = match req.get("players") {
@@ -904,7 +930,9 @@ fn cmd_wavecalc(req: &Json) -> Json {
         for n in counts {
             crate::players::players().force_wave_count(n.max(1));
             let mut logs = 0u8;
-            let r = invoke_inst(rt, em, "GetEnemies", &mut [wave, &mut logs as *mut u8 as *mut c_void]);
+            // A dry scope for the threat director: this build is a probe, never a side build of
+            // tonight's frozen plan or the trigger of a late plan.
+            let r = crate::director::dry_scope_tonight(|| invoke_inst(rt, em, "GetEnemies", &mut [wave, &mut logs as *mut u8 as *mut c_void]));
             let f = factors(&cfg(), n.max(1));
             match r {
                 Ok(list) if !list.is_null() => {

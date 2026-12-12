@@ -219,7 +219,7 @@ unsafe fn coll_count(rt: &Runtime, coll: Ptr) -> Option<i64> {
 
 /// Live members of a `HashSet<T>` of references: `_slots[i].value` for `i < _lastIndex` with a
 /// non-negative hash code. Capped at 4096. None if the layout does not match `_count`.
-unsafe fn set_items(rt: &Runtime, set: Ptr) -> Option<Vec<Ptr>> {
+pub(crate) unsafe fn set_items(rt: &Runtime, set: Ptr) -> Option<Vec<Ptr>> {
     let count = rt.get_field::<i32>(set, "_count")?.max(0) as usize;
     if count == 0 {
         // A set that never held anything has no `_slots` array yet.
@@ -266,6 +266,12 @@ unsafe fn role(rt: &Runtime) -> &'static str {
         return if auth { "host" } else { "client" };
     }
     "solo"
+}
+
+/// (key, count) of every counted kind now: the one reader of the `Kingdom` sets, shared with the
+/// threat director's power measure (DIFFICULTY D4).
+pub(crate) unsafe fn counts_now(rt: &Runtime) -> Vec<(&'static str, Option<i64>)> {
+    read_counts(rt).counts
 }
 
 unsafe fn read_counts(rt: &Runtime) -> Snapshot {

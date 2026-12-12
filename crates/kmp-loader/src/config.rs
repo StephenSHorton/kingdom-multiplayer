@@ -43,6 +43,8 @@ pub struct Config {
     pub counter: crate::counter::CounterConfig,
     /// `[offscreen]` (offscreen.rs): off-screen player markers on or off, distance hint, dim look.
     pub offscreen: crate::offscreen::OffscreenConfig,
+    /// `[director]` (director.rs): the threat director's settings (the mod itself is `[mods] director`).
+    pub director: crate::director::Settings,
     /// `[mods]`: `<mod id> = true|false` per mod (ECOSYSTEM R4). A mod not listed is on.
     pub mods: BTreeMap<String, bool>,
     pub warnings: Vec<String>,
@@ -90,6 +92,7 @@ impl Default for Config {
             rules: crate::rules::RulesConfig::default(),
             counter: crate::counter::CounterConfig::default(),
             offscreen: crate::offscreen::OffscreenConfig::default(),
+            director: crate::director::Settings::default(),
             mods: BTreeMap::new(),
             warnings: Vec::new(),
         }
@@ -205,6 +208,11 @@ impl Config {
                         warnings.push(format!("unknown or mistyped key '{k}'"));
                     }
                 }
+                (k, v) if crate::director::Settings::is_key(k) => {
+                    if !c.director.apply(k, v) {
+                        warnings.push(format!("unknown or mistyped key '{k}'"));
+                    }
+                }
                 (k, v) if crate::counter::CounterConfig::is_key(k) => {
                     if !c.counter.apply(k, v) {
                         warnings.push(format!("unknown or mistyped key '{k}'"));
@@ -224,7 +232,7 @@ impl Config {
 
     /// Whether `[mods]` leaves mod `id` on (the default).
     pub fn mod_enabled(&self, id: &str) -> bool {
-        self.mods.get(id).copied().unwrap_or(true)
+        self.mods.get(id).copied().unwrap_or_else(|| crate::mods::default_on(id))
     }
 
     /// Effective control port: env `KMP_CTL_PORT` (if a valid port) wins over `ctl_port`.
@@ -242,7 +250,7 @@ impl Config {
             Ok(t) => Config::from_text(&t),
             Err(_) => {
                 let _ = std::fs::create_dir_all(crate::log::home_dir());
-                let _ = std::fs::write(&path, format!("{DEFAULT_TEXT}{}{}{}", crate::rules::DEFAULT_TEXT, crate::counter::DEFAULT_TEXT, crate::offscreen::DEFAULT_TEXT));
+                let _ = std::fs::write(&path, format!("{DEFAULT_TEXT}{}{}{}{}", crate::rules::DEFAULT_TEXT, crate::counter::DEFAULT_TEXT, crate::offscreen::DEFAULT_TEXT, crate::director::DEFAULT_TEXT));
                 Config::from_text(DEFAULT_TEXT)
             }
         }
