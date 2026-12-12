@@ -213,6 +213,9 @@ The mod never patches game files and finds everything it uses by name when the g
 
 Requirements: Windows, Rust (stable, `x86_64-pc-windows-msvc`), Python 3, PowerShell 5.1+.
 
+Peers must run the exact same build: a dll you build yourself has its own build id and cannot join
+(or host) players who run the release zip, only others with the same dll.
+
 ```powershell
 # build the loader (target\release\version.dll)
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\build.ps1 build --release --package kmp-loader

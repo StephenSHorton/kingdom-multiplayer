@@ -9,7 +9,7 @@
 //! | `kmp_mod` | `kingdom-multiplayer` (absent in a vanilla lobby) |
 //! | `kmp_proto` | kmp-net protocol version |
 //! | `kmp_build` | GameAssembly.dll sha256 (64 hex) |
-//! | `kmp_ver` | mod version |
+//! | `kmp_ver` | full loader version `<crate version>-<build id>` (exact build match) |
 //! | `kmp_gproto` | the game's `NetworkProtocolVersion` as the mod sets it |
 //! | `kmp_cap` | player cap (also the Steam member limit) |
 //! | `kmp_mods` | sha256 (64 hex) of the host's handshake mods list; shown, not a join gate (the kmp handshake refuses a different list and names the differences) |

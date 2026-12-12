@@ -301,7 +301,7 @@ lobby tag `kmp_udp`. A second instance joins that lobby through the same gates a
    is `<version>-stampb`, the host's `<version>-<first 8 hex of the dll sha256>`. The Steam flow refuses from the
    `kmp_ver` tag before any connection, a plain ctl `join` in the handshake (host kmp.log `handshake rejected conn N
    (<name>): ModVersion h:<host>|c:<joiner>`); both show "Can't join: host runs Crownkit X, you run Y." in the
-   game's dialog. A second copy refused for its build says so once and stops auto-joining.
+   game's dialog. A second copy refused for its build says so once and stops auto-joining (code only, not run live).
 9. `cmd 0 {"cmd":"steamleave"}` runs the game's `NetworkBigBoss.Disconnect`, which leaves the
    lobby through `LeaveActiveLobby`. Steam's lobby is left and the kmp session is cleared, so a
    second `steamhost` works in the same process. If a client already left, re-host only after the
@@ -335,7 +335,7 @@ and the mod's `kmp.log`.
    kmp.log: `old-API P2P session request ... refused` and, after 20 s, `never completed the kmp
    handshake: refused`. The host's game keeps running.
 8. The other way round: the host goes vanilla and the friend is modded. The friend's join is
-   refused before entering: "Can't join: that game is not running kingdom-multiplayer".
+   refused before entering: "Can't join: that game is not running Crownkit".
 9. Full: set `max_players = 2` on the host, with two players already in. A third join gets
    "Can't join: game is full (2/2)".
 
