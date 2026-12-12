@@ -1,6 +1,6 @@
 # AUGMENTS: Coinfall, a draft-a-card mode for Kingdom Two Crowns
 
-Status: design, 2026-12-11. Nothing here is built.
+Status: design, 2026-12-11. C1 and C2 are built (no game hooks): `crates/kmp-coinfall` holds the writ schema, validator and draft engine, `packs/coinfall/cards/` the 24 launch writs, and `coinfall-sim` prints offer distributions. The engine's choices where this doc is silent are listed at the top of `crates/kmp-coinfall/src/engine.rs`.
 
 Sources:
 - `research/AUG-MECHANICS.md` (genre mechanics, and the list of Riot things we must not copy);

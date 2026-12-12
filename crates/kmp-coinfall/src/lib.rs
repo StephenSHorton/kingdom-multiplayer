@@ -3,12 +3,20 @@
 //! Pure Rust, no game code and no IO beyond reading writ files:
 //! - [`toml`]: the small TOML subset writ files use;
 //! - [`card`]: the writ schema and per-file validator (build step C1);
-//! - [`pack`]: a folder of writs checked as a set.
+//! - [`pack`]: a folder of writs checked as a set;
+//! - [`rng`], [`rules`], [`engine`]: the draft engine (build step C2): seeded RNG, tier
+//!   sequences, pity, gates, pulled/wild slots, rerolls, gamble, banish, hand cap,
+//!   exclusions, banner counting and the Tithe pip maths.
 //!
-//! Game hooks live elsewhere (C3 onward).
+//! The `coinfall-sim` binary prints offer distributions over many simulated reigns.
+//! Game hooks live elsewhere (C3 onward). Applying a `field_mul` to an int field (for
+//! example `Wall.repairRate`) is the reapply service's job (C4); it should round half up.
 
 pub mod card;
+pub mod engine;
 pub mod pack;
+pub mod rng;
+pub mod rules;
 pub mod toml;
 
 /// The repo's own launch pack, relative to this crate.

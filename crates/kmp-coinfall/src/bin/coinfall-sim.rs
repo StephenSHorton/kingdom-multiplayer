@@ -1,1 +1,388 @@
-fn main() { println!("coinfall-sim: draft engine arrives with C2"); }
+//! coinfall-sim: offline distributions of Coinfall drafts over many simulated reigns
+//! (AUGMENTS §5.6 `coinfall.sim`, build step C2). No game needed.
+//!
+//!   coinfall-sim [--runs N] [--players N] [--step 0-5] [--islands N] [--seed N] [--cards DIR]
+//!
+//! `key=value` works too (handy where a shell eats `--`). The crew policy is simple and
+//! scripted: take a held-Banner writ when offered, use the free reroll on a card of an
+//! unheld Banner half the time, gamble a gem now and then, take a Greedmark a third of the
+//! time, skip only an empty screen. World facts (statues, portals, walls) are random.
+
+use kmp_coinfall::card::{Deity, FieldTable};
+use kmp_coinfall::engine::{Choice, Owner, Reign, ScreenTier, SlotKind, Threshold, World};
+use kmp_coinfall::rng::Rng;
+use kmp_coinfall::rules::{Branch, Rules, Step};
+use std::collections::BTreeMap;
+
+struct Args {
+    runs: u64,
+    players: usize,
+    step: Step,
+    islands: u32,
+    seed: u64,
+    cards: std::path::PathBuf,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut a = Args { runs: 2000, players: 2, step: Step::Dusk, islands: 3, seed: 1, cards: kmp_coinfall::default_cards_dir() };
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    while i < raw.len() {
+        let (k, v) = if let Some((k, v)) = raw[i].split_once('=') {
+            (k.trim_start_matches('-').to_string(), v.to_string())
+        } else {
+            let k = raw[i].trim_start_matches('-').to_string();
+            if k == "help" || k == "h" {
+                return Err(String::new());
+            }
+            i += 1;
+            (k, raw.get(i).cloned().ok_or_else(|| format!("missing value for {}", raw[i - 1]))?)
+        };
+        let bad = |what: &str| format!("bad {what}: {v}");
+        match k.as_str() {
+            "runs" => a.runs = v.parse().map_err(|_| bad("runs"))?,
+            "players" => a.players = v.parse().ok().filter(|p| (1..=12).contains(p)).ok_or_else(|| bad("players (1-12)"))?,
+            "step" => a.step = v.parse().ok().and_then(Step::from_index).ok_or_else(|| bad("step (0-5)"))?,
+            "islands" => a.islands = v.parse().ok().filter(|n| (1..=10).contains(n)).ok_or_else(|| bad("islands (1-10)"))?,
+            "seed" => a.seed = v.parse().map_err(|_| bad("seed"))?,
+            "cards" => a.cards = v.into(),
+            _ => return Err(format!("unknown option {k}")),
+        }
+        i += 1;
+    }
+    Ok(a)
+}
+
+#[derive(Default)]
+struct ScreenStats {
+    screens: u64,
+    offers: u64,
+    short: u64,
+    empty: u64,
+    with_fill: u64,
+}
+
+impl ScreenStats {
+    fn add(&mut self, offers: usize, size: usize, fills: usize) {
+        self.screens += 1;
+        self.offers += offers as u64;
+        self.short += u64::from(offers < size);
+        self.empty += u64::from(offers == 0);
+        self.with_fill += u64::from(fills > 0);
+    }
+    fn line(&self, name: &str) {
+        let n = self.screens.max(1) as f64;
+        println!(
+            "  {name:<16} {:>8} screens  {:>4.2} cards/screen  short {:>5.1}%  empty {:>5.1}%  with a fallback card {:>5.1}%",
+            self.screens,
+            self.offers as f64 / n,
+            100.0 * self.short as f64 / n,
+            100.0 * self.empty as f64 / n,
+            100.0 * self.with_fill as f64 / n
+        );
+    }
+}
+
+#[derive(Default)]
+struct Stats {
+    // (island, draft index) -> [copper, gem, crown] counts of crew screens from regular drafts
+    tiers: BTreeMap<(u32, u32), [u64; 3]>,
+    personal: ScreenStats,
+    crew: ScreenStats,
+    crown: ScreenStats,
+    bonus_screens: u64,
+    greedmark_offered: u64,
+    greedmark_eligible: u64,
+    greedmark_taken: u64,
+    gem_within_3: u64,
+    islands: u64,
+    max_copper_streak: BTreeMap<u32, u64>,
+    picks: BTreeMap<String, u64>,
+    rerolls: u64,
+    reroll_coins: u64,
+    gambles: u64,
+    banishes: u64,
+    skips: u64,
+    retires: u64,
+    director_events: u64,
+    raised: BTreeMap<String, u64>,
+    full: BTreeMap<String, u64>,
+    // per island end: sums
+    kingdom_weight: BTreeMap<u32, f64>,
+    p_card: BTreeMap<u32, f64>,
+    tithe_pips: BTreeMap<u32, f64>,
+    kingdom_writs: BTreeMap<u32, f64>,
+}
+
+fn main() {
+    let args = match parse_args() {
+        Ok(a) => a,
+        Err(e) => {
+            if !e.is_empty() {
+                eprintln!("coinfall-sim: {e}");
+            }
+            eprintln!("usage: coinfall-sim [--runs N] [--players N] [--step 0-5] [--islands N] [--seed N] [--cards DIR]");
+            std::process::exit(2);
+        }
+    };
+    let pack = match kmp_coinfall::pack::load_dir(&args.cards, &FieldTable::builtin()) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("coinfall-sim: cannot read {}: {e}", args.cards.display());
+            std::process::exit(2);
+        }
+    };
+    for e in &pack.errors {
+        eprintln!("coinfall-sim: invalid writ {e}");
+    }
+    if !pack.is_ok() {
+        std::process::exit(1);
+    }
+    let mut st = Stats::default();
+    for run in 0..args.runs {
+        simulate(&args, pack.cards.clone(), args.seed.wrapping_mul(1_000_003).wrapping_add(run), &mut st);
+    }
+    report(&args, pack.cards.len(), &st);
+}
+
+fn simulate(args: &Args, cards: Vec<kmp_coinfall::card::Card>, seed: u64, st: &mut Stats) {
+    let mut r = Reign::new(cards, args.players, args.step, seed, Rules::default());
+    let mut world_rng = Rng::new(seed ^ 0x5EED_0F_C01F);
+    let mut gems = vec![0u32; args.players + 1];
+    let mut max_streak = 0;
+    for _ in 0..args.islands {
+        r.start_island();
+        let mut world = World::default();
+        // Statues already woken carry over; each island may wake more.
+        world.statues = r.world.statues.clone();
+        for d in [Deity::Archer, Deity::Farmer, Deity::Knight, Deity::Worker, Deity::Pike] {
+            if world_rng.f64() < 0.15 {
+                world.statues.insert(d);
+            }
+        }
+        world.hermit_housed = r.world.hermit_housed || world_rng.f64() < 0.3;
+        r.world = world;
+        let drafts = 5 + world_rng.below(3) as u32;
+        let mut gem_seen = false;
+        for d in 0..drafts {
+            if d >= 2 && world_rng.f64() < 0.25 {
+                r.world.portal_destroyed = true;
+            }
+            for g in gems.iter_mut() {
+                if world_rng.f64() < 0.25 {
+                    *g += 1;
+                }
+            }
+            let bonus = r.dawn(world_rng.f64() < 0.6);
+            st.bonus_screens += bonus.len() as u64;
+            let ids = r.open_draft();
+            max_streak = max_streak.max(r.copper_streak());
+            // The crew screen is the last id: record the draft's tier there.
+            let crew = r.screen(*ids.last().unwrap()).unwrap();
+            let t = match crew.tier {
+                ScreenTier::Copper => 0,
+                ScreenTier::Gem => 1,
+                ScreenTier::Crown => 2,
+            };
+            if d < 3 && ids.iter().any(|id| r.screen(*id).unwrap().tier != ScreenTier::Copper) {
+                gem_seen = true;
+            }
+            st.tiers.entry((r.island().min(3), d.min(6))).or_default()[t] += 1;
+            resolve_all(&mut r, &mut world_rng, &mut gems, st);
+        }
+        st.islands += 1;
+        st.gem_within_3 += u64::from(gem_seen);
+        let i = r.island().min(3);
+        *st.kingdom_weight.entry(i).or_default() += r.kingdom_weight() as f64;
+        *st.p_card.entry(i).or_default() += r.p_card();
+        *st.tithe_pips.entry(i).or_default() += r.kingdom_tithe_pips(Branch::Band) as f64;
+        *st.kingdom_writs.entry(i).or_default() += r.kingdom().len() as f64;
+    }
+    *st.max_copper_streak.entry(max_streak).or_default() += 1;
+    for b in kmp_coinfall::card::Banner::ALL {
+        let count = if *b == kmp_coinfall::card::Banner::Saddle {
+            (0..r.players()).map(|p| r.player_count(p, *b)).max().unwrap_or(0)
+        } else {
+            r.kingdom_wide(*b)
+        };
+        match r.threshold(count) {
+            Threshold::Raised => *st.raised.entry(b.name().into()).or_default() += 1,
+            Threshold::Full => {
+                *st.raised.entry(b.name().into()).or_default() += 1;
+                *st.full.entry(b.name().into()).or_default() += 1;
+            }
+            Threshold::None => {}
+        }
+    }
+}
+
+/// Plays every open screen until none is left (bonus screens opened on the way included).
+fn resolve_all(r: &mut Reign, rng: &mut Rng, gems: &mut [u32], st: &mut Stats) {
+    let mut guard = 0;
+    while let Some(s) = r.screens().first().cloned() {
+        guard += 1;
+        assert!(guard < 1000, "screens never closed");
+        let gi = match s.owner {
+            Owner::Player(p) => p,
+            Owner::Crew => gems.len() - 1,
+        };
+        if s.tier != ScreenTier::Crown && !s.opening {
+            st.greedmark_eligible += 1;
+            st.greedmark_offered += u64::from(s.greedmark.is_some());
+        }
+        let size_stats = match (s.tier, s.owner) {
+            (ScreenTier::Crown, _) => &mut st.crown,
+            (_, Owner::Crew) => &mut st.crew,
+            _ => &mut st.personal,
+        };
+        size_stats.add(s.offers.len(), s.size, s.offers.iter().filter(|o| o.kind == SlotKind::Fill).count());
+
+        // Gamble a gem now and then on a non-Crown screen.
+        if s.tier != ScreenTier::Crown && gems[gi] > 0 && rng.f64() < 0.3 && r.gamble(s.id).is_ok() {
+            gems[gi] -= 1;
+            st.gambles += 1;
+        }
+        let s = r.screen(s.id).unwrap().clone();
+        let holds = |r: &Reign, card: usize| -> bool {
+            r.card(card).banners.iter().any(|b| match s.owner {
+                Owner::Player(p) => r.player_count(p, *b) > 0,
+                Owner::Crew => r.kingdom_count(*b) > 0,
+            })
+        };
+        // Free reroll on a card of an unheld Banner, half the time.
+        if r.reroll_price(s.owner).coins == 0 && rng.f64() < 0.5 {
+            if let Some(k) = s.offers.iter().position(|o| !holds(r, o.card)) {
+                if let Ok(c) = r.reroll(s.id, k) {
+                    st.rerolls += 1;
+                    st.reroll_coins += c.coins as u64;
+                }
+            }
+        }
+        // Banish a card off-plan rarely.
+        if gems[gi] > 1 && rng.f64() < 0.05 && !s.offers.is_empty() && r.banish(s.id, 0).is_ok() {
+            gems[gi] -= 1;
+            st.banishes += 1;
+        }
+        let s = r.screen(s.id).unwrap().clone();
+        let choice = if s.greedmark.is_some() && rng.f64() < 0.33 {
+            Some(Choice::Greedmark)
+        } else if s.offers.is_empty() {
+            None
+        } else {
+            let held: Vec<usize> = (0..s.offers.len()).filter(|k| holds(r, s.offers[*k].card)).collect();
+            Some(Choice::Offer(if !held.is_empty() && rng.f64() < 0.7 {
+                held[rng.below(held.len())]
+            } else {
+                rng.below(s.offers.len())
+            }))
+        };
+        let Some(choice) = choice else {
+            r.skip(s.id).unwrap();
+            st.skips += 1;
+            continue;
+        };
+        // Retire the lightest writ when the hand is full.
+        let retire = match s.owner {
+            Owner::Player(p) => {
+                let h = r.hand(p);
+                (0..h.len()).min_by_key(|i| r.card(h[*i]).power_weight)
+            }
+            Owner::Crew => None,
+        };
+        let res = r.pick(s.id, choice, retire).expect("policy picks are valid");
+        if choice == Choice::Greedmark {
+            st.greedmark_taken += 1;
+        }
+        st.retires += u64::from(res.retired.is_some());
+        st.director_events += res.director.len() as u64;
+        st.bonus_screens += res.opened.len() as u64;
+        *st.picks.entry(r.card(res.card).id.clone()).or_default() += 1;
+    }
+}
+
+fn report(a: &Args, ncards: usize, st: &Stats) {
+    let runs = a.runs.max(1) as f64;
+    println!(
+        "coinfall-sim: {} reigns, {} player(s), step {} ({}), {} island(s), seed {}, {} writs from {}",
+        a.runs,
+        a.players,
+        a.step as u8,
+        a.step.name(),
+        a.islands,
+        a.seed,
+        ncards,
+        a.cards.display()
+    );
+    println!("\nDraft tier by island and draft (the shared roll as the crew screen saw it; draft 7 = 7th or later):");
+    println!("  {:<10} {:>6} {:>8} {:>8} {:>8}", "island.draft", "n", "copper%", "gem%", "crown%");
+    for ((i, d), c) in &st.tiers {
+        let n = (c[0] + c[1] + c[2]).max(1) as f64;
+        let island = if *i >= 3 { "3+".to_string() } else { i.to_string() };
+        println!(
+            "  {:<10} {:>8} {:>8.1} {:>8.1} {:>8.1}",
+            format!("{island}.{}", d + 1),
+            c[0] + c[1] + c[2],
+            100.0 * c[0] as f64 / n,
+            100.0 * c[1] as f64 / n,
+            100.0 * c[2] as f64 / n
+        );
+    }
+    println!(
+        "  islands with a Gem-or-better screen in the first 3 drafts: {:.1}%",
+        100.0 * st.gem_within_3 as f64 / st.islands.max(1) as f64
+    );
+    print!("  longest Copper streak per reign:");
+    for (k, v) in &st.max_copper_streak {
+        print!("  {k}: {:.1}%", 100.0 * *v as f64 / runs);
+    }
+    println!();
+
+    println!("\nScreens:");
+    st.personal.line("personal");
+    st.crew.line("crew");
+    st.crown.line("crown");
+    println!("  bonus Crown screens: {:.2} per reign", st.bonus_screens as f64 / runs);
+    println!(
+        "  Greedmark offered on {:.1}% of eligible screens, taken {:.2} per reign; director events {:.2} per reign",
+        100.0 * st.greedmark_offered as f64 / st.greedmark_eligible.max(1) as f64,
+        st.greedmark_taken as f64 / runs,
+        st.director_events as f64 / runs
+    );
+    println!(
+        "  per reign: rerolls {:.2} (coins {:.2}), gambles {:.2}, banishes {:.2}, skips {:.2}, retires {:.2}",
+        st.rerolls as f64 / runs,
+        st.reroll_coins as f64 / runs,
+        st.gambles as f64 / runs,
+        st.banishes as f64 / runs,
+        st.skips as f64 / runs,
+        st.retires as f64 / runs
+    );
+
+    println!("\nEnd of island (mean): kingdom writs, kingdom weight, P_card, kingdom Tithe pips (in the band):");
+    for (i, w) in &st.kingdom_weight {
+        let n = if *i >= 3 { runs * (a.islands.saturating_sub(2)) as f64 } else { runs };
+        let island = if *i >= 3 { "3+".to_string() } else { i.to_string() };
+        println!(
+            "  island {:<3} writs {:>5.2}  weight {:>6.1}  P_card {:>6.1}  pips {:>5.2}",
+            island,
+            st.kingdom_writs[i] / n,
+            w / n,
+            st.p_card[i] / n,
+            st.tithe_pips[i] / n
+        );
+    }
+
+    println!("\nBanner thresholds at the end of the reign (kingdom-wide; Saddle = best player):");
+    for b in kmp_coinfall::card::Banner::ALL {
+        let r = st.raised.get(b.name()).copied().unwrap_or(0);
+        let f = st.full.get(b.name()).copied().unwrap_or(0);
+        println!("  {:<8} Raised {:>5.1}%  Full {:>5.1}%", b.name(), 100.0 * r as f64 / runs, 100.0 * f as f64 / runs);
+    }
+
+    println!("\nPick rate per reign, by writ:");
+    let mut picks: Vec<(&String, &u64)> = st.picks.iter().collect();
+    picks.sort_by(|x, y| y.1.cmp(x.1).then(x.0.cmp(y.0)));
+    for (id, n) in picks {
+        println!("  {:<26} {:>5.1}%", id, 100.0 * *n as f64 / runs);
+    }
+}
