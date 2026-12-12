@@ -28,7 +28,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI16, AtomicI64, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 // ------------------------------------------------------------------ ids (pure)
@@ -216,6 +216,50 @@ pub fn rewrite_for(slot: u8, ready: Option<&HashSet<i16>>, msg: &[u8]) -> Option
     Some(v)
 }
 
+/// `Wallet.ReceiveSuckCoinRPC` on a monarch: the payload is the net id of the coin it collects.
+const FN_SUCK: u8 = 13;
+/// The monarch's position stream: only the newest matters.
+const FN_MONARCH_POS: u8 = 20;
+/// Most messages held for one puppet (sucks are never thrown away, see [`suck_coin`]).
+const HOLD_MAX: usize = 512;
+/// A puppet that is not READY this long after its first held message is not coming: its held
+/// pickups become despawns. Longer than a join, during which the host is paused.
+const HOLD_EXPIRE_MS: u64 = 60_000;
+/// Most client-made spawns/despawns kept for a joiner.
+const GAP_MAX: usize = 1024;
+
+/// The pool id of a spawn (111) or despawn (112) message.
+fn pool_id(m: &[u8]) -> Option<i16> {
+    let off = match m.first()? {
+        111 => 3,
+        112 => 1,
+        _ => return None,
+    };
+    Some(i16::from_le_bytes([*m.get(off)?, *m.get(off + 1)?]))
+}
+
+/// The coin id of a wallet pickup CRPC `[100][id][fn 13][len 2][coin]`.
+fn suck_coin(m: &[u8]) -> Option<i16> {
+    (m.len() >= 8 && m[0] == 100 && m[3] == FN_SUCK).then(|| i16::from_le_bytes([m[6], m[7]]))
+}
+
+/// Adds a rewritten message to a batch; [`NpNet::supersede`] may have put a 3-byte despawn in
+/// front of a spawn, and a batch counts messages.
+fn push_msg(batch: &mut Vec<Vec<u8>>, m: Vec<u8>) {
+    if m.len() > 3 && m[0] == 112 {
+        batch.push(m[..3].to_vec());
+        batch.push(m[3..].to_vec());
+    } else {
+        batch.push(m);
+    }
+}
+
+/// A pool despawn (code 112) of `id`.
+fn despawn_msg(id: i16) -> Vec<u8> {
+    let b = id.to_le_bytes();
+    vec![112, b[0], b[1]]
+}
+
 pub fn assemble(msgs: &[Vec<u8>]) -> Vec<u8> {
     let mut v = Vec::with_capacity(2 + msgs.iter().map(|m| m.len()).sum::<usize>());
     v.extend_from_slice(&(msgs.len() as i16).to_le_bytes());
@@ -259,6 +303,14 @@ pub struct NpNet {
     pub admit_queue: VecDeque<u16>,
     /// Puppet wire ids each peer has registered.
     pub ready: HashMap<u16, HashSet<i16>>,
+    /// Host: messages about a monarch whose puppet the peer has not registered yet, as that peer
+    /// must see them, by (peer, puppet wire id). Sent in order when the peer reports it READY.
+    pub held: HashMap<(u16, i16), Vec<Vec<u8>>>,
+    /// When each `held` queue got its first message (ms).
+    held_since: HashMap<(u16, i16), u64>,
+    /// Pool spawns/despawns other clients made since the joiner's world sync: its snapshot may
+    /// predate them and broadcasts do not reach it yet. Sent when it is caught up.
+    join_gap: Vec<Vec<u8>>,
     /// Peers that have been sent their world sync (code 85); world traffic waits for it.
     pub wsync_sent: HashSet<u16>,
     /// Peers that left (kmp), for the main thread's per-peer teardown.
@@ -296,6 +348,119 @@ impl NpNet {
     fn free_slot(&self, cap: u16) -> Option<u8> {
         let top = (cap.saturating_sub(1)).min(MAX_SLOT as u16) as u8;
         (1..=top).find(|s| !self.slots.values().any(|x| x == s))
+    }
+
+    /// `m` as peer `p` must see it, or None when it has to wait for a puppet: a message about a
+    /// monarch is then held, not lost. A wallet pickup comes as "coin N is taken" on the coin
+    /// plus "monarch M takes coin N" on the monarch; a peer that got only the first kept a
+    /// frozen coin (live 3-player run: another player stood on coins while it joined).
+    fn rewrite_or_hold(&mut self, p: u16, m: &[u8]) -> Option<Vec<u8>> {
+        let slot = self.slots.get(&p).copied().unwrap_or(1);
+        if let Some(v) = rewrite_for(slot, self.ready.get(&p), m) {
+            return Some(self.supersede(p, v));
+        }
+        self.st.relay_held += 1;
+        let host = i16::from_le_bytes([m[1], m[2]]);
+        // Only monarchs are announced and reported READY; the rest of a block (its steed) is
+        // driven by the puppet itself.
+        if !self.caught.contains(&p) || !block_owner(host).is_some_and(|o| monarch_id(o) == host) {
+            return None;
+        }
+        let w = sigma(slot, host);
+        let mut v = m.to_vec();
+        v[1..3].copy_from_slice(&w.to_le_bytes());
+        self.held_since.entry((p, w)).or_insert_with(tick_ms);
+        let q = self.held.entry((p, w)).or_default();
+        if m.get(3) == Some(&FN_MONARCH_POS) {
+            q.retain(|x| x[3] != FN_MONARCH_POS);
+        }
+        if q.len() >= HOLD_MAX {
+            if let Some(i) = q.iter().position(|x| suck_coin(x).is_none()) {
+                q.remove(i);
+            }
+        }
+        q.push(v);
+        None
+    }
+
+    /// A spawn or despawn of coin N makes a held pickup of N stale: flushed later, it would
+    /// collect the new coin under that id. Before a spawn the peer's old copy goes first, so the
+    /// result may be two messages; [`push_msg`] splits them.
+    fn supersede(&mut self, p: u16, m: Vec<u8>) -> Vec<u8> {
+        let Some(id) = pool_id(&m) else { return m };
+        let mut hit = false;
+        for ((q, _), v) in self.held.iter_mut() {
+            if *q == p {
+                let n = v.len();
+                v.retain(|x| suck_coin(x) != Some(id));
+                hit |= v.len() != n;
+            }
+        }
+        if hit && m[0] == 111 {
+            let mut two = despawn_msg(id);
+            two.extend_from_slice(&m);
+            return two;
+        }
+        m
+    }
+
+    /// Held queues whose puppet never came: their pickups as despawns, (recipient, message).
+    fn expire_held(&mut self, now: u64) -> Vec<(u16, Vec<u8>)> {
+        let old: Vec<(u16, i16)> = self.held_since.iter().filter(|(_, t)| now.saturating_sub(**t) > HOLD_EXPIRE_MS).map(|(k, _)| *k).collect();
+        let mut out = Vec::new();
+        for k in old {
+            self.held_since.remove(&k);
+            let q = self.held.remove(&k).unwrap_or_default();
+            out.extend(q.iter().filter_map(|m| suck_coin(m)).map(|c| (k.0, despawn_msg(c))));
+        }
+        out
+    }
+
+    /// Host: `id` lies in the window of a connected client other than slot `slot`.
+    fn owned_by_other(&self, slot: u8, id: i16) -> bool {
+        let cap = self.cap_or_default();
+        id >= 16000
+            && self.slots.values().any(|&s| {
+                let (a, b) = id_window(s, cap);
+                s != slot && id >= a && id <= b
+            })
+    }
+
+    /// Takes the messages held for a puppet that is now READY.
+    fn take_held(&mut self, p: u16, w: i16) -> Vec<Vec<u8>> {
+        self.held_since.remove(&(p, w));
+        self.held.remove(&(p, w)).unwrap_or_default()
+    }
+
+    /// The joiner is caught up: the pool messages it missed. A replayed spawn follows a despawn
+    /// of its id, because the snapshot may already hold that object.
+    fn take_join_gap(&mut self) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        for m in std::mem::take(&mut self.join_gap) {
+            if let (111, Some(id)) = (m[0], pool_id(&m)) {
+                out.push(despawn_msg(id));
+            }
+            out.push(m);
+        }
+        out
+    }
+
+    /// The puppets of `slot` will never be READY for their peers (the player left): the coins it
+    /// was collecting are taken out of their worlds instead. Returns (recipient, message).
+    fn drop_held_for(&mut self, slot: u8) -> Vec<(u16, Vec<u8>)> {
+        let slots = &self.slots;
+        let mut out = Vec::new();
+        self.held.retain(|(p, w), q| {
+            let ps = slots.get(p).copied().unwrap_or(1);
+            if block_owner(sigma(ps, *w)) != Some(slot) {
+                return true;
+            }
+            out.extend(q.iter().filter_map(|m| suck_coin(m)).map(|c| (*p, despawn_msg(c))));
+            false
+        });
+        let held = &self.held;
+        self.held_since.retain(|k, _| held.contains_key(k));
+        out
     }
 
     /// The player cap the id windows are cut for (host: config; client: from HELLO).
@@ -390,16 +555,23 @@ impl NpNet {
                 let (a, b) = id_window(fslot, self.cap_or_default());
                 if id < a || id > b {
                     self.st.id_window_violations += 1;
+                    if m[0] == 111 && self.st.id_window_violations <= 5 {
+                        warn!("np: slot {fslot} made a pooled object under id {id}, outside its window {a}..={b}; not relayed");
+                    }
                     continue;
                 }
                 if m[0] == 111 {
                     note_client_drop(fslot, id);
                 }
-                for &p in self.caught.iter() {
+                for p in self.caught.iter().copied().collect::<Vec<_>>() {
                     if p != from {
-                        per.entry(p).or_default().push(m.to_vec());
+                        let v = self.supersede(p, m.to_vec());
+                        push_msg(per.entry(p).or_default(), v);
                         self.st.relayed_pool += 1;
                     }
+                }
+                if self.joining.is_some_and(|j| j != from && self.wsync_sent.contains(&j)) && self.join_gap.len() < GAP_MAX {
+                    self.join_gap.push(m.to_vec());
                 }
                 continue;
             }
@@ -412,17 +584,13 @@ impl NpNet {
             }
             let mut hm = m.to_vec();
             hm[1..3].copy_from_slice(&host.to_le_bytes());
-            for &p in self.caught.iter() {
+            for p in self.caught.iter().copied().collect::<Vec<_>>() {
                 if p == from {
                     continue;
                 }
-                let pslot = self.slots.get(&p).copied().unwrap_or(1);
-                match rewrite_for(pslot, self.ready.get(&p), &hm) {
-                    Some(v) => {
-                        per.entry(p).or_default().push(v);
-                        self.st.relayed_msgs += 1;
-                    }
-                    None => self.st.relay_held += 1,
+                if let Some(v) = self.rewrite_or_hold(p, &hm) {
+                    push_msg(per.entry(p).or_default(), v);
+                    self.st.relayed_msgs += 1;
                 }
             }
         }
@@ -1147,9 +1315,8 @@ pub fn route_send(ch: i32, data: &[u8]) -> Option<bool> {
                 if !n.np.keep_for(p, m[0], *sc) {
                     continue;
                 }
-                let slot = n.np.slots.get(&p).copied().unwrap_or(1);
-                if let Some(v) = rewrite_for(slot, n.np.ready.get(&p), m) {
-                    per.entry(p).or_default().push(v);
+                if let Some(v) = n.np.rewrite_or_hold(p, m) {
+                    push_msg(per.entry(p).or_default(), v);
                 }
             }
         }
@@ -1187,6 +1354,20 @@ pub fn route_send(ch: i32, data: &[u8]) -> Option<bool> {
 
 // ------------------------------------------------------------------ control messages
 
+/// Host, under the NET lock: game messages straight to one peer, outside the game's own batch.
+fn send_game(n: &mut coop::Net, p: u16, msgs: &[Vec<u8>], note: &str) {
+    if msgs.is_empty() {
+        return;
+    }
+    let bytes = assemble(msgs);
+    let Sess::Host(h) = &mut n.sess else { return };
+    if h.send(Target::One(p), kmp_net::kind::GAME, &coop::frame(0, &bytes)).is_ok() {
+        coop::capture(true, fake_user(p), 0, &bytes, note);
+    } else {
+        n.stats.send_errors += 1;
+    }
+}
+
 fn ctrl_send(sends: Vec<(u16, Vec<u8>)>) {
     let mut g = lock(&NET);
     let Some(n) = g.as_mut() else { return };
@@ -1214,7 +1395,11 @@ pub(crate) fn on_ctrl(n: &mut coop::Net, from: u16, b: &[u8]) {
             if let Some(s) = block_owner(sigma(rslot, id)) {
                 n.np.wallet_resend.push_back(s);
             }
-            coop::push_event(n, format!("peer {from}: puppet {id} ready"));
+            // Under the same lock: everything routed from here on comes after these.
+            let held = n.np.take_held(from, id);
+            let sucks = held.iter().filter(|m| suck_coin(m).is_some()).count();
+            send_game(n, from, &held, "held");
+            coop::push_event(n, format!("peer {from}: puppet {id} ready ({} held message(s), {sucks} coin pickup(s))", held.len()));
         }
         (Sess::Client(_), Some(&OP_HELLO)) if b.len() >= 2 => {
             let first = n.np.my_slot.is_none();
@@ -1314,7 +1499,23 @@ unsafe fn on_caught_up(rt: &Runtime, k: u16) {
             return;
         }
         n.np.joining = None;
+        // First thing it gets as a caught-up peer, under the lock every other send takes.
+        let gap = n.np.take_join_gap();
+        if !gap.is_empty() {
+            coop::push_event(n, format!("peer {k}: {} pool message(s) from its join replayed", gap.len()));
+        }
+        send_game(n, k, &gap, "join gap");
         n.np.caught.insert(k);
+        // A READY from before the slot's last player left must not count for this one: the
+        // others answer the PUPPET sent below again.
+        let sk = n.np.slots.get(&k).copied().unwrap_or(1);
+        let slots = n.np.slots.clone();
+        for (p, set) in n.np.ready.iter_mut() {
+            let ps = slots.get(p).copied().unwrap_or(1);
+            if *p != k && ps != sk {
+                set.remove(&sigma(ps, monarch_id(sk)));
+            }
+        }
         if let Sess::Host(h) = &mut n.sess {
             let _ = h.set_caught_up(k, true);
         }
@@ -1491,6 +1692,14 @@ pub unsafe fn tick_host(rt: &Runtime) {
     resend_wallets(rt);
     if !ROUTING.load(Ordering::Acquire) {
         return;
+    }
+    if let Some(n) = lock(&NET).as_mut() {
+        if !n.np.held_since.is_empty() {
+            for (p, m) in n.np.expire_held(tick_ms()) {
+                coop::push_event(n, format!("peer {p}: a puppet never became ready; coin {:?} despawned there", pool_id(&m)));
+                send_game(n, p, &[m], "held coin, no puppet");
+            }
+        }
     }
     admit_next(rt);
     // Invariant: outside a dispatch, playerTwo is the real P2.
@@ -1737,33 +1946,67 @@ pub fn id_window(slot: u8, cap: u16) -> (i16, i16) {
     (start as i16, (start + w - 1) as i16)
 }
 
+/// The id counters, each with the dictionary its ids live in.
+const ID_COUNTERS: [(&str, &str); 2] = [("NextDynamicID", "DynamicObjects"), ("NextSemiStaticID", "SemiStaticObjects")];
+/// Client: the last in-window value seen of each counter (0: none yet).
+static LAST_ID: [AtomicI16; 2] = [AtomicI16::new(0), AtomicI16::new(0)];
+
+/// The first id in `[start, end]` that is not taken, looking from `from` up and then from `start`.
+fn free_id(from: i16, start: i16, end: i16, taken: impl Fn(i16) -> bool) -> Option<i16> {
+    let from = if from < start || from > end { start } else { from };
+    (from..=end).chain(start..from).find(|id| !taken(*id))
+}
+
+/// This client's id window, None on a host or before the welcome.
+fn my_window() -> Option<(u8, i16, i16)> {
+    if coop::steam_down() || !coop::CLIENT.load(Ordering::Acquire) {
+        return None;
+    }
+    let g = lock(&NET);
+    let n = g.as_ref().filter(|n| matches!(n.sess, Sess::Client(_)))?;
+    let slot = n.np.my_slot?;
+    let (a, b) = id_window(slot, n.np.cap.max(2));
+    Some((slot, a, b))
+}
+
 /// Client: keeps NetworkPostbox's id counters inside this client's window. Runs after every
 /// `RefreshStorage` (island load, world sync) and on each tick.
+///
+/// The game keeps a counter on a free id and never checks it again: a taken one makes every
+/// later local spawn throw in `RegisterObject` ("same key", the counter does not move on), and
+/// the spawned coin stays on the ground unregistered. So a counter that left the window goes
+/// back to a free id, never just to the window start.
 unsafe fn reseed_window(rt: &Runtime, why: &str) {
-    // Lock-free gate: this runs from the game's RefreshStorage, also during quit.
-    if coop::steam_down() || !coop::CLIENT.load(Ordering::Acquire) {
-        return;
-    }
-    let (slot, cap) = match lock(&NET).as_ref() {
-        Some(n) if matches!(n.sess, Sess::Client(_)) => match n.np.my_slot {
-            Some(s) => (s, n.np.cap.max(2)),
-            None => return,
-        },
-        _ => return,
-    };
+    // `my_window` gates lock-free first: this runs from the game's RefreshStorage, also during
+    // quit.
+    let Some((slot, start, end)) = my_window() else { return };
     let Some(pb) = postbox(rt) else { return };
-    let (start, end) = id_window(slot, cap);
-    for f in ["NextDynamicID", "NextSemiStaticID"] {
-        if let Some(a) = field_addr(rt, pb, f) {
-            let cur = *(a as *const i16);
-            // Only client-range counters (RefreshStorage gives a client 16000, a host 1000): the
-            // game's own single-player world after a leave keeps its host ids.
-            if cur >= 15000 && (cur < start || cur > end) {
-                *(a as *mut i16) = start;
-                C_WINDOW_RESEED.fetch_add(1, Ordering::Relaxed);
-                info!("np: {f} {cur} -> {start} (slot {slot} window {start}..={end}, {why})");
-            }
+    for (i, (f, dict)) in ID_COUNTERS.iter().enumerate() {
+        let Some(a) = field_addr(rt, pb, f) else { continue };
+        let cur = *(a as *const i16);
+        // Only client-range counters (RefreshStorage gives a client 16000, a host 1000): the
+        // game's own single-player world after a leave keeps its host ids.
+        if cur < 15000 {
+            continue;
         }
+        if cur >= start && cur <= end {
+            LAST_ID[i].store(cur, Ordering::Relaxed);
+            continue;
+        }
+        let d = rt.get_field::<Ptr>(pb, dict).filter(|d| !d.is_null());
+        let taken = |id: i16| {
+            let Some(d) = d else { return false };
+            let mut k = id;
+            invoke_inst(rt, d, "ContainsKey", &mut [&mut k as *mut i16 as *mut c_void]).ok().and_then(|b| rt.unbox::<u8>(b)).is_some_and(|v| v != 0)
+        };
+        let next = free_id(LAST_ID[i].load(Ordering::Relaxed), start, end, taken).unwrap_or_else(|| {
+            warn!("np: {f}: no free id in slot {slot} window {start}..={end}");
+            start
+        });
+        *(a as *mut i16) = next;
+        LAST_ID[i].store(next, Ordering::Relaxed);
+        C_WINDOW_RESEED.fetch_add(1, Ordering::Relaxed);
+        info!("np: {f} {cur} -> {next} (slot {slot} window {start}..={end}, {why})");
     }
 }
 
@@ -1836,9 +2079,11 @@ type PoolDespawnFn = unsafe extern "C-unwind" fn(Ptr, i16, *const c_void);
 /// Every client despawns its own copy of a host object (a coin that was picked up) and tells
 /// the host; with N clients the host got N-1 extra despawns of an object already back in its
 /// pool ("Trying to despawn ... already in pool"). A client's despawn of a host object
-/// (id < 15000) that is no longer active on the host is dropped.
+/// (id < 15000) that is no longer active on the host is dropped. So is its despawn of an object
+/// another connected client owns: the owner sends its own, and a late echo would take away the
+/// next coin the owner made under that id.
 unsafe extern "C-unwind" fn h_pool_despawn(this: Ptr, id: i16, mi: *const c_void) {
-    // 0 = pass through, 1 = no such object, 2 = stale host object.
+    // 0 = pass through, 1 = no such object, 2 = stale host object or another client's object.
     let verdict = catch_unwind(|| {
         if !coop::session_active() {
             return 0u8;
@@ -1846,6 +2091,11 @@ unsafe extern "C-unwind" fn h_pool_despawn(this: Ptr, id: i16, mi: *const c_void
         let Some(rt) = crate::shared().map(|s| &s.rt) else { return 0 };
         // Any side: with no object for the id the game calls Pool.Despawn(null), which throws an
         // ArgumentNullException inside Receive (live run 1: it ended the client's poll loop).
+        if let Some(c) = ctx_top() {
+            if lock(&NET).as_ref().is_some_and(|n| n.np.owned_by_other(c.slot, id)) {
+                return 2;
+            }
+        }
         let Some(go) = object_for_id(rt, id) else { return 1 };
         if id >= 15000 || ctx_top().is_none() {
             return 0;
@@ -1870,6 +2120,25 @@ unsafe extern "C-unwind" fn h_pool_despawn(this: Ptr, id: i16, mi: *const c_void
 
 static T_POOLREG: AtomicUsize = AtomicUsize::new(0);
 pub static C_POOL_REID: AtomicU64 = AtomicU64::new(0);
+/// Client: registrations of another client's id that would have moved the local counter.
+pub static C_COUNTER_HELD: AtomicU64 = AtomicU64::new(0);
+
+/// Before a pool registration under `id`: the dynamic counter's address and value, when `id` is
+/// another client's and the counter is inside this client's window (so it is worth keeping).
+unsafe fn hold_counter(id: i16) -> Option<(usize, i16)> {
+    if id < 16000 {
+        return None;
+    }
+    let (_, start, end) = my_window()?;
+    if id >= start && id <= end {
+        return None;
+    }
+    let rt = &crate::shared()?.rt;
+    let a = field_addr(rt, postbox(rt)?, "NextDynamicID")?;
+    let v = *(a as *const i16);
+    (v >= start && v <= end).then_some((a, v))
+}
+
 type PoolRegFn = unsafe extern "C-unwind" fn(Ptr, Ptr, i16, *const c_void) -> Ptr;
 
 /// Client: `Pool.RegisterPoolInstance(obj, netIdOverride)`. A pooled instance keeps the net id it
@@ -1878,7 +2147,9 @@ type PoolRegFn = unsafe extern "C-unwind" fn(Ptr, Ptr, i16, *const c_void) -> Pt
 /// seen and despawned into this pool), so a local spawn would announce an id that already names
 /// another object on the host. Local spawns with a client id outside this client's window take a
 /// fresh id from the window instead. Spawns the host asked for (inside a received message) keep
-/// theirs.
+/// theirs, but registering an id above the local counter moves that counter to id + 1
+/// (`RegisterObject(obj, id, type)`): another client's coin would push it out of this window and a
+/// local spawn before the next tick would take that client's ids. The counter is put back.
 unsafe extern "C-unwind" fn h_poolreg(this: Ptr, obj: Ptr, ovr: i16, mi: *const c_void) -> Ptr {
     let id = catch_unwind(|| {
         if ovr < 15000 || RECV_DEPTH.with(|d| d.get()) > 0 {
@@ -1902,7 +2173,65 @@ unsafe extern "C-unwind" fn h_poolreg(this: Ptr, obj: Ptr, ovr: i16, mi: *const 
         -1
     })
     .unwrap_or(ovr);
-    tramp!(T_POOLREG, PoolRegFn)(this, obj, id, mi)
+    let held = catch_unwind(|| hold_counter(id)).unwrap_or(None);
+    let r = tramp!(T_POOLREG, PoolRegFn)(this, obj, id, mi);
+    if let Some((a, v)) = held {
+        if *(a as *const i16) != v {
+            *(a as *mut i16) = v;
+            C_COUNTER_HELD.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    r
+}
+
+static T_FASTSPAWN: AtomicUsize = AtomicUsize::new(0);
+static T_ISHOSTID: AtomicUsize = AtomicUsize::new(0);
+/// Pooled instances of another client's that a local spawn left alone.
+pub static C_FOREIGN_SKIPPED: AtomicU64 = AtomicU64::new(0);
+/// `FastSpawn(Vector3, Quaternion, Transform, short netID, bool syncReceipt)`: the two structs
+/// go by pointer.
+type FastSpawnFn = unsafe extern "C-unwind" fn(Ptr, *const c_void, *const c_void, Ptr, i16, u8, *const c_void) -> Ptr;
+type IsHostIdFn = unsafe extern "C-unwind" fn(i16, *const c_void) -> u8;
+
+thread_local! {
+    /// This client's window while the game picks an instance for a spawn of its own.
+    static SPAWN_WINDOW: Cell<Option<(i16, i16)>> = const { Cell::new(None) };
+}
+
+struct SpawnWindow(Option<(i16, i16)>);
+impl Drop for SpawnWindow {
+    fn drop(&mut self) {
+        let prev = self.0;
+        let _ = SPAWN_WINDOW.try_with(|w| w.set(prev));
+    }
+}
+
+/// `Pool.FastSpawn`: a client's own spawn (not one the host asked for) takes any cached instance that does
+/// not carry a host id, and keeps that instance's id. With more clients the pool also holds
+/// coins other clients made: reusing one announced the new coin under their id, and the host
+/// dropped every later message about it as an echo, so nobody could ever pick it up (live
+/// 3-player run, campfire payment). See [`h_ishostid`].
+unsafe extern "C-unwind" fn h_fastspawn(this: Ptr, pos: *const c_void, rot: *const c_void, parent: Ptr, id: i16, receipt: u8, mi: *const c_void) -> Ptr {
+    // `receipt`: the host asked for this spawn, and the game then never asks IsHostNetId.
+    let win = if receipt == 0 { catch_unwind(my_window).ok().flatten().map(|(_, a, b)| (a, b)) } else { None };
+    let _scope = SpawnWindow(SPAWN_WINDOW.with(|w| w.replace(win)));
+    tramp!(T_FASTSPAWN, FastSpawnFn)(this, pos, rot, parent, id, receipt, mi)
+}
+
+/// A pooled instance a client with this window must not take for a spawn of its own.
+fn foreign_client_id(id: i16, window: Option<(i16, i16)>) -> bool {
+    window.is_some_and(|(a, b)| id >= 16000 && (id < a || id > b))
+}
+
+/// `NetworkPostbox.IsHostNetId(short)` while the game picks an instance for a client's own
+/// spawn: another client's id is as little this client's to use as a host id. FastSpawn then
+/// skips the instance and clones a fresh one when nothing else is cached. Unchanged elsewhere.
+unsafe extern "C-unwind" fn h_ishostid(id: i16, mi: *const c_void) -> u8 {
+    if foreign_client_id(id, SPAWN_WINDOW.with(|w| w.get())) {
+        C_FOREIGN_SKIPPED.fetch_add(1, Ordering::Relaxed);
+        return 1;
+    }
+    tramp!(T_ISHOSTID, IsHostIdFn)(id, mi)
 }
 
 unsafe extern "C-unwind" fn h_refresh(this: Ptr, mi: *const c_void) {
@@ -2164,6 +2493,8 @@ pub unsafe fn install_m5(rt: &Runtime) -> Vec<String> {
     hook("UNetRouter", "RecvP2SelectSkin", 1, h_skin as *const () as usize, &T_SKIN);
     hook("NetworkPostbox", "RefreshStorage", 0, h_refresh as *const () as usize, &T_REFRESH);
     hook("Pool", "RegisterPoolInstance", 2, h_poolreg as *const () as usize, &T_POOLREG);
+    hook("NetworkPostbox", "IsHostNetId", 1, h_ishostid as *const () as usize, &T_ISHOSTID);
+    hook("Pool", "FastSpawn", 5, h_fastspawn as *const () as usize, &T_FASTSPAWN);
     hook("NetworkBigBoss", "HandleRecvPoolDespawn", 1, h_pool_despawn as *const () as usize, &T_POOLDESPAWN);
     hook("Wallet", "TryToGrabCurrency", 1, h_pickup as *const () as usize, &T_PICKUP);
     hook("UNetRouter", "RecvLeaveNow", 1, h_leavenow as *const () as usize, &T_LEAVENOW);
@@ -2227,14 +2558,20 @@ unsafe fn process_leaves(rt: &Runtime) {
             n.np.caught.remove(&peer);
             n.np.ready.remove(&peer);
             n.np.wsync_sent.remove(&peer);
+            n.np.held.retain(|(p, _), _| *p != peer);
+            n.np.held_since.retain(|(p, _), _| *p != peer);
             n.accepted.remove(&peer);
             if was_joining {
                 n.np.joining = None;
+                n.np.join_gap.clear();
             }
             // The others' puppets of this player are gone: hold traffic about its block for them
             // again until a rejoin's puppet is ready (else the new Pk's first CRPCs reach clients
             // with no object for that id).
             if let Some(sl) = slot {
+                for (p, m) in n.np.drop_held_for(sl) {
+                    send_game(n, p, &[m], "held coin, player left");
+                }
                 let slots = n.np.slots.clone();
                 for (p, set) in n.np.ready.iter_mut() {
                     let ps = slots.get(p).copied().unwrap_or(1);
@@ -2674,6 +3011,8 @@ pub(crate) fn net_json(n: &coop::Net) -> Json {
             .with("disconnect_skipped", C_DISCONNECT_SKIPPED.load(Ordering::Relaxed))
             .with("window_reseeds", C_WINDOW_RESEED.load(Ordering::Relaxed))
             .with("pool_reids", C_POOL_REID.load(Ordering::Relaxed))
+            .with("foreign_skipped", C_FOREIGN_SKIPPED.load(Ordering::Relaxed))
+            .with("counter_held", C_COUNTER_HELD.load(Ordering::Relaxed))
             .with("pickups_refused", C_PICKUP_REFUSED.load(Ordering::Relaxed))
             .with("foreign_echoes", C_FOREIGN_ECHO.load(Ordering::Relaxed))
             .with("stale_despawns", C_STALE_DESPAWN.load(Ordering::Relaxed))
@@ -2847,6 +3186,123 @@ mod tests {
         // kmp-fakeclient's proto tests send.
         let pkt = [0x02, 0x00, 0x28, 0x09, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x1e, 0x9b, 0x15, 0x07, 0x00];
         assert_eq!(walk(&pkt), (vec![(2, 9), (11, 5)], true));
+    }
+
+    /// Live 3-player run: slot 2's coins pushed slot 1's counter to 18396 and the reseed put it
+    /// back on 16000, which was taken, so every later coin failed to register.
+    #[test]
+    fn reseed_takes_a_free_id() {
+        let used = [16000i16, 16001, 16002, 16005];
+        let taken = |id: i16| used.contains(&id);
+        let (a, b) = id_window(1, 8);
+        assert_eq!((a, b), (16000, 18394));
+        assert_eq!(free_id(0, a, b, taken), Some(16003)); // nothing remembered
+        assert_eq!(free_id(16005, a, b, taken), Some(16006)); // from the last good value
+        assert_eq!(free_id(18396, a, b, taken), Some(16003)); // remembered in another window
+        assert_eq!(free_id(18394, a, b, |id| id == 18394 || taken(id)), Some(16003)); // wraps
+        assert_eq!(free_id(a, a, b, |_| true), None);
+    }
+
+    /// Coins a client drops while another one joins reach the joiner when it is caught up.
+    #[test]
+    fn client_coins_made_during_a_join_are_replayed() {
+        let mut np = NpNet { cap: 8, joining: Some(3), ..Default::default() };
+        for (p, s) in [(2u16, 1u8), (3, 2)] {
+            np.slots.insert(p, s);
+            np.admitted.insert(p);
+        }
+        np.caught.insert(2);
+        let mut spawn = vec![111, 10, 0];
+        spawn.extend_from_slice(&16004i16.to_le_bytes());
+        spawn.extend_from_slice(&[0; 7]);
+        np.relay(2, &assemble(&[spawn.clone()]));
+        assert!(np.join_gap.is_empty()); // before its world sync: the snapshot will have it
+        np.wsync_sent.insert(3);
+        assert!(np.relay(2, &assemble(&[spawn.clone(), despawn_msg(16005)])).is_empty());
+        assert_eq!(np.take_join_gap(), vec![despawn_msg(16004), spawn, despawn_msg(16005)]);
+        assert!(np.join_gap.is_empty());
+        // A despawn echo from the other client is not the owner's word.
+        assert!(np.owned_by_other(2, 16004) && !np.owned_by_other(1, 16004));
+        assert!(!np.owned_by_other(2, 1172));
+        np.slots.remove(&2);
+        assert!(!np.owned_by_other(2, 16004)); // the owner left
+    }
+
+    /// Live 3-player run: slot 2 paid with a pooled coin that still carried slot 1's id 16001.
+    #[test]
+    fn local_spawns_leave_other_clients_instances_alone() {
+        let w = id_window(2, 8);
+        assert!(foreign_client_id(16001, Some(w)));
+        assert!(!foreign_client_id(w.0, Some(w)) && !foreign_client_id(w.1, Some(w)));
+        assert!(foreign_client_id(w.1 + 1, Some(w)));
+        assert!(!foreign_client_id(1172, Some(w))); // a host id: the game's own rule
+        assert!(!foreign_client_id(16001, None)); // host, or a spawn the host asked for
+    }
+
+    /// Live 3-player run: peer 2 (slot 1) collected coin 1172 after peer 3 was caught up but
+    /// before peer 3 had built peer 2's puppet.
+    #[test]
+    fn a_pickup_waits_for_the_collectors_puppet() {
+        let mut np = NpNet { cap: 8, ..Default::default() };
+        for (p, s) in [(2u16, 1u8), (3, 2)] {
+            np.slots.insert(p, s);
+            np.admitted.insert(p);
+            np.caught.insert(p);
+        }
+        let crpc = |id: i16, f: u8, pl: &[u8]| {
+            let mut v = vec![100];
+            v.extend_from_slice(&id.to_le_bytes());
+            v.push(f);
+            v.extend_from_slice(&(pl.len() as i16).to_le_bytes());
+            v.extend_from_slice(pl);
+            v
+        };
+        let suck = crpc(901, 13, &1172i16.to_le_bytes());
+        assert_eq!(suck_coin(&suck), Some(1172));
+        assert!(np.rewrite_or_hold(3, &crpc(1172, 3, &[1])).is_some());
+        assert_eq!(np.rewrite_or_hold(3, &crpc(901, 20, &[1, 1, 1])), None);
+        assert_eq!(np.rewrite_or_hold(3, &suck), None);
+        assert_eq!(np.rewrite_or_hold(3, &crpc(901, 20, &[2, 2, 2])), None);
+        assert_eq!(np.rewrite_or_hold(3, &crpc(924, 7, &[0, 0, 0])), None); // steed: not held
+        let sucked = crpc(800, 13, &1172i16.to_le_bytes());
+        assert_eq!(np.held.len(), 1);
+        assert_eq!(np.held[&(3, 800)], vec![sucked, crpc(800, 20, &[2, 2, 2])]);
+        // The owner itself needs no puppet.
+        assert_eq!(np.rewrite_or_hold(2, &suck), Some(suck.clone()));
+        // The collector leaves before its puppet was built: the coin goes instead.
+        assert_eq!(np.drop_held_for(2), vec![]);
+        assert_eq!(np.drop_held_for(1), vec![(3, despawn_msg(1172))]);
+        assert!(np.held.is_empty());
+        assert_eq!(walk(&assemble(&[despawn_msg(1172)])), (vec![(2, 3)], true));
+        // The coin's id is reused, or the coin goes, before the puppet is there.
+        let spawn = |id: i16| {
+            let mut v = vec![111, 10, 0];
+            v.extend_from_slice(&id.to_le_bytes());
+            v.extend_from_slice(&[0; 7]);
+            v
+        };
+        for m in [spawn(1172), despawn_msg(1172)] {
+            np.rewrite_or_hold(3, &suck);
+            let mut batch = vec![];
+            push_msg(&mut batch, np.rewrite_or_hold(3, &m).unwrap());
+            assert_eq!(batch, if m[0] == 111 { vec![despawn_msg(1172), m.clone()] } else { vec![m.clone()] });
+            assert!(np.drop_held_for(1).is_empty(), "stale pickup kept");
+            assert!(np.held_since.is_empty());
+        }
+        assert_eq!(np.rewrite_or_hold(3, &spawn(1173)), Some(spawn(1173)));
+        // The puppet never comes.
+        np.rewrite_or_hold(3, &suck);
+        let t = np.held_since[&(3, 800)];
+        assert!(np.expire_held(t + HOLD_EXPIRE_MS).is_empty());
+        assert_eq!(np.expire_held(t + HOLD_EXPIRE_MS + 1), vec![(3, despawn_msg(1172))]);
+        assert!(np.held.is_empty() && np.held_since.is_empty());
+        // Pickups survive a full queue.
+        np.rewrite_or_hold(3, &suck);
+        for _ in 0..HOLD_MAX + 10 {
+            np.rewrite_or_hold(3, &crpc(901, 2, &[0]));
+        }
+        assert_eq!(np.held[&(3, 800)].len(), HOLD_MAX);
+        assert!(suck_coin(&np.held[&(3, 800)][0]).is_some());
     }
 
     #[test]

@@ -193,6 +193,8 @@ method opt UnityEngine.CoreModule.dll UnityEngine Object Destroy 1
 method opt UnityEngine.CoreModule.dll UnityEngine GameObject SetActive 1
 field  opt Assembly-CSharp.dll - CampaignSaveData player2SelectedAppearance
 method opt Assembly-CSharp.dll - Pool RegisterPoolInstance 2
+method opt Assembly-CSharp.dll - Pool FastSpawn 5
+method opt Assembly-CSharp.dll - NetworkPostbox IsHostNetId 1
 class  opt Assembly-CSharp.dll - SkinSelectMessage
 method opt Assembly-CSharp.dll - SkinSelectMessage Deserialize 1
 method opt Assembly-CSharp.dll - UNetRouter SendPlayerData 0

@@ -24,7 +24,7 @@ The mod doesn't touch your saves, but this is a test build, so keep a copy anywa
 
 ## 2. Install the mod
 
-1. Download **`kingdom-multiplayer-0.1.1.zip`** from the
+1. Download **`kingdom-multiplayer-0.1.2.zip`** from the
    [latest release](https://github.com/StephenSHorton/kingdom-multiplayer/releases/latest).
    Everyone in the session needs this same release.
 2. Close Kingdom Two Crowns, unzip the file anywhere, and double-click **`Install.bat`**.
@@ -32,7 +32,7 @@ The mod doesn't touch your saves, but this is a test build, so keep a copy anywa
    - If your antivirus complains about `version.dll`, that's the mod file. Allow it, or stop and
      tell Stephen.
 3. The window should end with a green line:
-   `kingdom-multiplayer 0.1.1 installed. Start the game through Steam as usual.`
+   `kingdom-multiplayer 0.1.2 installed. Start the game through Steam as usual.`
    - If it says something else, such as "another mod owns version.dll" or "game is running",
      take a screenshot, send it to Stephen and stop here.
 4. If you installed an earlier test build, this replaces it; nothing else to do.
@@ -95,7 +95,7 @@ The logs contain your Steam ID and Windows user name. Send them only to Stephen.
 ## 7. Remove the mod
 
 1. Close the game.
-2. Double-click **`Uninstall.bat`** in the unzipped `kingdom-multiplayer-0.1.1` folder.
+2. Double-click **`Uninstall.bat`** in the unzipped `kingdom-multiplayer-0.1.2` folder.
 
 Your game is back to normal. If you ever want to remove it by hand, delete `version.dll` from
 the game folder: in Steam, right-click Kingdom Two Crowns, then Manage > Browse local files.
