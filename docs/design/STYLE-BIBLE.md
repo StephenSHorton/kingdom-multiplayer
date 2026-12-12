@@ -66,9 +66,9 @@ Key times are whole ticks at a game rate: 4, 6, 8, 10, 12, 15, 30 or 60 Hz (the 
 
 ## 6. Review: what Stephen sees
 
-`python -I tools/art/review_sheet.py packs/<pack>/src/<asset>.toml --shot <kmp-rig shot>:x,y,w,h:"label" ...` writes, outside the repo (default `%LOCALAPPDATA%/kingdom-multiplayer/art-review/`):
+`python -I tools/art/review_sheet.py packs/<pack>/src/<asset>.toml --shot <kmp-rig shot>:x,y,w,h:"label" ... [--shot-scale N]` writes, outside any git checkout (default `%LOCALAPPDATA%/kingdom-multiplayer/art-review/`):
 - every frame at 1:1 and 4x nearest, one row per sequence with its key times;
-- the rig-shot crops (our art in game next to the game's sprites) at 1:1 and 4x nearest;
+- the rig-shot crops (our art in game next to the game's sprites) at 1:1 and 4x nearest; with `--shot-scale N` (the camera's screen px per game px, 3 at the Greece camp) the crops are brought back to one px per game px first, so they sit at the same scale as the frame rows;
 - the ramps with their source sprites;
 - one GIF per sequence at the spec's key timing (GIF rounds to 1/100 s: a quick look, not the timing reference).
 
