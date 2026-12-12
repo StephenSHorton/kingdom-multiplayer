@@ -196,7 +196,12 @@ pub fn resolve(rec: Option<&SlotRec>, real_start: i32, biome: i32) -> Resolve {
 /// the deleted campaign's object is still in the list (the delete has not happened yet).
 pub fn moves_after_delete(before: &[usize], after: &[usize], idx: usize) -> Option<Vec<(usize, usize)>> {
     let gone = *before.get(idx)?;
-    if gone == 0 || after.contains(&gone) {
+    if gone == 0 || after.contains(&gone) || after.len() > before.len() {
+        return None;
+    }
+    // Only one campaign may have left: if any other object is missing too (a reloaded save
+    // builds all-new objects), this is not the delete we were told about.
+    if before.iter().enumerate().any(|(j, p)| j != idx && *p != 0 && !after.contains(p)) {
         return None;
     }
     let mut moves = Vec::new();
@@ -211,6 +216,31 @@ pub fn moves_after_delete(before: &[usize], after: &[usize], idx: usize) -> Opti
         }
     }
     Some(moves)
+}
+
+/// Where `CreateNewCampaign` put the campaign it returned, judged by object: the dump shows a
+/// call with a challenge id whose challenge already exists replacing the normal slot
+/// `campaigns[idx]`, and a call that only expanded the list returning an object that was there.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Created {
+    /// A new object in campaign slot `k`.
+    Slot(usize),
+    /// A new challenge campaign (not in the campaigns list).
+    Challenge(i32),
+    /// Nothing new: the returned object was already in that slot, or is not in the list.
+    Nothing,
+}
+
+pub fn created_slot(before: &[usize], after: &[usize], made: usize, chal: i32) -> Created {
+    if made == 0 {
+        return Created::Nothing;
+    }
+    match after.iter().position(|p| *p == made) {
+        Some(k) if before.get(k) != Some(&made) => Created::Slot(k),
+        Some(_) => Created::Nothing,
+        None if chal != 0 && !before.contains(&made) => Created::Challenge(chal),
+        None => Created::Nothing,
+    }
 }
 
 /// A fresh 64-bit id (not secret: it only has to differ between campaigns).
@@ -582,13 +612,19 @@ unsafe fn ignore_save_call(rt: &Runtime, this: Ptr) -> Option<&'static str> {
         return Some("co-op client");
     }
     let state = rt.call_static(crate::coop::ACS, "", "ProgramDirector", "get_state", &mut []).ok().and_then(|b| rt.unbox::<i32>(b)).unwrap_or(0);
-    if state == 0x200 {
-        return Some("ProgramDirector JoiningGame");
+    // JoiningGame, ForceDisconnect, ClientForceDisconnect, CleanupBeforeConnect: join and
+    // disconnect flows, where a slot change is not the player's own new campaign.
+    match state {
+        0x200 => return Some("ProgramDirector JoiningGame"),
+        0x400 => return Some("ProgramDirector ForceDisconnect"),
+        0x8000 => return Some("ProgramDirector ClientForceDisconnect"),
+        0x10000 => return Some("ProgramDirector CleanupBeforeConnect"),
+        _ => {}
     }
     None
 }
 
-unsafe fn on_created(this: Ptr, idx: i32, chal: i32, made: Ptr) {
+unsafe fn on_created(this: Ptr, idx: i32, chal: i32, made: Ptr, before: Vec<usize>) {
     let Some(sh) = crate::shared() else { return };
     let rt = &sh.rt;
     if let Some(why) = ignore_save_call(rt, this) {
@@ -596,7 +632,15 @@ unsafe fn on_created(this: Ptr, idx: i32, chal: i32, made: Ptr) {
         return;
     }
     let tag = save_tag(rt);
-    let name = slot_name(&tag, (chal != 0).then_some(chal), idx);
+    let after = slot_ptrs(rt);
+    let (name, slot) = match created_slot(&before, &after, made as usize, chal) {
+        Created::Slot(k) => (slot_name(&tag, None, k as i32), Some(k as i32)),
+        Created::Challenge(c) => (slot_name(&tag, Some(c), 0), None),
+        Created::Nothing => {
+            info!("sidecar: CreateNewCampaign({idx}, {chal}) returned a campaign already in its slot (or outside the list); no new id");
+            return;
+        }
+    };
     let real = if made.is_null() { 0 } else { rt.get_field::<i32>(made, "realStartDateTime").unwrap_or(0) };
     let root = root();
     with_ident(|id| {
@@ -610,8 +654,8 @@ unsafe fn on_created(this: Ptr, idx: i32, chal: i32, made: Ptr) {
         id.put(&root, &name, Some(r.clone()));
         id.created += 1;
         id.generation += 1;
-        if chal == 0 {
-            id.pending.retain(|p| p.idx != idx);
+        if let Some(k) = slot {
+            id.pending.retain(|p| p.idx != k);
         }
         id.event(
             "created",
@@ -707,8 +751,9 @@ type DeleteFn = unsafe extern "C-unwind" fn(i32, Ptr, *const c_void);
 /// `GlobalSaveData.CreateNewCampaign(campaignIndex, challengeId)`: a new campaign object goes
 /// into a slot (new game, restart, challenge restart, delete-all, a save into an empty slot).
 unsafe extern "C-unwind" fn h_create(this: Ptr, idx: i32, chal: i32, mi: *const c_void) -> Ptr {
+    let before = catch_unwind(|| crate::shared().map(|sh| slot_ptrs(&sh.rt)).unwrap_or_default()).unwrap_or_default();
     let r = std::mem::transmute::<usize, CreateFn>(T_CREATE.load(Ordering::Acquire))(this, idx, chal, mi);
-    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| on_created(this, idx, chal, r)));
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| on_created(this, idx, chal, r, before)));
     r
 }
 
@@ -901,5 +946,18 @@ mod tests {
         assert_eq!(moves_after_delete(&[10, 11, 12], &[10, 11, 12], 1), None, "not deleted yet");
         assert_eq!(moves_after_delete(&[10, 0, 12], &[10, 12], 1), None, "an empty slot has nothing to delete");
         assert_eq!(moves_after_delete(&[10], &[10], 5), None, "out of range");
+        assert_eq!(moves_after_delete(&[10, 11, 12], &[20, 21], 1), None, "every object new (a reload): not this delete");
+        assert_eq!(moves_after_delete(&[10, 11, 12], &[10, 12, 13, 14], 1), None, "the list grew");
+    }
+
+    #[test]
+    fn a_created_campaign_is_placed_by_object() {
+        assert_eq!(created_slot(&[10, 11], &[10, 20], 20, 0), Created::Slot(1), "restart: slot 1 replaced");
+        assert_eq!(created_slot(&[10, 11], &[10, 11, 20], 20, 0), Created::Slot(2), "list expanded");
+        assert_eq!(created_slot(&[10, 11], &[10, 20], 20, 7), Created::Slot(1), "a challenge id whose challenge exists replaces the normal slot");
+        assert_eq!(created_slot(&[10, 11], &[10, 11], 30, 7), Created::Challenge(7), "a new challenge campaign");
+        assert_eq!(created_slot(&[10, 11], &[10, 11], 11, 0), Created::Nothing, "already in its slot");
+        assert_eq!(created_slot(&[10, 11], &[10, 11], 30, 0), Created::Nothing, "outside the list");
+        assert_eq!(created_slot(&[10, 11], &[10, 11], 0, 0), Created::Nothing);
     }
 }
