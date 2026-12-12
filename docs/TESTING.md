@@ -121,7 +121,7 @@ M3 co-op commands (registered by `coop.rs` when the seam hooks are installed; de
 
 | cmd | thread | what |
 |---|---|---|
-| `newgame` `{biome?, change?, skin?}` | main | at biome select: presses select until the campaign runs. On a joiner it passes the skin select (`skin` = right-steps first) and is done when the selector closes, or 3 s after the catch-up when the host offers no skin select (log `newgame done: the host offers this joiner no skin select`; slot 1 of a host that loaded a campaign with a saved P2 look): a joiner stays in ProgramDirector `JoiningGame` for its whole session (vanilla) |
+| `newgame` `{biome?, change?, skin?}` | main | at biome select: presses select until the campaign runs. On a joiner it passes the skin select (`skin` = right-steps first) and is done when the selector closes, or 3 s after the catch-up when the host offers no skin select (log `newgame done: the host offers this joiner no skin select`; slot 1 of a campaign that already has a P2 look, loaded with the save or picked earlier in the same session): a joiner stays in ProgramDirector `JoiningGame` for its whole session (vanilla) |
 | `host` `{port}` | main | kmp-net host on 127.0.0.1:port; the game becomes host without a Steam lobby |
 | `join` `{port}` | main | kmp-net client to 127.0.0.1:port; the game joins through its own lobby-entered path |
 | `move` `{dx or x, speed?, ms?}` | main | walks the local monarch |
