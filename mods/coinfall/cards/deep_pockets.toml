@@ -1,0 +1,17 @@
+# Coinfall writ #89 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "deep_pockets"
+number = 89
+name = "Deep Pockets"
+tier = "copper"
+scope = "personal"
+banner = "saddle"
+text = "Your purse holds more."
+set = "later"
+
+[effect_1]
+verb = "field_add"
+class = "Wallet"
+field = "TotalCapacity"
+value = 200
+reapply = []

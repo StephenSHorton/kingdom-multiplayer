@@ -1,0 +1,17 @@
+# Coinfall writ #100 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "rolling_thunder"
+number = 100
+name = "Rolling Thunder"
+tier = "copper"
+scope = "kingdom"
+banner = "bounty"
+text = "Bombs roll faster to the portal."
+set = "launch"
+
+[effect_1]
+verb = "field_mul"
+class = "Bomb"
+field = "perWorkerRollSpeed"
+value = 1.3
+reapply = ["OnEnable"]

@@ -1,0 +1,24 @@
+# Coinfall writ #118 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "moon_mad_steed"
+number = 118
+name = "Moon-Mad Steed"
+tier = "gem"
+scope = "personal"
+banner = "saddle"
+tags = "night"
+text = "Under a blood moon your steed's power returns twice as fast."
+set = "later"
+
+# Owner side: needs the blood-moon edge on a client's machine (EnemyManager is host-side; the client path is INFERRED).
+[effect_1]
+verb = "window"
+open = "red_moon_start"
+close = "red_moon_clear"
+
+[effect_1_inner]
+verb = "field_mul"
+class = "SteedAbility"
+field = "_cooldown"
+value = 0.5
+reapply = "Player.Ride"

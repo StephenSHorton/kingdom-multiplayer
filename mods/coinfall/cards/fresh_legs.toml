@@ -1,0 +1,25 @@
+# Coinfall writ #31 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "fresh_legs"
+number = 31
+name = "Fresh Legs"
+tier = "copper"
+scope = "personal"
+banner = "saddle"
+text = "Your steed recovers quickly."
+set = "launch"
+excludes = ["heralds_spurs"]
+
+[effect_1]
+verb = "field_mul"
+class = "Steed"
+field = "tiredDuration"
+value = 0.5
+reapply = "Player.Ride"
+
+[effect_2]
+verb = "field_mul"
+class = "Steed"
+field = "eatDuration"
+value = 0.5
+reapply = "Player.Ride"

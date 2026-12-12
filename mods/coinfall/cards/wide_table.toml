@@ -1,0 +1,14 @@
+# Coinfall writ #84 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "wide_table"
+number = 84
+name = "Wide Table"
+tier = "gem"
+scope = "personal"
+tags = "meta"
+text = "Your screens show four writs."
+set = "launch"
+
+[effect_1]
+verb = "draft_rule"
+screen_size = 4

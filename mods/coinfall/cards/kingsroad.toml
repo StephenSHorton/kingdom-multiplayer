@@ -1,0 +1,24 @@
+# Coinfall writ #105 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "kingsroad"
+number = 105
+name = "Kingsroad"
+tier = "gem"
+scope = "all"
+banner = "saddle"
+text = "Every monarch's steed tires slower."
+set = "launch"
+
+[effect_1]
+verb = "field_mul"
+class = "Steed"
+field = "walkStaminaRate"
+value = 0.85
+reapply = "Player.Ride"
+
+[effect_2]
+verb = "field_mul"
+class = "Steed"
+field = "runStaminaRate"
+value = 0.85
+reapply = "Player.Ride"

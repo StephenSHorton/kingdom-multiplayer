@@ -1,0 +1,17 @@
+# Coinfall writ #72 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "long_charge"
+number = 72
+name = "Long Charge"
+tier = "gem"
+scope = "personal"
+banner = "saddle"
+text = "Your steed's power lasts half again as long."
+set = "launch"
+
+[effect_1]
+verb = "field_mul"
+class = "SteedAbility"
+field = "_duration"
+value = 1.5
+reapply = "Player.Ride"

@@ -1,0 +1,22 @@
+# Coinfall writ #122 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "greeds_ledger"
+number = 122
+name = "Greed's Ledger"
+tier = "greedmark"
+scope = "kingdom"
+text = "Tonight Greed surges. You draft a Crown now, gates waived."
+set = "launch"
+
+[effect_1]
+verb = "director_event"
+kind = "forced_surge"
+nights = 1
+
+[effect_2]
+verb = "on_event"
+event = "picked"
+action = "open_screen"
+tier = "crown"
+who = "picker"
+waive_gates = true

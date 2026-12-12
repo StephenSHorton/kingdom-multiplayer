@@ -11,38 +11,74 @@ Archer _cooldownReduction float host
 Archer towerShootRange float host
 Archer shootRange float host
 Archer perfectArrowProbability float host
+Archer fleeRange float host
+Archer walkSpeed float host
+Archer runSpeed float host
 Arrow canBounce bool host
 Arrow isFireArrow bool host
 Arrow damagePerTick int host
 Arrow damageTicks int host
 Arrow hitDamage int host
+Ballista reloadWork int host
 # --- farms
 Farmland coinYield int host
+Farmland _empowerExtraCoins int host
 Farmhouse maxFarmlands int host
 Farmer _farmTime float host
 Farmer _forageTime float host
+Farmer _canAttack bool host
+Farmer _attackDamage int host
 # --- walls, builders, knights
 Wall bonusHitPointsMultiplier float host
 Wall repairRate int host
 Worker workSpeedMultiplier float host
+Worker walkSpeed float host
+Worker runSpeed float host
+Worker canAttack bool host
+Worker attackDamage int host
+Kingdom maxPikemenPerWall int host
+Catapult crankRate float host
 Knight _numAdditionalChargeFollowers int host
 Knight _maxArchers int host
 Knight _slashCooldown float host
 Knight _portalDamage int host
+Knight _attackDamage int host
+Knight _awarenessRange float host
+Knight _attackCooldownReduction float host
+Bomb perWorkerRollSpeed float host
 # --- camps
 BeggarCamp maxBeggars int host
 BeggarCamp spawnInterval float host
+BeggarCamp hungerInterval float host
+Beggar coinSpotRange float host
+Beggar walkSpeed float host
+CitizenHousePayable _cooldownOfSpawning float host
 # --- portals
 Portal rebuildDays float host
 # --- monarch and steed (personal writs)
 Player timeBetweenCoins float owner
 Player timeBeforeTransaction float owner
+Player timeBeforeCancel float owner
+Wallet TotalCapacity int owner
+ItemOfPower _itemCooldown float owner
 Steed walkStaminaRate float owner
 Steed runStaminaRate float owner
 Steed glideStaminaRate float owner
 Steed standStaminaRate float owner
+Steed tiredDuration float owner
+Steed eatDelay float owner
+Steed eatDuration float owner
+Steed eatFullStaminaDelay float owner
+Steed wellFedDuration float owner
+Steed rearingCooldown float owner
+Steed reserveProbability float owner
+Steed reserveStamina float owner
+Steed walkSpeed float owner
+Steed runSpeed float owner
+Steed forestSpeedMultiplier float owner
 SteedAbility _cooldown float owner
 SteedAbility _staminaCost float owner
+SteedAbility _duration float owner
 DropCoinsSteedAbility _numCoinsDropped int owner
 # --- prefab holders (write targets only)
 Holder farmlandPrefab ref host

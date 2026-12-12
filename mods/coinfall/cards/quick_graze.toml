@@ -1,0 +1,24 @@
+# Coinfall writ #70 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "quick_graze"
+number = 70
+name = "Quick Graze"
+tier = "copper"
+scope = "personal"
+banner = "saddle"
+text = "Your steed eats its fill in half the time."
+set = "launch"
+
+[effect_1]
+verb = "field_mul"
+class = "Steed"
+field = "eatDelay"
+value = 0.5
+reapply = "Player.Ride"
+
+[effect_2]
+verb = "field_mul"
+class = "Steed"
+field = "eatFullStaminaDelay"
+value = 0.5
+reapply = "Player.Ride"

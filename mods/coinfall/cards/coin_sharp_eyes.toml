@@ -1,0 +1,17 @@
+# Coinfall writ #102 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "coin_sharp_eyes"
+number = 102
+name = "Coin-Sharp Eyes"
+tier = "copper"
+scope = "kingdom"
+banner = "camp"
+text = "Wanderers spot a thrown coin from further."
+set = "launch"
+
+[effect_1]
+verb = "field_mul"
+class = "Beggar"
+field = "coinSpotRange"
+value = 1.5
+reapply = ["OnEnable"]

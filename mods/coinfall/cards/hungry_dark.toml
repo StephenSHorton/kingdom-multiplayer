@@ -1,0 +1,25 @@
+# Coinfall writ #111 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "hungry_dark"
+number = 111
+name = "Hungry Dark"
+tier = "greedmark"
+scope = "kingdom"
+text = "Greed grows hungrier for the rest of the island. Ten coins at every monarch's feet."
+set = "launch"
+
+[effect_1]
+verb = "director_event"
+kind = "night_mult"
+mult = 1.1
+until = "island"
+
+[effect_2]
+verb = "on_event"
+event = "picked"
+action = "spawn_currency"
+currency = "coin"
+amount = 10
+cap = 10
+cap_per = "island"
+cap_per_player = true

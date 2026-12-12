@@ -1,0 +1,17 @@
+# Coinfall writ #73 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "patient_purse"
+number = 73
+name = "Patient Purse"
+tier = "copper"
+scope = "personal"
+banner = "saddle"
+text = "Your offer waits longer before you take it back."
+set = "launch"
+
+[effect_1]
+verb = "field_mul"
+class = "Player"
+field = "timeBeforeCancel"
+value = 2.0
+reapply = []

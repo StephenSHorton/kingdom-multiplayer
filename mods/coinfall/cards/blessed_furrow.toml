@@ -1,0 +1,17 @@
+# Coinfall writ #82 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "blessed_furrow"
+number = 82
+name = "Blessed Furrow"
+tier = "copper"
+scope = "area"
+banner = "sheaf"
+text = "At dawn, the field nearest you is blessed."
+set = "launch"
+excludes = ["hearthkeepers_writ"]
+
+[effect_1]
+verb = "on_event"
+event = "day_start"
+action = "empower_farmland"
+target = "nearest"

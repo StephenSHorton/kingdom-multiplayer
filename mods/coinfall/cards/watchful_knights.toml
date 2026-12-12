@@ -1,0 +1,17 @@
+# Coinfall writ #99 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "watchful_knights"
+number = 99
+name = "Watchful Knights"
+tier = "copper"
+scope = "kingdom"
+banner = "bounty"
+text = "Knights spot Greed from further."
+set = "launch"
+
+[effect_1]
+verb = "field_mul"
+class = "Knight"
+field = "_awarenessRange"
+value = 1.3
+reapply = ["OnEnable", "Character.Promote"]

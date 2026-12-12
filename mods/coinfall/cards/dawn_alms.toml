@@ -1,0 +1,20 @@
+# Coinfall writ #76 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "dawn_alms"
+number = 76
+name = "Dawn Alms"
+tier = "copper"
+scope = "area"
+banner = "sheaf"
+text = "At dawn, a coin waits at your feet."
+set = "launch"
+
+[effect_1]
+verb = "on_event"
+event = "day_start"
+action = "spawn_currency"
+currency = "coin"
+amount = 1
+cap = 1
+cap_per = "day"
+cap_per_player = true

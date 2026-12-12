@@ -1,0 +1,24 @@
+# Coinfall writ #95 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "hasty_hands"
+number = 95
+name = "Hasty Hands"
+tier = "copper"
+scope = "kingdom"
+banner = "bastion"
+text = "Builders hurry to the work."
+set = "launch"
+
+[effect_1]
+verb = "field_mul"
+class = "Worker"
+field = "walkSpeed"
+value = 1.25
+reapply = ["OnEnable", "Character.Promote"]
+
+[effect_2]
+verb = "field_mul"
+class = "Worker"
+field = "runSpeed"
+value = 1.25
+reapply = ["OnEnable", "Character.Promote"]

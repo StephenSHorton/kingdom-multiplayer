@@ -1,0 +1,17 @@
+# Coinfall writ #68 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "short_rein"
+number = 68
+name = "Short Rein"
+tier = "copper"
+scope = "personal"
+banner = "saddle"
+text = "Your steed rears again sooner."
+set = "launch"
+
+[effect_1]
+verb = "field_mul"
+class = "Steed"
+field = "rearingCooldown"
+value = 0.5
+reapply = "Player.Ride"

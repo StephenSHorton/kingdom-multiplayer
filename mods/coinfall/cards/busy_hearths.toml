@@ -1,0 +1,17 @@
+# Coinfall writ #104 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "busy_hearths"
+number = 104
+name = "Busy Hearths"
+tier = "gem"
+scope = "kingdom"
+banner = "camp"
+text = "Houses send out new citizens sooner."
+set = "launch"
+
+[effect_1]
+verb = "field_mul"
+class = "CitizenHousePayable"
+field = "_cooldownOfSpawning"
+value = 0.7
+reapply = ["OnEnable", "PayableUpgrade.OnPayableUpgraded"]

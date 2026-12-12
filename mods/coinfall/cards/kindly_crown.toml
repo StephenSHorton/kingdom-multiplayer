@@ -1,0 +1,22 @@
+# Coinfall writ #124 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "kindly_crown"
+number = 124
+name = "Kindly Crown"
+tier = "copper"
+scope = "area"
+banner = "camp"
+text = "A vagrant you recruit sometimes hands a coin back."
+set = "later"
+
+# Needs the recruiting player from Beggar.HandleOnPickupPlayerCurrency (INFERRED, AUG-HOOKS §4 / AUGMENTS #40).
+[effect_1]
+verb = "on_event"
+event = "beggar_recruited"
+action = "spawn_currency"
+currency = "coin"
+amount = 1
+cap = 3
+cap_per = "day"
+chance = 0.5
+cap_per_player = true

@@ -1,0 +1,30 @@
+# Coinfall writ #116 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "night_rider"
+number = 116
+name = "Night Rider"
+tier = "copper"
+scope = "personal"
+banner = "saddle"
+tags = "night"
+text = "By night your steed tires slower."
+set = "launch"
+
+[effect_1]
+verb = "window"
+open = "dusk"
+close = "day_start"
+
+[effect_1_inner]
+verb = "field_mul"
+class = "Steed"
+field = "walkStaminaRate"
+value = 0.6
+reapply = "Player.Ride"
+
+[effect_1_inner_2]
+verb = "field_mul"
+class = "Steed"
+field = "runStaminaRate"
+value = 0.6
+reapply = "Player.Ride"

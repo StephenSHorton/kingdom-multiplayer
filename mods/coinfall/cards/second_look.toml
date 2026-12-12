@@ -1,0 +1,14 @@
+# Coinfall writ #113 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "second_look"
+number = 113
+name = "Second Look"
+tier = "gem"
+scope = "personal"
+tags = "meta"
+text = "Two more free rerolls at every draft."
+set = "launch"
+
+[effect_1]
+verb = "draft_rule"
+free_rerolls = 2

@@ -7,6 +7,8 @@
 //!   slots roll `gem_chance + pity`. One tier roll per draft is shared by every screen; the
 //!   Crown roll is shared too, and each screen turns Crown only if a Crown is eligible for it.
 //!   The pity streak counts drafts whose shared roll was Copper and where no screen was Crown.
+//!   It resets on landing (each island starts its own sequence and its own pity), as well as on
+//!   a Gem or Crown draft; it never carries across islands.
 //! - Greedmark extra card: rolled per screen, never on an opening or Crown screen.
 //! - A reroll or banish never brings back a card that screen has already shown.
 //! - Banish also redraws the banished card's slot.
@@ -355,6 +357,9 @@ impl Reign {
     pub fn start_island(&mut self) {
         self.island += 1;
         self.island_draft = 0;
+        // Pity belongs to an island's sequence: a new island starts with none (AUGMENTS §2.3
+        // implementation notes).
+        self.copper_streak = 0;
         self.world.portal_destroyed = false;
         let seqs = rules::sequences(self.island);
         self.seq = self.rng.below(seqs.len());
@@ -1017,6 +1022,16 @@ mod tests {
         let _ = g.open_draft();
         let _ = g.open_draft();
         assert_eq!(g.copper_streak(), 0);
+    }
+
+    #[test]
+    fn pity_resets_on_landing() {
+        let mut r = Reign::new(wide_pool(), 1, Step::Dusk, 1, Rules::default());
+        r.start_island();
+        r.copper_streak = 3;
+        r.start_island();
+        assert_eq!(r.copper_streak(), 0, "pity never carries across islands");
+        assert!((r.gem_chance_now() - rules::gem_chance(2, true)).abs() < 1e-9);
     }
 
     #[test]

@@ -1,0 +1,17 @@
+# Coinfall writ #75 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "light_burden"
+number = 75
+name = "Light Burden"
+tier = "copper"
+scope = "personal"
+banner = "saddle"
+text = "Your steed's power costs half the stamina."
+set = "launch"
+
+[effect_1]
+verb = "field_mul"
+class = "SteedAbility"
+field = "_staminaCost"
+value = 0.5
+reapply = "Player.Ride"

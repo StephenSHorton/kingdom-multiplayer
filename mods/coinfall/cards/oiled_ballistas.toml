@@ -1,0 +1,17 @@
+# Coinfall writ #98 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "oiled_ballistas"
+number = 98
+name = "Oiled Ballistas"
+tier = "gem"
+scope = "kingdom"
+banner = ["yew", "bastion"]
+text = "Ballistas reload faster."
+set = "launch"
+
+[effect_1]
+verb = "field_mul"
+class = "Ballista"
+field = "reloadWork"
+value = 0.7
+reapply = ["OnEnable", "PayableUpgrade.OnPayableUpgraded"]

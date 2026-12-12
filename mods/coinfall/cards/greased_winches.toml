@@ -1,0 +1,17 @@
+# Coinfall writ #97 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "greased_winches"
+number = 97
+name = "Greased Winches"
+tier = "copper"
+scope = "kingdom"
+banner = "bastion"
+text = "Catapults wind faster."
+set = "launch"
+
+[effect_1]
+verb = "field_mul"
+class = "Catapult"
+field = "crankRate"
+value = 1.3
+reapply = ["OnEnable", "PayableUpgrade.OnPayableUpgraded"]

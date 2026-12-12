@@ -1,0 +1,26 @@
+# Coinfall writ #94 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "pitchfork_muster"
+number = 94
+name = "Pitchfork Muster"
+tier = "copper"
+scope = "kingdom"
+banner = "sheaf"
+tags = "loud"
+text = "Farmers fight back."
+set = "later"
+
+[effect_1]
+verb = "field_set"
+class = "Farmer"
+field = "_canAttack"
+value = true
+reapply = ["OnEnable", "Character.Promote"]
+
+# Tuned in the live check (farmers must not die en masse).
+[effect_2]
+verb = "field_add"
+class = "Farmer"
+field = "_attackDamage"
+value = 1
+reapply = ["OnEnable", "Character.Promote"]

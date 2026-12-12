@@ -1,0 +1,17 @@
+# Coinfall writ #91 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "stand_fast"
+number = 91
+name = "Stand Fast"
+tier = "copper"
+scope = "kingdom"
+banner = "yew"
+text = "Archers hold their ground longer."
+set = "launch"
+
+[effect_1]
+verb = "field_mul"
+class = "Archer"
+field = "fleeRange"
+value = 0.7
+reapply = ["OnEnable", "Character.Promote"]

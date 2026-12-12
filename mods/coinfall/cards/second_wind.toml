@@ -1,0 +1,18 @@
+# Coinfall writ #71 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "second_wind"
+number = 71
+name = "Second Wind"
+tier = "copper"
+scope = "personal"
+banner = "saddle"
+text = "A tired steed finds its reserve more often."
+set = "launch"
+
+[effect_1]
+verb = "field_add"
+class = "Steed"
+field = "reserveProbability"
+value = 0.25
+reapply = "Player.Ride"
+max = 1.0
