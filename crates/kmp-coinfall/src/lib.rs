@@ -7,17 +7,22 @@
 //! - [`rng`], [`rules`], [`engine`]: the draft engine (build step C2): seeded RNG, tier
 //!   sequences, pity, gates, pulled/wild slots, rerolls, gamble, banish, seals (writs kept
 //!   for the whole reign, sealed writs stacking up to their cap groups, standing writs for
-//!   ever), exclusions, banner counting and the Tithe pip maths.
+//!   ever), exclusions, banner counting and the Tithe pip maths;
+//! - [`snapshot`]: a reign as plain data for the sidecar;
+//! - [`effects`]: what the held writs, Banner thresholds and ranks add up to for one monarch
+//!   right now, as one plan per game field and a list of event payouts (the loader applies it).
 //!
 //! The `coinfall-sim` binary prints offer distributions over many simulated reigns.
 //! Game hooks live elsewhere (C3 onward). Applying a `field_mul` to an int field (for
 //! example `Wall.repairRate`) is the reapply service's job (C4); it should round half up.
 
 pub mod card;
+pub mod effects;
 pub mod engine;
 pub mod pack;
 pub mod rng;
 pub mod rules;
+pub mod snapshot;
 pub mod toml;
 
 /// The repo's own launch pack, relative to this crate.

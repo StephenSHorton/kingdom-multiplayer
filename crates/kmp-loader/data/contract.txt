@@ -582,3 +582,130 @@ method opt UnityEngine.CoreModule.dll UnityEngine GameObject set_layer 1
 method opt UnityEngine.CoreModule.dll UnityEngine Resources FindObjectsOfTypeAll 1
 method opt UnityEngine.CoreModule.dll UnityEngine Material get_renderQueue 0
 method opt UnityEngine.CoreModule.dll UnityEngine Transform get_parent 0
+# Coinfall in the game (coinfall/, AUGMENTS C3-C8): fields its writs and Banners change, events, draft screen
+field  opt Assembly-CSharp.dll - Archer _cooldownReduction
+field  opt Assembly-CSharp.dll - Archer towerShootRange
+field  opt Assembly-CSharp.dll - Archer shootRange
+field  opt Assembly-CSharp.dll - Archer perfectArrowProbability
+field  opt Assembly-CSharp.dll - Archer fleeRange
+field  opt Assembly-CSharp.dll - Archer walkSpeed
+field  opt Assembly-CSharp.dll - Archer runSpeed
+field  opt Assembly-CSharp.dll - Arrow canBounce
+field  opt Assembly-CSharp.dll - Arrow isFireArrow
+field  opt Assembly-CSharp.dll - Arrow damagePerTick
+field  opt Assembly-CSharp.dll - Arrow damageTicks
+field  opt Assembly-CSharp.dll - Arrow hitDamage
+field  opt Assembly-CSharp.dll - Ballista reloadWork
+field  opt Assembly-CSharp.dll - Farmland coinYield
+field  opt Assembly-CSharp.dll - Farmland _empowerExtraCoins
+field  opt Assembly-CSharp.dll - Farmhouse maxFarmlands
+field  opt Assembly-CSharp.dll - Farmer _farmTime
+field  opt Assembly-CSharp.dll - Farmer _forageTime
+field  opt Assembly-CSharp.dll - Farmer _canAttack
+field  opt Assembly-CSharp.dll - Farmer _attackDamage
+field  opt Assembly-CSharp.dll - Wall bonusHitPointsMultiplier
+field  opt Assembly-CSharp.dll - Wall repairRate
+field  opt Assembly-CSharp.dll - Worker workSpeedMultiplier
+field  opt Assembly-CSharp.dll - Worker walkSpeed
+field  opt Assembly-CSharp.dll - Worker runSpeed
+field  opt Assembly-CSharp.dll - Worker canAttack
+field  opt Assembly-CSharp.dll - Worker attackDamage
+field  opt Assembly-CSharp.dll - Kingdom maxPikemenPerWall
+field  opt Assembly-CSharp.dll - Catapult crankRate
+field  opt Assembly-CSharp.dll - Knight _numAdditionalChargeFollowers
+field  opt Assembly-CSharp.dll - Knight _maxArchers
+field  opt Assembly-CSharp.dll - Knight _slashCooldown
+field  opt Assembly-CSharp.dll - Knight _portalDamage
+field  opt Assembly-CSharp.dll - Knight _attackDamage
+field  opt Assembly-CSharp.dll - Knight _awarenessRange
+field  opt Assembly-CSharp.dll - Knight _attackCooldownReduction
+field  opt Assembly-CSharp.dll - Bomb perWorkerRollSpeed
+field  opt Assembly-CSharp.dll - BeggarCamp maxBeggars
+field  opt Assembly-CSharp.dll - BeggarCamp spawnInterval
+field  opt Assembly-CSharp.dll - BeggarCamp hungerInterval
+field  opt Assembly-CSharp.dll - Beggar coinSpotRange
+field  opt Assembly-CSharp.dll - Beggar walkSpeed
+field  opt Assembly-CSharp.dll - CitizenHousePayable _cooldownOfSpawning
+field  opt Assembly-CSharp.dll - Portal rebuildDays
+field  opt Assembly-CSharp.dll - Player timeBetweenCoins
+field  opt Assembly-CSharp.dll - Player timeBeforeTransaction
+field  opt Assembly-CSharp.dll - Player timeBeforeCancel
+field  opt Assembly-CSharp.dll - Wallet TotalCapacity
+field  opt Assembly-CSharp.dll - ItemOfPower _itemCooldown
+field  opt Assembly-CSharp.dll - Steed eatDelay
+field  opt Assembly-CSharp.dll - Steed eatFullStaminaDelay
+field  opt Assembly-CSharp.dll - Steed reserveProbability
+field  opt Assembly-CSharp.dll - SteedAbility _cooldown
+field  opt Assembly-CSharp.dll - SteedAbility _staminaCost
+field  opt Assembly-CSharp.dll - SteedAbility _duration
+field  opt Assembly-CSharp.dll - DropCoinsSteedAbility _numCoinsDropped
+field  opt Assembly-CSharp.dll - Archer coinPickupRange
+field  opt Assembly-CSharp.dll - Wall repairRateAboveMax
+field  opt Assembly-CSharp.dll - Player overflowCoinsWaterProbability
+field  opt Assembly-CSharp.dll - ForageableBush coinYield
+field  opt Assembly-CSharp.dll - Arrow _damageSource
+field  opt Assembly-CSharp.dll - Archer _enemyScanner
+field  opt Assembly-CSharp.dll - Steed steedAbilities
+field  opt Assembly-CSharp.dll - ItemOfPower _player
+field  opt Assembly-CSharp.dll - Farmland _isFarmed
+field  opt Assembly-CSharp.dll - Farmland isEmpowered
+field  opt Assembly-CSharp.dll - InterfaceOverlay notificationPopup
+field  opt Assembly-CSharp.dll - InterfaceOverlay saveIconGroup
+field  opt Assembly-CSharp.dll - NotificationPopup Text1
+field  opt Assembly-CSharp.dll - NotificationPopup Text2
+method opt Assembly-CSharp.dll - Arrow OnEnable 0
+method opt Assembly-CSharp.dll - Player UpdateActionState 5
+method opt Assembly-CSharp.dll - Portal Crumble 1
+method opt Assembly-CSharp.dll - WorldEatingSerpentPortal Crumble 1
+method opt Assembly-CSharp.dll - Farmland EmpowerFarmland 1
+method opt Assembly-CSharp.dll - CurrencyManagerExt SpawnCurrency 4
+method opt Assembly-CSharp.dll - EnemyManager get_isRedMoon 0
+method opt Assembly-CSharp.dll - Kingdom GetBorderSide 1
+method opt Assembly-CSharp.dll - Steed set_Stamina 1
+method opt Assembly-CSharp.dll - CampaignSaveData GetDeityStatus 2
+method opt UnityEngine.CoreModule.dll UnityEngine RectTransform get_rect 0
+method opt UnityEngine.CoreModule.dll UnityEngine RectTransform set_anchorMin 1
+method opt UnityEngine.CoreModule.dll UnityEngine RectTransform set_anchorMax 1
+method opt UnityEngine.CoreModule.dll UnityEngine RectTransform set_pivot 1
+method opt UnityEngine.CoreModule.dll UnityEngine RectTransform set_sizeDelta 1
+method opt UnityEngine.CoreModule.dll UnityEngine RectTransform set_anchoredPosition 1
+method opt UnityEngine.UI.dll UnityEngine.UI Image get_sprite 0
+method opt UnityEngine.UI.dll UnityEngine.UI Image set_sprite 1
+method opt UnityEngine.UI.dll UnityEngine.UI Image set_type 1
+method opt UnityEngine.UI.dll UnityEngine.UI Image get_pixelsPerUnitMultiplier 0
+method opt UnityEngine.UI.dll UnityEngine.UI Image set_pixelsPerUnitMultiplier 1
+method opt UnityEngine.UI.dll UnityEngine.UI Graphic set_color 1
+method opt UnityEngine.UI.dll UnityEngine.UI Graphic get_color 0
+method opt UnityEngine.UI.dll UnityEngine.UI Graphic set_raycastTarget 1
+method opt UnityEngine.UI.dll UnityEngine.UI Text get_font 0
+method opt UnityEngine.UI.dll UnityEngine.UI Text set_font 1
+method opt UnityEngine.UI.dll UnityEngine.UI Text get_fontSize 0
+method opt UnityEngine.UI.dll UnityEngine.UI Text set_fontSize 1
+method opt UnityEngine.UI.dll UnityEngine.UI Text set_text 1
+method opt UnityEngine.UI.dll UnityEngine.UI Text set_alignment 1
+method opt UnityEngine.UI.dll UnityEngine.UI Text set_horizontalOverflow 1
+method opt UnityEngine.UI.dll UnityEngine.UI Text set_verticalOverflow 1
+method opt UnityEngine.UI.dll UnityEngine.UI Text set_supportRichText 1
+method opt UnityEngine.UI.dll UnityEngine.UI Text get_preferredHeight 0
+field  opt Assembly-CSharp.dll - InterfaceOverlay dayCounterPanel
+method opt UnityEngine.UIModule.dll UnityEngine CanvasGroup get_alpha 0
+field  opt Assembly-CSharp.dll - Kingdom Farmlands
+field  opt Assembly-CSharp.dll - Kingdom _farmHouses
+field  opt Assembly-CSharp.dll - Kingdom _portals
+# Kingdom.<BeggarCamps>k__BackingField is read by name too (seen live); the checker cannot parse it
+method opt UnityEngine.UIModule.dll UnityEngine Canvas set_renderMode 1
+method opt UnityEngine.UIModule.dll UnityEngine Canvas get_scaleFactor 0
+method opt UnityEngine.UIModule.dll UnityEngine Canvas set_scaleFactor 1
+method opt UnityEngine.UIModule.dll UnityEngine Canvas get_referencePixelsPerUnit 0
+method opt UnityEngine.UIModule.dll UnityEngine Canvas set_referencePixelsPerUnit 1
+method opt UnityEngine.UIModule.dll UnityEngine Canvas get_sortingOrder 0
+method opt UnityEngine.UIModule.dll UnityEngine Canvas set_sortingOrder 1
+method opt Assembly-CSharp.dll - Wall GetTotalMaxHitPoints 0
+field  opt Assembly-CSharp.dll - Wall _damageable
+field  opt Assembly-CSharp.dll - Damageable initialHitPoints
+field  opt Assembly-CSharp.dll - Archer _wildlifeScanner
+field  opt Assembly-CSharp.dll - Archer _currencyScanner
+field  opt Assembly-CSharp.dll - Beggar _coinScanner
+field  opt Assembly-CSharp.dll - Knight _enemyScanner
+field  opt Assembly-CSharp.dll - Scanner range
+field  opt Assembly-CSharp.dll - Scanner rangeBehind

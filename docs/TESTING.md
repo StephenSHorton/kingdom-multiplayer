@@ -345,3 +345,17 @@ and the mod's `kmp.log`.
 
 Send both kmp.logs and Player.logs back. The `lobby` command is not available outside test
 profiles, so the logs are the evidence.
+
+## Coinfall (mod `coinfall`, solo)
+
+Launch one instance with `--extra-toml` holding `[mods]` `coinfall = true` (and `director = true` for card power), on a seeded campaign; then `coinfall {"set":{"opt_in":true}}`. The landing draft opens at once in daylight inside the borders.
+
+| Command | What it does |
+|---|---|
+| `coinfall` `{set?:{opt_in?, enabled?, opt_in_new?, step?}, fields?}` | state: hand with seals, Banners and ranks, card power, open screens, what is shown, input; `fields: true` lists every game field changed with the game's value, ours and what it reads now |
+| `draft` `{writs?}` | a draft now, at any hour; `writs` puts named writs on the front screen |
+| `act` `{do, k?}` | pick, reroll, banish, gamble or skip without keys |
+| `grant` `{writ, seals?}` | adds seals |
+| `press` `{dir?, pay?, sprint?, ms?}` | keys held at `Player.UpdateActionState` / `UpdatePayState`, where the game hands the monarch any device's input. `pay` (the co-op driver's) works too |
+
+Relaunch check: copy the run's `i0/home/sidecar` to `<dir>/sidecar` and launch again with `--seed-home <dir>`. A fresh campaign never gets past the opening on the rig (it waits for a real key), so a draft stays closed there.

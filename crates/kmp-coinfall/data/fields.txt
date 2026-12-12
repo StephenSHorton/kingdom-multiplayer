@@ -85,3 +85,7 @@ DropCoinsSteedAbility _numCoinsDropped int owner
 Holder farmlandPrefab ref host
 Holder wallPrefabs ref host
 Holder hornWallPrefabs ref host
+# Banner threshold bonuses (AUGMENTS §3.11, src/effects.rs)
+Archer coinPickupRange float host
+Wall repairRateAboveMax int host
+Player overflowCoinsWaterProbability float owner

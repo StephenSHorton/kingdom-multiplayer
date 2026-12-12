@@ -55,6 +55,16 @@ pub fn load_dir(dir: &Path, fields: &FieldTable) -> std::io::Result<Pack> {
     Ok(load_texts(&files, fields))
 }
 
+mod embedded {
+    include!(concat!(env!("OUT_DIR"), "/builtin_cards.rs"));
+}
+
+/// The repo's writs as embedded at build time (build.rs), validated.
+pub fn builtin(fields: &FieldTable) -> Pack {
+    let files: Vec<(String, String)> = embedded::BUILTIN_CARDS.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect();
+    load_texts(&files, fields)
+}
+
 /// Validates `(file name, text)` pairs as one pack.
 pub fn load_texts(files: &[(String, String)], fields: &FieldTable) -> Pack {
     let mut pack = Pack::default();

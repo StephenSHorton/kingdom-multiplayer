@@ -17,3 +17,4 @@ path = "src/lib.rs"
 kmp-net = { path = "../kmp-net" }
 kmp-json = { path = "../kmp-json" }
 kmp-director = { path = "../kmp-director" }
+kmp-coinfall = { path = "../kmp-coinfall" }
