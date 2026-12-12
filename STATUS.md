@@ -537,7 +537,7 @@ INSTALL STATE: game folder `version.dll` = sha256 97004c3c82feddec1961e5ddf5b9d9
   - Sidecar reload in one launch (menu and continue) was not run. Loading a sidecar was proven by writing one into the run's home before the campaign started.
   - The unlock profile (`profile.json` write on CurrentLand going up) has not run, live or in a unit test. Island travel and a host leaving the campaign with the director on were not run either.
   - (Fixed in review: the boss side table now holds GC handles, freed on restore.) In the seeded run, 2 bosses were levelled and 1 restored; the other was still alive or held when the run was killed.
-  - Two campaigns started on the same day of the year in one biome (in different slots) still share a sidecar key. The second one moves the first one's file to `<key>-prev` (one generation), so the first loses its opt-in when it is next loaded. A stable id is still needed: candidates are a hash of `CampaignSaveData._coatOfArms`, if it is fixed per campaign, or the save slot. The core R4b "delete with the campaign" is not built either: a deleted campaign's sidecar stays in `<home>/sidecar/director/`.
+  - (Fixed 12-12, see "Campaign ids" below: per-campaign ids, switch detection, delete with the campaign.)
   - A reload after a dawn plan loses that night's appends: credits are spent and the wave gets the product only.
   - A catapult spawned by `debug.spawn` read 0 on a fresh campaign (a bare instance); the seeded campaign's own catapult read 1.
   - `appended_spawned` is low after `set_time` jumps (the night is skipped before every enemy spawns).
@@ -545,6 +545,55 @@ INSTALL STATE: game folder `version.dll` = sha256 97004c3c82feddec1961e5ddf5b9d9
   - The client's view of the appended enemies was not counted.
   - Coins stolen and buildings lost are not measured (logged as null).
   - During a lock wait, the 12-12 seeded script once sent `director` (unknown there) and `invoke Managers.game TriggerSave` to another agent's run (`kmp-rig cmd` targets the current run). The scripts now stop unless their own launch is ready.
+## Campaign ids for sidecars + R4b delete with the campaign (loader 0.2.0, build 27314101, 12-12)
+- Why: the director's sidecar key `c<day>-b<biome>` was shared by two campaigns started on the same day in one biome, and a switch in one launch was not seen. No value in the save is a stable per-campaign id (checked in the dump and live):
+  - `CampaignSaveData.realStartDateTime`: its only writer is the constructor (`DateTime.Now.DayOfYear`). It is stable across save, reload and relaunch (361 for the seeded slot in every run), but every campaign started today has 346.
+  - `_coatOfArms`: the constructor makes a default one (p0e0 at biome select), it is set afterwards (slot 3 read p13e28 after its biome select) and the player can change it (`OnCoatOfArmsChanged`).
+  - The save slot (`GlobalSaveData.currentCampaign`) is not stable either: deleting a campaign shifts every later one down a slot (`List.RemoveAt`, seen live: deleting slot 3 moved slot 4's campaign to slot 3).
+- Built (`sidecar.rs`, core R4b): a registry `<home>/sidecar/campaigns/p<save-folder tag>-s<slot>.json` per slot holds a random 64-bit id plus the campaign's start day and biome. Mods key their files `k<id>`. Nothing is written into the game's save, so removing the mod leaves vanilla saves.
+  - The id is minted at `GlobalSaveData.CreateNewCampaign` (seen for `RestartCampaign`) or when the campaign is first seen in a slot with no record. A new game into an empty slot never calls `CreateNewCampaign` (the slot's object comes from `TryExpandCampaignsList`), so it is adopted at first sight.
+  - A record whose start day or biome no longer matches its slot's campaign gets a new id. The biome is unknown at creation and recorded at first sight.
+  - The save-folder tag hashes `persistentDataPath`, so profiles sharing one home keep their slots apart.
+  - Old `c<day>-b<biome>` files are moved to the id key when their campaign is first seen.
+  - `CreateNewCampaign` / `TryDeleteCampaignAsync` calls on a client dummy save, on a co-op client or in `JoiningGame` are ignored.
+- R4b "delete with the campaign":
+  - `TryDeleteCampaignAsync` (the save-slots menu) or a `CreateNewCampaign` into the slot deletes `<home>/sidecar/<every mod>/k<id>.json` and `-prev`, never `profile.json`.
+  - The records of the campaigns that moved down a slot move with them, matched by campaign object.
+  - A delete whose campaign is still in the list is checked again after the next game save (5 min limit).
+  - The director never writes a deleted campaign's file back (`sidecar::key_deleted`).
+- Director: the key is `k<id>`. A slot switch, restart or delete-and-shift is a key change, logged as "campaign switch". The stale-file backstop (`-prev`) stays for a campaign replaced while the mod was off on the same day and biome. `director` state shows the registry under `identity`.
+- `debug.menu {action: slots|save_quit|load|new|restart|delete, slot?}` (test_only) lists the save slots and drives the pause menu's campaigns panel. The recipe is in docs/TESTING.md. Facts found here:
+  - `SaveSlotsMenu.*` only act while `Menu.OnButtonCampaign`'s panel waits for a result.
+  - The pause menu does not open in a new campaign's Intro (Game state 1). A fresh campaign also never saves in that state, which is why rig "fresh campaigns never save" (`Game.AbortIntro` ends it).
+  - "Save and Quit" saves and quits the application (the game has no quit-to-title), and its save did not pass through the `SaveAsync` hook.
+- Tests: kmp-loader 173 (167 on master + 6: slot names and tags, record round trip, resolve, delete files, legacy adoption, shift by object). Contract 535 ok; overlap PASSED.
+- LIVE (loader af194eb0 for runs 1 to 3; final loader 04d49872 = HEAD code for runs 4 and 5):
+  - run-1797079931 (fresh profile, director on, `opt_in_new`): the new campaign was adopted (`pe0b25e50-s0`, k4a4bf8ec0628aac8) and opted in. It stayed in Intro and never saved.
+  - run-1797080599 (seeded `sidd0`): slot 0 (day 361, biome 5, reign day 158) was adopted as k2db5c10171ce38c9. ctl opt-in, then `TriggerSave`: "game save #1; flushing sidecars".
+  - run-1797080773 (relaunch, director paused, run 2's `sidecar/` copied in, then enabled):
+    - Relaunch: "sidecar loaded (opted in true, tier Dusk, n 158, bank 139.51)" for the same k2db5c10171ce38c9, with no new id.
+    - Switch in one launch: campaigns panel `load 1` gave a new key k77b02323c87ce803 (slot 1, day 363). `load 0` came back to k2db5c10171ce38c9, "sidecar loaded (opted in true, n 160, bank 242.85)".
+    - Two campaigns on the same day and biome: `new 3` + `newgame` gave k66995a862c2ca6f7 and `new 4` gave kc0b51fb9bafd2351, both day 346, biome 0. The old key was c346-b0 for both.
+    - Delete: `delete 3` removed k66995a862c2ca6f7's file and record. The shift then exposed the slot-key bug: slot 4's campaign, now in slot 3, was adopted under a new id. That led to the remap fix in loader 04d49872.
+    - Restart: `restart 3` called `CreateNewCampaign(3, 0)`. The new id kdc590e36d0da4bf9 replaced the old one, and the old file was removed. After `newgame` + `AbortIntro` + `TriggerSave`, the fresh campaign saved.
+  - run-1797082540 (final loader, relaunch with run 3's sidecars; the slot-4 record left by the old build's bug was removed by hand):
+    - Fresh-campaign relaunch: the game booted into slot 3, "sidecar loaded (opted in true, n 1, bank 0.50)" for the same kdc590e36d0da4bf9.
+    - `delete 1`: k77b02323c87ce803 deleted, then "slot moved s3 -> s2" for kdc590e36d0da4bf9, with no new id and no switch.
+    - `load 0`: k2db5c10171ce38c9 loaded (n 160). `load 2`: kdc590e36d0da4bf9 loaded again (opted in, n 1).
+    - `counts 1`: all 0.
+  - run-1797082674 (3 instances, director OFF, final loader):
+    - `mods` shows director disabled and `director` is an unknown command. No sidecar hooks were placed (they come only with the director).
+    - `drive.py join 3`. Client 1 took the 12 camp coins and dropped 2 by client 2, which picked both up (c10 / c2 on all three).
+    - `counts 3`: exc 0 and kmpERR 0 on all, host inpool 0. Client i2 inpool 8 is the known client item. Client i1 noobj 1 ("Received CRPC update for Dynamic obj with ID 1210 ... no object with that ID") was not looked into; the director and sidecar code is not loaded in this run.
+  - Isolation, every run: registry restored, audio peak 0, no game left, Steam version.dll a647d4d7 before and after.
+  - A copy slip: during a lock wait, run 3's sidecar files were copied into another agent's run home (run-1797081842). They were removed again by name a few minutes later, and that run had the director off. The scripts now check `rig/current` before writing.
+- Open:
+  - A campaign replaced in its slot while the mod was off, on the same day and in the same biome, keeps the old id (only the `-prev` backstop catches it).
+  - Challenges have their own slot names (`-x<id>`), but no challenge was played. `DeleteChallenge` and the delete-everything path (`_TryDelete`, through `CreateNewCampaign`) were not run live.
+  - In co-op the host owns the sidecars; the client ignore rules (dummy save, client, JoiningGame) were not run with the director on.
+  - The content mod's ridden-steed sidecar (`<profile>/kmp/content/ridden.toml`, keyed by slot index) still has the slot-shift and reuse problem. It could move to `k<id>`.
+  - Run 2's Save and Quit save was not seen by the `SaveAsync` hook (the dawn write had the state already).
+
 ## Content mod 3c: content packs, single player (ECOSYSTEM 3c + 3a live probes, loader 0.2.0, build 27314101)
 - `crates/kmp-loader/src/content.rs`: the `content` mod (no deps). Packs from `%KMP_PACKS%`, `<mod home>/packs`, `<dll dir>/kmp-packs`; each loadable steed gets SteedType 100+ and net id 100 + index*12 + slot (sorted by pack, key). Template = inactive clone of the base prefab with the pack's colours/stats/type and a `[kmp:pack/key]` name marker. 12 hooks map mod types to the base wherever a campaign array or save is touched; `TryCreateOrFind` / `Steed.ApplyData` turn a marked roaming steed back; `ApplyAppearance` + `GetPlayerSteedType` + sidecar `<profile>/kmp/content/ridden.toml` rebuild a ridden one. Single player only: `solo()` = no kmp session, not a client, and not `NetworkBigBoss.IsOnline`. ctl `content.packs`, `probe_steeds`, `probe_recolor`, `recolor_test`. Probe results: research/STEED-PREFABS.md section 9. Pack entry `packs/steeds-extra/content/grey_warhorse.toml` (colours only, no art).
 - Builder LIVE run-1797068962: grey warhorse granted and ridden, shot checked at 4x nearest; `_RecolorA` #a11717 / `_RecolorB` #979cab set by the game's own Awake.
