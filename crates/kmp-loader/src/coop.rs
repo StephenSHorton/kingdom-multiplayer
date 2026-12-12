@@ -1083,7 +1083,7 @@ pub unsafe fn pos_x(rt: &Runtime, comp: Ptr) -> Option<f32> {
     rt.unbox::<[f32; 3]>(boxed).map(|v| v[0])
 }
 
-unsafe fn is_client(rt: &Runtime) -> bool {
+pub(crate) unsafe fn is_client(rt: &Runtime) -> bool {
     rt.call_static(ACS, "", "ProgramDirector", "get_IsClient", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)).map(|v| v != 0).unwrap_or(false)
 }
 
@@ -1722,6 +1722,11 @@ struct MoveJob {
     next: u64,
 }
 static MOVE: Mutex<Option<MoveJob>> = Mutex::new(None);
+
+/// Drops a running `move` job (a teleport must not be walked back).
+pub(crate) fn cancel_move() {
+    *lock(&MOVE) = None;
+}
 
 fn cmd_move(req: &Json) -> Json {
     let Some(s) = crate::shared() else { return err("runtime not up") };

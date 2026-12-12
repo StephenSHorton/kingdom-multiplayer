@@ -16,6 +16,7 @@ pub mod config;
 pub mod contract;
 pub mod coop;
 pub mod ctl;
+pub mod debug;
 pub mod detour;
 mod exports;
 pub mod il2cpp;

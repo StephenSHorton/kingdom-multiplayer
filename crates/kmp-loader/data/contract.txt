@@ -273,3 +273,43 @@ field  opt Assembly-CSharp.dll - Loader loaderPlayerP1
 field  opt Assembly-CSharp.dll - Loader loaderPlayerP2
 field  opt Assembly-CSharp.dll - Loader P1CoopXPos
 method opt Assembly-CSharp.dll - Loader get_isActive 0
+# --- debug mod (debug.rs, ECOSYSTEM 1c)
+class  opt Assembly-CSharp.dll - DebugTools
+method opt Assembly-CSharp.dll - DebugTools SpawnPrefab 5
+method opt Assembly-CSharp.dll - DebugTools OnButtonSkipDay 1
+class  opt Assembly-CSharp.dll - DebugToolsSpawnPrefabs
+field  opt Assembly-CSharp.dll - DebugToolsSpawnPrefabs spawnPrefabs
+method opt UnityEngine.CoreModule.dll UnityEngine Resources Load 1
+method opt UnityEngine.CoreModule.dll UnityEngine Transform set_position 1
+method opt Assembly-CSharp.dll - Director AdvanceTime 1
+method opt Assembly-CSharp.dll - Director ExtractDateTime 0
+method opt Assembly-CSharp.dll - Director get_CurrentIslandDays 0
+method opt Assembly-CSharp.dll - Director get_TotalDaysInReign 0
+method opt Assembly-CSharp.dll - Director get_CurrentSeason 0
+method opt Assembly-CSharp.dll - Director get_currentTime 0
+method opt Assembly-CSharp.dll - Director get_IsNight 0
+field  opt Assembly-CSharp.dll - KingdomDateTime currentYear
+field  opt Assembly-CSharp.dll - KingdomDateTime currentDay
+method opt Assembly-CSharp.dll - Player TeleportFlash 0
+method opt Assembly-CSharp.dll - Wallet AddCurrency 2
+method opt Assembly-CSharp.dll - Wallet RemoveCurrency 2
+method opt Assembly-CSharp.dll - BiomeHolder get_Inst 0
+method opt Assembly-CSharp.dll - BiomeHolder get_curBiomeAssets 0
+method opt Assembly-CSharp.dll - BiomeSpecificAssets GetSteedByType 1
+method opt Assembly-CSharp.dll - CampaignSaveData get_current 0
+method opt Assembly-CSharp.dll - CampaignSaveData get_CurrentLand 0
+field  opt Assembly-CSharp.dll - CampaignSaveData biomeIndex
+method opt Assembly-CSharp.dll - Kingdom get_Archers 0
+method opt Assembly-CSharp.dll - Kingdom get_Workers 0
+method opt Assembly-CSharp.dll - Kingdom get_Farmers 0
+method opt Assembly-CSharp.dll - Kingdom get_Knights 0
+method opt Assembly-CSharp.dll - Kingdom get_Pikemen 0
+method opt Assembly-CSharp.dll - Kingdom get_JavelinThrowers 0
+method opt Assembly-CSharp.dll - Kingdom get_Berserkers 0
+method opt Assembly-CSharp.dll - Kingdom get_Beggars 0
+method opt Assembly-CSharp.dll - Kingdom get_AllPortals 0
+method opt Assembly-CSharp.dll - Kingdom get_castle 0
+field  opt Assembly-CSharp.dll - Wall level
+field  opt Assembly-CSharp.dll - Tower level
+field  opt Assembly-CSharp.dll - Castle level
+method opt Assembly-CSharp.dll - Director get_playing 0
