@@ -478,6 +478,8 @@ INSTALL STATE: game folder `version.dll` = sha256 97004c3c82feddec1961e5ddf5b9d9
     - `mods` shows the director disabled, and `director` is an unknown command. `wavecalc` gives 20/20/22/32/39/39.
     - Client 1 took 12 camp coins and dropped 2 by client 2, which picked both up (c10 / c2 on all 3 instances).
     - `counts 3`: exc 0 and kmpERR 0 on all, inpool 0 on the host. Client i2 showed inpool 6, the known client "Coin already in pool" item.
+  - run-1797077983 (2 instances, director on, final loader 21aa35d, `rules force_n 4` from night 1; real N 2 has Nf 1.0, so only the forced N shows the factor and the cap): night 2 was planned at N 4 with 1 TrollWeak appended. Builds of 9 + 8 = 17; live `objects Enemy` read 17 on the host and 17 on the client for 60 s, so the appended enemy reaches the client. `rules_add_scaled` 0, `counts 2` clean.
+  - Not run live: boss levels (all review runs had `boss_levels 0`), so the GC-handle table is proven by code reading only. The same goes for the unwind guards, `wavecalc {director:{tier}}`, `wavecalc` before any campaign, and the unlock profile write. `currentLand` is a 0-based index (`_islands[currentLand]`), so "CurrentLand rose to N" does mean island N (1-based) was left; that sailing on counts as clearing is still an assumption.
 - LIVE final 3-instance regression run-1797074552 (loader 8d46c8cf, director OFF; that dll differs from HEAD by a code comment and by the ctl opt-in fingerprint fix, which only runs with the mod on):
   - `mods` shows director disabled, and ctl `director` is unknown. Wavecalc Debug gives 20/20/22/32/39/39.
   - `drive.py join 3`. Client 1 took 12 camp coins and dropped 2 next to client 2, which picked both up (c10 / c2 on all 3).
