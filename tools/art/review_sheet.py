@@ -181,7 +181,7 @@ def build(spec_path, shots, out, shot_scale=1):
             x += z.width + PAD
         y += ch * ZOOM + 24
     if shot_scale > 1:
-        text(d, (PAD, y), f"IN GAME: kmp-rig shot crops taken at {shot_scale} screen px per game px, shown at 1 px per game px (like the frames) and 4x nearest")
+        text(d, (PAD, y), f"IN GAME: rig crops ({shot_scale} screen px per game px) at 1 px per game px and 4x nearest")
     else:
         text(d, (PAD, y), "IN GAME: kmp-rig shot crops, screen 1:1 and 4x nearest (give --shot-scale N when the camera was N screen px per game px)")
     y += 14
