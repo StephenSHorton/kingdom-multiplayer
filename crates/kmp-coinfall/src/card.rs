@@ -1030,6 +1030,11 @@ fn parse_on_event(cx: &mut Ctx, sec: &Section) -> Option<OnEvent> {
     if event == Event::Picked && once {
         cx.err(sec.line_of("once"), "'picked' already fires once");
     }
+    // The draft engine opens a later bonus screen once, at the first matching event after the
+    // pick; say so in the file rather than leave `once` meaning nothing.
+    if matches!(action, Action::OpenScreen { .. }) && event != Event::Picked && !once {
+        cx.err(sec.line, "open_screen on a later event fires once: set once = true");
+    }
     if condition.is_some() && event != Event::DayStart {
         cx.err(sec.line_of("condition"), "condition no_wall_lost is read at day_start only");
     }
@@ -1269,6 +1274,12 @@ divide_by_players = true
         expect_err(&src.replace("cap = 6\n", ""), "needs a cap");
         expect_err(&src.replace("scope = \"kingdom\"", "scope = \"personal\""), "run on the host");
         expect_err(&src.replace("event = \"day_start\"", "event = \"picked\"\ncondition = \"no_wall_lost\""), "read at day_start only");
+        let later_screen = src.replace(
+            "action = \"spawn_currency\"\ncurrency = \"coin\"\namount = 1\ncap = 6\ncap_per = \"day\"\ndivide_by_players = true\n",
+            "action = \"open_screen\"\ntier = \"crown\"\nwho = \"crew\"\n",
+        );
+        expect_err(&later_screen, "set once = true");
+        assert!(parse_card(&later_screen.replace("who = \"crew\"", "who = \"crew\"\nonce = true"), &ft()).is_ok());
     }
 
     #[test]
@@ -1340,24 +1351,44 @@ value = 0.8
         assert!(FieldTable::parse("A b vec host\n").is_err());
     }
 
-    /// Every listed class.field exists in the game's own dump (names only), when the dump is
-    /// reachable: KMP_DUMP, or the main checkout's dump/ next to the crates folder.
+    /// Every listed class.field exists in the game's own dump with the listed type (names and
+    /// types only), when the dump is reachable: KMP_DUMP, or a dump/ folder in this checkout or
+    /// any folder above it (an agent worktree sits inside the main checkout, which has dump/).
     #[test]
     fn fields_exist_in_dump() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let dump = std::env::var_os("KMP_DUMP").map(std::path::PathBuf::from).unwrap_or_else(|| root.join("dump"));
-        let dir = dump.join("cpp2il-diffable-cs/DiffableCs/Assembly-CSharp");
+        let sub = "cpp2il-diffable-cs/DiffableCs/Assembly-CSharp";
+        let dir = match std::env::var_os("KMP_DUMP") {
+            Some(d) => std::path::PathBuf::from(d).join(sub),
+            None => root
+                .canonicalize()
+                .unwrap_or(root.clone())
+                .ancestors()
+                .map(|a| a.join("dump").join(sub))
+                .find(|d| d.is_dir())
+                .unwrap_or_else(|| root.join("dump").join(sub)),
+        };
         if !dir.is_dir() {
             eprintln!("fields_exist_in_dump: no dump at {} (set KMP_DUMP); skipped", dir.display());
             return;
         }
         let mut missing = Vec::new();
-        for key in ft().fields.keys() {
+        for (key, info) in &ft().fields {
             let (class, field) = key.split_once('.').unwrap();
             let text = std::fs::read_to_string(dir.join(format!("{class}.cs"))).unwrap_or_default();
-            let needle_a = format!(" {field}; //Field offset");
-            if !text.contains(&needle_a) {
+            let needle = format!(" {field}; //Field offset");
+            let Some(line) = text.lines().find(|l| l.contains(&needle)) else {
                 missing.push(key.clone());
+                continue;
+            };
+            let ty_ok = match info.ty {
+                FieldType::Float => line.contains(&format!(" float {field};")),
+                FieldType::Int => line.contains(&format!(" int {field};")),
+                FieldType::Bool => line.contains(&format!(" bool {field};")),
+                FieldType::Ref => true,
+            };
+            if !ty_ok {
+                missing.push(format!("{key} (type differs from fields.txt: {})", line.trim()));
             }
         }
         assert!(missing.is_empty(), "not in the dump: {missing:?}");

@@ -19,7 +19,11 @@
 //! - Skipping an empty screen (no cards, no Greedmark) pays nothing.
 //! - Greed's Wager's dawn payout is one crew Crown screen. A gamble is charged even when the
 //!   pool cannot improve the screen (the host may refuse it first).
-//! - Dawn-triggered bonuses fire once: an unmet condition (a wall lost) consumes them.
+//! - Dawn-triggered bonuses fire once: an unmet condition (a wall lost) consumes them. The
+//!   validator requires `once = true` on a non-`picked` open_screen to match.
+//! - A crew banish takes a kingdom or all-scope writ out of the kingdom pool for every screen
+//!   (players' Crown screens included); a player's banish covers only that player's screens.
+//! - No Greedmark on an opening screen, from a gamble either.
 
 use crate::card::{Action, Card, Effect, Event, GateCond, Scope, Tag, Tier, Who};
 pub use crate::card::{Condition, Deity, DirectorEvent};
@@ -168,6 +172,7 @@ struct Pending {
     event: Event,
     condition: Option<Condition>,
     who: Who,
+    waive_gates: bool,
     owner: Owner,
 }
 
@@ -371,7 +376,7 @@ impl Reign {
                 Some(Condition::NoWallLost) => no_wall_lost,
             };
             if ok {
-                opened.extend(self.open_bonus(p.who, p.owner));
+                opened.extend(self.open_bonus(p.who, p.owner, p.waive_gates));
             }
         }
         opened
@@ -429,14 +434,16 @@ impl Reign {
         ids
     }
 
-    fn open_bonus(&mut self, who: Who, owner: Owner) -> Vec<u32> {
+    /// Bonus Crown screens (quests, Greedmarks). `waive` waives Crown gates on them once;
+    /// without it a screen with no eligible Crown fills with Gems (then Coppers).
+    fn open_bonus(&mut self, who: Who, owner: Owner, waive: bool) -> Vec<u32> {
         let owners: Vec<Owner> = match who {
             Who::Everyone => (0..self.players.len()).map(Owner::Player).collect(),
             Who::Crew => vec![Owner::Crew],
             Who::Picker => vec![owner],
         };
         let draft = self.draft_no;
-        owners.into_iter().map(|o| self.build_screen(o, ScreenTier::Crown, false, true, true, draft)).collect()
+        owners.into_iter().map(|o| self.build_screen(o, ScreenTier::Crown, false, true, waive, draft)).collect()
     }
 
     fn screen_size(&self, owner: Owner) -> usize {
@@ -602,8 +609,11 @@ impl Reign {
         if self.held_ever.contains(&c) {
             return false;
         }
+        // A crew banish removes the writ from the kingdom pool, so a kingdom or all-scope
+        // writ it banished is gone from players' Crown screens too.
+        let kingdom_writ = matches!(card.scope, Scope::Kingdom | Scope::All);
         let banished = match owner {
-            Owner::Player(p) => self.players[p].banished.contains(&c),
+            Owner::Player(p) => self.players[p].banished.contains(&c) || (kingdom_writ && self.kingdom_banished.contains(&c)),
             Owner::Crew => self.kingdom_banished.contains(&c),
         };
         if banished || (self.solo() && card.multiplayer_only) {
@@ -715,7 +725,8 @@ impl Reign {
                 if self.any_crown_eligible(s.owner, s.waive_gates) {
                     s.tier = ScreenTier::Crown;
                     s.greedmark = None;
-                } else if s.greedmark.is_none() {
+                } else if s.greedmark.is_none() && !s.opening {
+                    // Never a Greedmark on an opening screen (AUGMENTS §2.2).
                     s.greedmark = self.draw_greedmark(&s);
                     if let Some(g) = s.greedmark {
                         s.seen.insert(g);
@@ -761,6 +772,8 @@ impl Reign {
             }
         }
         self.screens[si] = s;
+        // A crew banish can also take the writ off players' open Crown screens.
+        self.redraw_unofferable();
         Ok(Cost { coins: 0, gems: self.rules.banish_gems })
     }
 
@@ -773,6 +786,47 @@ impl Reign {
             return Ok(0);
         }
         Ok(self.step.skip_coins())
+    }
+
+    /// Redraws every slot on an open screen whose writ is no longer offerable (taken by a pick,
+    /// excluded by one, or banished from the kingdom pool). Returns (screen id, slot) pairs.
+    fn redraw_unofferable(&mut self) -> Vec<(u32, usize)> {
+        let mut redrawn = Vec::new();
+        for i in 0..self.screens.len() {
+            let mut s = self.screens[i].clone();
+            let mut changed = false;
+            for k in (0..s.offers.len()).rev() {
+                if self.offerable(s.owner, s.offers[k].card) {
+                    continue;
+                }
+                let kind = if s.offers[k].kind == SlotKind::Fill { SlotKind::Pulled } else { s.offers[k].kind };
+                let on: Vec<CardIx> = s.offers.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, o)| o.card).collect();
+                match self.draw_slot(&s, kind, &on) {
+                    Some(o) => {
+                        s.seen.insert(o.card);
+                        s.offers[k] = o;
+                    }
+                    None => {
+                        s.offers.remove(k);
+                    }
+                }
+                redrawn.push((s.id, k));
+                changed = true;
+            }
+            if let Some(g) = s.greedmark {
+                if !self.offerable(s.owner, g) {
+                    s.greedmark = self.draw_greedmark(&s);
+                    if let Some(g) = s.greedmark {
+                        s.seen.insert(g);
+                    }
+                    changed = true;
+                }
+            }
+            if changed {
+                self.screens[i] = s;
+            }
+        }
+        redrawn
     }
 
     /// Takes a writ. A personal writ into a full hand needs `retire` (an index into the hand).
@@ -805,37 +859,7 @@ impl Reign {
         self.screens.remove(si);
 
         // Other open screens: any card no longer offerable (taken, or now excluded) is redrawn.
-        for i in 0..self.screens.len() {
-            let mut s = self.screens[i].clone();
-            let mut changed = false;
-            for k in (0..s.offers.len()).rev() {
-                if self.offerable(s.owner, s.offers[k].card) {
-                    continue;
-                }
-                let kind = if s.offers[k].kind == SlotKind::Fill { SlotKind::Pulled } else { s.offers[k].kind };
-                let on: Vec<CardIx> = s.offers.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, o)| o.card).collect();
-                match self.draw_slot(&s, kind, &on) {
-                    Some(o) => {
-                        s.seen.insert(o.card);
-                        s.offers[k] = o;
-                    }
-                    None => {
-                        s.offers.remove(k);
-                    }
-                }
-                res.redrawn.push((s.id, k));
-                changed = true;
-            }
-            if let Some(g) = s.greedmark {
-                if !self.offerable(s.owner, g) {
-                    s.greedmark = self.draw_greedmark(&s);
-                    changed = true;
-                }
-            }
-            if changed {
-                self.screens[i] = s;
-            }
-        }
+        res.redrawn = self.redraw_unofferable();
 
         // The writ's draft-side effects.
         let effects = self.cards[card].effects.clone();
@@ -843,11 +867,11 @@ impl Reign {
             match e {
                 Effect::Director(d) => res.director.push(d),
                 Effect::OnEvent(o) => {
-                    if let Action::OpenScreen { who, .. } = o.action {
+                    if let Action::OpenScreen { who, waive_gates, .. } = o.action {
                         if o.event == Event::Picked {
-                            res.opened.extend(self.open_bonus(who, owner));
+                            res.opened.extend(self.open_bonus(who, owner, waive_gates));
                         } else {
-                            self.pending.push(Pending { event: o.event, condition: o.condition, who, owner });
+                            self.pending.push(Pending { event: o.event, condition: o.condition, who, waive_gates, owner });
                         }
                     }
                 }
@@ -1164,7 +1188,7 @@ mod tests {
         }
         let mut r = Reign::new(cards, 2, Step::Dusk, 11, Rules::default());
         r.start_island();
-        let a = r.open_bonus(Who::Everyone, Owner::Crew);
+        let a = r.open_bonus(Who::Everyone, Owner::Crew, true);
         assert_eq!(a.len(), 2);
         let s0 = r.screen(a[0]).unwrap().clone();
         let s1 = r.screen(a[1]).unwrap().clone();
@@ -1221,7 +1245,8 @@ mod tests {
         let s = r.screen(id).unwrap();
         assert_eq!(s.tier, ScreenTier::Gem);
         assert!(s.offers.iter().all(|o| r.card(o.card).tier == Tier::Gem));
-        // No Crown eligible: Gem plus a Greedmark.
+        // No Crown eligible: Gem plus a Greedmark (never on an opening, so treat it as a later screen).
+        r.screens.iter_mut().find(|s| s.id == id).unwrap().opening = false;
         r.gamble(id).unwrap();
         let s = r.screen(id).unwrap();
         assert_eq!(s.tier, ScreenTier::Gem);
@@ -1389,5 +1414,110 @@ mod tests {
             let rate = with as f64 / total as f64;
             assert!((lo..hi).contains(&rate), "{step:?}: {rate}");
         }
+    }
+
+    #[test]
+    fn bonus_screen_honours_waive_gates() {
+        let mut crown = mk("cr", Tier::Crown, Scope::Kingdom, &[Banner::Yew]);
+        crown.gate = Some(Gate::parse("yew>=3").unwrap());
+        let mut cards = vec![crown];
+        for i in 0..4 {
+            cards.push(mk(&format!("g{i}"), Tier::Gem, Scope::Kingdom, &[Banner::Camp]));
+        }
+        let mut r = Reign::new(cards, 1, Step::Dusk, 3, Rules::default());
+        r.start_island();
+        let gated = r.open_bonus(Who::Crew, Owner::Crew, false)[0];
+        let s = r.screen(gated).unwrap();
+        assert!(!s.waive_gates);
+        assert!(s.offers.iter().all(|o| o.card != 0), "gate not met and not waived: no Crown");
+        assert_eq!(s.fills(), 3);
+        let waived = r.open_bonus(Who::Crew, Owner::Crew, true)[0];
+        assert!(r.screen(waived).unwrap().offers.iter().any(|o| o.card == 0));
+    }
+
+    #[test]
+    fn gamble_never_adds_a_greedmark_to_an_opening() {
+        let mut cards = wide_pool();
+        cards.push(mk("gm", Tier::Greedmark, Scope::Kingdom, &[]));
+        for seed in 0..40 {
+            let mut r = Reign::new(cards.clone(), 1, Step::Blackwater, seed, Rules::default());
+            r.start_island();
+            let id = r.open_draft()[1];
+            assert!(r.screen(id).unwrap().opening);
+            r.gamble(id).unwrap();
+            r.gamble(id).unwrap();
+            let s = r.screen(id).unwrap();
+            assert_eq!(s.tier, ScreenTier::Gem);
+            assert!(s.greedmark.is_none(), "seed {seed}: Greedmark on an opening");
+        }
+    }
+
+    #[test]
+    fn crew_banish_reaches_players_crown_screens() {
+        let mut cards = vec![
+            mk("cr_a", Tier::Crown, Scope::Kingdom, &[Banner::Yew]),
+            mk("cr_b", Tier::Crown, Scope::Kingdom, &[Banner::Camp]),
+            mk("cr_c", Tier::Crown, Scope::Kingdom, &[Banner::Sheaf]),
+        ];
+        for i in 0..6 {
+            cards.push(mk(&format!("g{i}"), Tier::Gem, Scope::Kingdom, &[Banner::Bastion]));
+        }
+        let mut r = Reign::new(cards, 2, Step::Dusk, 5, Rules::default());
+        r.start_island();
+        let players = r.open_bonus(Who::Everyone, Owner::Crew, true);
+        let crew = r.open_bonus(Who::Crew, Owner::Crew, true)[0];
+        let k = r.screen(crew).unwrap().offers.iter().position(|o| o.card == 0).unwrap();
+        r.banish(crew, k).unwrap();
+        for id in &players {
+            assert!(r.screen(*id).unwrap().offers.iter().all(|o| o.card != 0), "open player screen still shows it");
+        }
+        for o in [Owner::Player(0), Owner::Player(1), Owner::Crew] {
+            assert!(!r.offerable(o, 0), "{o:?}: a crew banish clears the kingdom pool");
+        }
+        // A player's own banish stays theirs.
+        let p0 = players[0];
+        let k = r.screen(p0).unwrap().offers.iter().position(|o| o.card == 1).unwrap();
+        r.banish(p0, k).unwrap();
+        assert!(!r.offerable(Owner::Player(0), 1));
+        assert!(r.offerable(Owner::Player(1), 1) && r.offerable(Owner::Crew, 1));
+    }
+
+    #[test]
+    fn wild_slot_is_unheld_and_pulled_slots_lean_two_to_one() {
+        // Crew holds Yew. Kingdom Coppers: 4 Yew (held), 4 Camp (unheld).
+        let mut cards = vec![mk("held", Tier::Copper, Scope::Kingdom, &[Banner::Yew])];
+        for i in 0..4 {
+            cards.push(mk(&format!("y{i}"), Tier::Copper, Scope::Kingdom, &[Banner::Yew]));
+            cards.push(mk(&format!("c{i}"), Tier::Copper, Scope::Kingdom, &[Banner::Camp]));
+        }
+        let mut r = Reign::new(cards, 1, Step::Dusk, 17, Rules::default());
+        r.start_island();
+        r.kingdom.push(0);
+        r.held_ever.insert(0);
+        let (mut pulled_yew, mut pulled_camp) = (0u32, 0u32);
+        for _ in 0..4000 {
+            let crew = r.open_draft()[1];
+            let s = r.screen(crew).unwrap();
+            if s.tier != ScreenTier::Copper {
+                r.screens.clear();
+                continue; // the pool is all Copper; a Gem screen is all fills
+            }
+            assert_eq!(s.offers.len(), 3);
+            assert_eq!(s.offers.iter().filter(|o| o.kind == SlotKind::Wild).count(), 1);
+            for o in &s.offers {
+                let yew = r.card(o.card).has_banner(Banner::Yew);
+                match o.kind {
+                    SlotKind::Wild => assert!(!yew, "the wild slot is from a Banner the crew does not hold"),
+                    SlotKind::Pulled if yew => pulled_yew += 1,
+                    SlotKind::Pulled => pulled_camp += 1,
+                    SlotKind::Fill => panic!("no fill expected"),
+                }
+            }
+            r.screens.clear();
+        }
+        // Without a wild draw first, pulled odds per card are 2:1; the wild slot already took a
+        // Camp card, so the pulled ratio is above 2 (4 Yew x2 vs 3 Camp x1 on the first pull).
+        let ratio = pulled_yew as f64 / pulled_camp as f64;
+        assert!(ratio > 2.0 && ratio < 3.5, "pulled Yew:Camp = {ratio}");
     }
 }

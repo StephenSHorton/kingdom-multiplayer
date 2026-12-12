@@ -9,6 +9,8 @@ banner = "yew"
 text = "Under a blood moon, every arrow burns."
 set = "launch"
 tags = ["night"]
+# Never offered together with Ashen Vigil (#9, a later writ); the first held keeps the slot (AUGMENTS §2.5).
+excludes = ["ashen_vigil"]
 
 [effect_1]
 verb = "window"
