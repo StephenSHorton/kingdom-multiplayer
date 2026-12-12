@@ -1089,6 +1089,37 @@ unsafe extern "C-unwind" fn h_applyapp(this: Ptr, p1: Ptr, p2: Ptr, a: Ptr, b: P
     }
     let _s = Scope(IN_APPLY.with(|c| c.replace(true)));
     tramp!(T_APPLYAPP, ApplyAppFn)(this, p1, p2, a, b, c, d, e, f, g, h, mi);
+    // ApplyAppearance writes the campaign's (base) type into each new steed right after
+    // Instantiate (live run: the redirected grey warhorse came back as SteedType 7, and the next
+    // save dropped its sidecar entry). A ridden steed made from a template carries the marker
+    // in its name: give it its mod type back.
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let Some(sh) = crate::shared() else { return };
+        let rt = &sh.rt;
+        if !solo(rt) {
+            return;
+        }
+        for p in [p1, p2] {
+            if p.is_null() {
+                continue;
+            }
+            let Some(st) = field_ptr(rt, p, "_steed") else { continue };
+            restamp(rt, st);
+        }
+    }));
+}
+
+/// A steed whose GameObject name carries a loaded mod marker gets the mod's `SteedType` back.
+unsafe fn restamp(rt: &Runtime, steed: Ptr) -> Option<i32> {
+    let name = get_obj(rt, steed, "get_gameObject").and_then(|g| obj_name(rt, g))?;
+    let d = parse_marker(&name).and_then(def_of_id)?;
+    let a = field_addr(rt, steed, "steedType")?;
+    let was = *(a as *const i32);
+    if was != d.mod_type {
+        *(a as *mut i32) = d.mod_type;
+        info!("content: '{name}' type {was} -> {} after ApplyAppearance", d.mod_type);
+    }
+    Some(d.mod_type)
 }
 
 // Campaign arrays are indexed by SteedType, and the getters have no bound check: a mod type
