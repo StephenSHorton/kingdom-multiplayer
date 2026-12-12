@@ -1,0 +1,17 @@
+# Frame map of the vanilla warhorse body (player_warhorse, oak and birch): distinct drawings per
+# state on a 64x64 canvas, pivot (0.5, 0). Numbers from the asset census in research/SPRITES.md
+# section 3.1 and research/SPRITES-ASSETS.md section 4 (names and numbers only, no art).
+# Decision 19 keeps this body vanilla for the first steeds; the map is for a future new body
+# and for gen_steed_sheet.py's template.
+
+[frame_map]
+name = "warhorse"
+canvas = [64, 64]
+pivot = [32, 0]
+
+[frame_map.rows]
+idle = 15
+walk = 8
+eat = 14
+gallop = 12
+rearing = 13

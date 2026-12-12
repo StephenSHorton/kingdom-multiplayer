@@ -1,0 +1,18 @@
+# Chain-gun bullet: a reskinned Arrow clone from its own synced pool (ECOSYSTEM mod 4).
+# Placeholder numbers, not balanced.
+
+[entry]
+key = "chaingun_bullet"
+type = "projectile"
+name = "Chain-gun bullet"
+
+[base]
+# arrow (one rotated sprite, 8x4 class) or fire_arrow (own 4-key loop).
+prefab = "arrow"
+
+[look]
+sprite = "src/chaingun_bullet.toml"
+
+[stats]
+hit_damage = 1
+can_bounce = false

@@ -1,0 +1,20 @@
+# Mint spec source for the chain-gun bullet. Placeholder: canvas and timing only.
+# Cloned from the vanilla Arrow, so the donor sets canvas class and pivot (SPRITES.md section 4).
+
+[asset]
+id = "chaingun_bullet"
+kind = "projectile"
+ppu = 32
+donor = "arrow"
+canvas = [8, 4]
+pivot = [4, 2]
+
+[runtime]
+recolour = "off"
+
+[sequence.fly]
+loop = true
+tick_hz = 12
+length_ticks = 12
+keys = [0]
+emit = [""]
