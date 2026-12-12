@@ -199,16 +199,16 @@ Stephen 2026-12-12 (ECOSYSTEM §5 Q3): a joiner gets the host's `client_required
 
 Code: `crates/kmp-loader/src/steeds.rs`, with the active set, templates and hooks in `content.rs`, per-steed weapon layers in `layer.rs`.
 
-- **Who may have one.** Alone: every loaded entry. In a kmp session: entries of `client_required` packs only, because every peer has those. In the game's own Steam co-op without a kmp session: none, the base steed is used.
+- **Who may have one.** Alone: every loaded entry. A host already on a steed of a `host_only` / `local_only` pack keeps it on its own screen; the others see its base (or the game's stand-in where the biome lacks it). In a kmp session: entries of `client_required` packs only, because every peer has those. In the game's own Steam co-op without a kmp session: none, the base steed is used.
 - **One table, from the host.** The host publishes per player slot what that monarch rides in its game: the steed's `pack/key` name (or the vanilla type), and its net id. MOD_RELIABLE, id `content`, sent whenever it changes or a peer joins. Numbers of pack types never travel in it.
 - **Clients follow it.** A monarch here that rides something else (its own, the host's, or a puppet) gets a new steed made from the pack's template, registered under the host's net id, mounted with the game's own `Player.Ride`. A steed never seen here is made at once; if the host's steed already exists here the mismatch must last 0.4 s first, because then the game's own message may still be on its way. Vanilla steeds are left to the game unless the host changed that slot's steed in this session, or a pack steed shows in its place.
 - **Clones.** P3+ on the host (Pk) and puppets on clients start on a copy of their source's steed. That steed is taken away before the mount (the game's dismount throws on it), and a new Pk copied from a P2 on a pack steed starts on the default horse.
-- **Steeds nobody rides.** When a player pays for another steed, the pack steed stays in the world as a vanilla one does. The game syncs it itself, also to a late joiner (the name marker makes it the pack steed there). The host lists them too, and a client that lacks one for 4 s makes it.
+- **Steeds nobody rides.** When a player pays for another steed, the pack steed stays in the world as a vanilla one does. The game syncs it itself, also to a late joiner (the name marker makes it the pack steed there). The host lists them too, and a client that lacks one for 4 s makes it. A steed under a monarch nobody plays now (player 2 after leaving) is hidden with it and not listed.
 - **Net ids.** 100 + index * 12 + slot of the rider. A steed keeps its id when someone else mounts it; a taken id falls to the first free one of its twelve.
 - **Leave and rejoin.** P2's steed stays on the host as in the base game. A P3+ player's pack steed is remembered by player name until the session ends and given back on a rejoin, in any slot.
-- **Saves.** The host's sidecar also records player 2's pack steed (P3+ have no campaign record). Two players on steeds of one base share that base's single campaign record; the sidecar settles who rode what on the next load.
+- **Saves.** The host's sidecar also records player 2's pack steed (P3+ have no campaign record). A change waits for the game's next save, also when player 2 leaves before it. Two players on steeds of one base share that base's single campaign record; the sidecar settles who rode what on the next load.
 - **Weapon layer.** Drawn on every player's steed, on every screen. `content.layer` drives the local monarch's; the others play `rest` until mod 4 sends states.
-- **Loading screen.** Riders show their pack steed (its template goes in as the game's override steed) once this game has the host's table.
+- **Loading screen.** Riders show their pack steed (its template goes in as the game's override steed) once this game has the host's table, which wins over the campaign's steed type. The weapon layer is not drawn there.
 - ctl: `debug.grant_steed {type, slot}` on the host; `content.packs` `co_op` (steeds as shown here, the host's table, swaps, errors).
 
 ## 10. Open
