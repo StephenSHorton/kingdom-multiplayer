@@ -708,6 +708,10 @@ unsafe fn on_created(this: Ptr, idx: i32, chal: i32, made: Ptr, before: Vec<usiz
         info!("sidecar: CreateNewCampaign({idx}, {chal}) ignored: {why}");
         return;
     }
+    if wiping() {
+        info!("sidecar: CreateNewCampaign({idx}, {chal}) ignored: inside delete everything");
+        return;
+    }
     let tag = save_tag(rt);
     let after = slot_ptrs(rt);
     let (name, slot) = match created_slot(&before, &after, made as usize, chal) {
@@ -842,27 +846,26 @@ unsafe extern "C-unwind" fn h_delete(idx: i32, cb: Ptr, mi: *const c_void) {
     let _ = catch_unwind(std::panic::AssertUnwindSafe(|| on_delete_called(idx, before, "TryDeleteCampaignAsync")));
 }
 
-static T_DEL_CAMPAIGN_CO: AtomicUsize = AtomicUsize::new(0);
-static T_DEL_CHALLENGE_CO: AtomicUsize = AtomicUsize::new(0);
-type CoIntFn = unsafe extern "C-unwind" fn(i32, usize, *const c_void) -> Ptr;
-static T_DEL_ALL_CO: AtomicUsize = AtomicUsize::new(0);
-type CoFn = unsafe extern "C-unwind" fn(usize, *const c_void) -> Ptr;
+static T_MN_DEL_ALL: AtomicUsize = AtomicUsize::new(0);
+static T_MN_DEL_CAMPAIGN: AtomicUsize = AtomicUsize::new(0);
+static T_MN_DEL_CHALLENGE: AtomicUsize = AtomicUsize::new(0);
+type MoveNextFn = unsafe extern "C-unwind" fn(Ptr, *const c_void) -> u8;
 static T_DEL_CHALLENGE: AtomicUsize = AtomicUsize::new(0);
 type DelChallengeFn = unsafe extern "C-unwind" fn(i32, *const c_void);
 
-/// `GlobalSaveData._TryDeleteCampaign(campaignIndex, return)` (static coroutine factory, used
-/// through the `TryDeleteCampaign` callable by `ProgramDirector._Run`, e.g. a never-played new
-/// campaign at boot): the delete happens later inside the coroutine, which saves afterwards, so
-/// it is checked by object after the next game save (the pending path).
-unsafe extern "C-unwind" fn h_del_campaign_co(idx: i32, ret: usize, mi: *const c_void) -> Ptr {
-    let before = catch_unwind(|| crate::shared().map(|sh| slot_ptrs(&sh.rt)).unwrap_or_default()).unwrap_or_default();
-    let r = std::mem::transmute::<usize, CoIntFn>(T_DEL_CAMPAIGN_CO.load(Ordering::Acquire))(idx, ret, mi);
-    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| on_delete_called(idx, before, "_TryDeleteCampaign")));
-    r
+// The three delete coroutines (`_TryDelete`, `_TryDeleteCampaign`, `_TryDeleteChallenge`) are
+// hooked at their iterator's `MoveNext`, not at the static factory: the factories run once at
+// every boot without deleting anything (seen live: run-1797087793 logged all three while
+// loading a normal save; the game's coroutine wrappers build an iterator up front). A delete is
+// taken as real on the iterator's FIRST step (`<>1__state` 0 before the call).
+
+/// `<>1__state` of a compiler-made iterator (offset 0x10 on all three, dump) and an int field.
+unsafe fn iter_state(rt: &Runtime, it: Ptr) -> Option<i32> {
+    rt.get_field::<i32>(it, "<>1__state")
 }
 
-/// A challenge campaign is deleted (`_TryDeleteChallenge` coroutine factory: the challenge menu's
-/// abandon and `ProgramDirector._Run`; `DeleteChallenge`): its record `p<tag>-x<id>` and files go.
+/// A challenge campaign is deleted (`_TryDeleteChallenge` running: the challenge menu's abandon
+/// and `ProgramDirector._Run`; `DeleteChallenge`): its record `p<tag>-x<id>` and files go.
 unsafe fn on_challenge_deleted(chal: i32, via: &'static str) {
     let Some(sh) = crate::shared() else { return };
     let rt = &sh.rt;
@@ -881,10 +884,59 @@ unsafe fn on_challenge_deleted(chal: i32, via: &'static str) {
     });
 }
 
-unsafe extern "C-unwind" fn h_del_challenge_co(chal: i32, ret: usize, mi: *const c_void) -> Ptr {
-    let r = std::mem::transmute::<usize, CoIntFn>(T_DEL_CHALLENGE_CO.load(Ordering::Acquire))(chal, ret, mi);
-    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| on_challenge_deleted(chal, "_TryDeleteChallenge")));
+/// `GlobalSaveData+<_TryDeleteCampaign>d__94.MoveNext` (used through the `TryDeleteCampaign`
+/// callable by `ProgramDirector._Run`, not by the save-slots menu): on the first step the delete
+/// of `campaignIndex` is registered as pending with the slots before it; the coroutine removes
+/// the campaign and saves, and the pending delete is applied by object (after this step, or
+/// after the save inside it).
+unsafe extern "C-unwind" fn h_mn_del_campaign(it: Ptr, mi: *const c_void) -> u8 {
+    let first = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let sh = crate::shared()?;
+        let rt = &sh.rt;
+        if iter_state(rt, it)? != 0 {
+            return None;
+        }
+        let idx = rt.get_field::<i32>(it, "campaignIndex")?;
+        let gsd = loaded_save(rt)?;
+        if let Some(why) = ignore_save_call(rt, gsd) {
+            info!("sidecar: _TryDeleteCampaign({idx}) ignored: {why}");
+            return None;
+        }
+        let before = slot_ptrs(rt);
+        let tag = save_tag(rt);
+        with_ident(|id| {
+            id.event("delete requested", Json::obj().with("slot", slot_name(&tag, None, idx)).with("idx", idx).with("via", "_TryDeleteCampaign").with("note", "coroutine started; applied once the campaign leaves the list"));
+            id.pending.retain(|p| p.idx != idx);
+            id.pending.push(PendingDelete { idx, before, ms: now_ms() });
+        });
+        Some(())
+    }))
+    .ok()
+    .flatten()
+    .is_some();
+    let r = std::mem::transmute::<usize, MoveNextFn>(T_MN_DEL_CAMPAIGN.load(Ordering::Acquire))(it, mi);
+    if first || r == 0 {
+        let _ = catch_unwind(|| {
+            if let Some(sh) = crate::shared() {
+                check_pending(&sh.rt);
+            }
+        });
+    }
     r
+}
+
+/// `GlobalSaveData+<_TryDeleteChallenge>d__97.MoveNext`: first step = the challenge is deleted.
+unsafe extern "C-unwind" fn h_mn_del_challenge(it: Ptr, mi: *const c_void) -> u8 {
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(sh) = crate::shared() else { return };
+        let rt = &sh.rt;
+        if iter_state(rt, it) == Some(0) {
+            if let Some(chal) = rt.get_field::<i32>(it, "challengeID") {
+                on_challenge_deleted(chal, "_TryDeleteChallenge");
+            }
+        }
+    }));
+    std::mem::transmute::<usize, MoveNextFn>(T_MN_DEL_CHALLENGE.load(Ordering::Acquire))(it, mi)
 }
 
 unsafe extern "C-unwind" fn h_del_challenge(chal: i32, mi: *const c_void) {
@@ -892,16 +944,43 @@ unsafe extern "C-unwind" fn h_del_challenge(chal: i32, mi: *const c_void) {
     let _ = catch_unwind(std::panic::AssertUnwindSafe(|| on_challenge_deleted(chal, "DeleteChallenge")));
 }
 
-/// `GlobalSaveData._TryDelete(return)` (static coroutine factory behind the `TryDelete` callable):
-/// "delete everything", reached from `ProgramDirector._Run` when the global save is corrupted or
-/// the player answers the invalid-version prompt with delete. The coroutine makes a fresh global
-/// save with one new campaign (`CreateNewCampaign` mints its id afterwards); every record and file
-/// of this save folder goes now.
-unsafe extern "C-unwind" fn h_del_all_co(ret: usize, mi: *const c_void) -> Ptr {
-    let r = std::mem::transmute::<usize, CoFn>(T_DEL_ALL_CO.load(Ordering::Acquire))(ret, mi);
+/// `GlobalSaveData+<_TryDelete>d__100.MoveNext` (behind the `TryDelete` callable): "delete
+/// everything", reached from `ProgramDirector._Run` when the global save is corrupted or the
+/// player answers the invalid-version prompt with delete. The coroutine makes a fresh global save
+/// with one new campaign (`CreateNewCampaign` mints its id later). On its first step every record
+/// and file of this save folder goes.
+static WIPE_SINCE: AtomicU64 = AtomicU64::new(0);
+
+/// True while a "delete everything" coroutine runs (at most 2 min): its loop calls
+/// `CreateNewCampaign` for every slot index up to the old count (seen live, run-1797089266: ten
+/// creates for slots 0..9 while the finished save holds one campaign), which must not mint ids.
+fn wiping() -> bool {
+    let t = WIPE_SINCE.load(Ordering::Relaxed);
+    t != 0 && now_ms().saturating_sub(t) < 120_000
+}
+
+unsafe extern "C-unwind" fn h_mn_del_all(it: Ptr, mi: *const c_void) -> u8 {
+    let r = h_mn_del_all_inner(it, mi);
+    if r == 0 && WIPE_SINCE.swap(0, Ordering::Relaxed) != 0 {
+        // Finished: drop whatever records slipped in during the run (none expected); the one
+        // campaign the fresh save holds gets its id at first sight, like any new game.
+        let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Some(sh) = crate::shared() else { return };
+            let tag = save_tag(&sh.rt);
+            let root = root();
+            with_ident(|id| wipe_tag(id, &root, &tag, "_TryDelete finished"));
+        }));
+    }
+    r
+}
+
+unsafe fn h_mn_del_all_inner(it: Ptr, mi: *const c_void) -> u8 {
     let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
         let Some(sh) = crate::shared() else { return };
         let rt = &sh.rt;
+        if iter_state(rt, it) != Some(0) {
+            return;
+        }
         if crate::coop::is_client(rt) {
             info!("sidecar: _TryDelete ignored: co-op client");
             return;
@@ -909,8 +988,9 @@ unsafe extern "C-unwind" fn h_del_all_co(ret: usize, mi: *const c_void) -> Ptr {
         let tag = save_tag(rt);
         let root = root();
         with_ident(|id| wipe_tag(id, &root, &tag, "_TryDelete (delete everything)"));
+        WIPE_SINCE.store(now_ms().max(1), Ordering::Relaxed);
     }));
-    r
+    std::mem::transmute::<usize, MoveNextFn>(T_MN_DEL_ALL.load(Ordering::Acquire))(it, mi)
 }
 
 /// Owner id of the core's own hook links.
@@ -938,10 +1018,7 @@ pub unsafe fn install(rt: &Runtime) -> usize {
     for (m, argc, h, slot) in [
         ("CreateNewCampaign", 2, h_create as *const () as usize, &T_CREATE),
         ("TryDeleteCampaignAsync", 2, h_delete as *const () as usize, &T_DELETE),
-        ("_TryDeleteCampaign", 2, h_del_campaign_co as *const () as usize, &T_DEL_CAMPAIGN_CO),
-        ("_TryDeleteChallenge", 2, h_del_challenge_co as *const () as usize, &T_DEL_CHALLENGE_CO),
         ("DeleteChallenge", 1, h_del_challenge as *const () as usize, &T_DEL_CHALLENGE),
-        ("_TryDelete", 1, h_del_all_co as *const () as usize, &T_DEL_ALL_CO),
     ] {
         let p = rt.class(crate::coop::ACS, "", "GlobalSaveData").and_then(|k| rt.method(k, m, argc)).and_then(|mi| rt.method_pointer(mi)).filter(|p| rt.in_module(*p));
         match p {
@@ -953,6 +1030,24 @@ pub unsafe fn install(rt: &Runtime) -> usize {
                 Err(e) => error!("sidecar: cannot hook GlobalSaveData.{m}: {e}"),
             },
             None => warn!("sidecar: GlobalSaveData.{m}/{argc} not found (campaign ids then come from first sight only)"),
+        }
+    }
+    let gsd = rt.class(crate::coop::ACS, "", "GlobalSaveData");
+    for (prefix, h, slot) in [
+        ("<_TryDelete>d__", h_mn_del_all as *const () as usize, &T_MN_DEL_ALL),
+        ("<_TryDeleteCampaign>d__", h_mn_del_campaign as *const () as usize, &T_MN_DEL_CAMPAIGN),
+        ("<_TryDeleteChallenge>d__", h_mn_del_challenge as *const () as usize, &T_MN_DEL_CHALLENGE),
+    ] {
+        let p = gsd.and_then(|k| rt.nested_class(k, prefix)).and_then(|k| rt.method(k, "MoveNext", 0)).and_then(|mi| rt.method_pointer(mi)).filter(|p| rt.in_module(*p));
+        match p {
+            Some(p) => match crate::detour::hook(p, OWNER, h, slot) {
+                Ok(hk) => {
+                    n += 1;
+                    info!("sidecar: hooked GlobalSaveData+{prefix}*.MoveNext at GameAssembly+0x{:X} (stole {})", p - rt.base, hk.stolen);
+                }
+                Err(e) => error!("sidecar: cannot hook GlobalSaveData+{prefix}*.MoveNext: {e}"),
+            },
+            None => warn!("sidecar: GlobalSaveData+{prefix}*.MoveNext not found"),
         }
     }
     HOOKS.store(n, Ordering::Relaxed);
