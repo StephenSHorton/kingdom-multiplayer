@@ -351,6 +351,9 @@ method opt UnityEngine.CoreModule.dll UnityEngine Transform get_position 0
 method opt UnityEngine.CoreModule.dll UnityEngine Sprite get_rect 0
 method opt UnityEngine.CoreModule.dll UnityEngine Camera get_targetTexture 0
 method opt UnityEngine.CoreModule.dll UnityEngine Resources Load 1
+# counter icons: idle frames by name (Resources.FindObjectsOfTypeAll(Sprite) + Object.name)
+method opt UnityEngine.CoreModule.dll UnityEngine Resources FindObjectsOfTypeAll 1
+method opt UnityEngine.CoreModule.dll UnityEngine Object get_name 0
 # --- debug mod (debug.rs, ECOSYSTEM 1c)
 class  opt Assembly-CSharp.dll - DebugTools
 method opt Assembly-CSharp.dll - DebugTools SpawnPrefab 5

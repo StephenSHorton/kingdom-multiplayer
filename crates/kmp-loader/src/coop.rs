@@ -152,7 +152,8 @@ pub(crate) fn identity() -> Option<Identity> {
     let sha = crate::build_sha()?;
     let h = sha_bytes(&sha)?;
     let name = crate::testmode::resolved().map(|p| p.name.clone()).unwrap_or_else(|| "kmp".into());
-    Some(Identity::new(h, crate::VERSION, &name))
+    // R7: the mods this game runs go in HELLO / WELCOME (kept for the logs and `mods`).
+    Some(Identity::new(h, crate::VERSION, &name).with_mods(crate::modnet::set_mine()))
 }
 
 fn sha_bytes(sha: &str) -> Option<[u8; 32]> {
@@ -211,9 +212,12 @@ fn pump_session(n: &mut Net) {
             let evs = h.tick(now);
             for e in evs {
                 match e {
-                    HostEvent::PeerJoined { peer, name, mod_version } => {
+                    HostEvent::PeerJoined { peer, name, mod_version, mods } => {
                         n.peers_seen.insert(peer, name.clone());
                         push_event(n, format!("peer {peer} joined ({name}, mod {mod_version})"));
+                        // R7: logged and shown, never refused (the mismatch policy is open).
+                        let line = crate::modnet::on_peer_joined(peer, &name, &mods);
+                        push_event(n, line);
                     }
                     HostEvent::PeerLeft { peer, reason } => {
                         // The game-side teardown runs on the main thread (nplayer process_leaves);
@@ -223,6 +227,7 @@ fn pump_session(n: &mut Net) {
                             n.accepted.remove(&peer);
                         }
                         n.inbox.retain(|(from, _, _)| peer_of(*from) != Some(peer));
+                        crate::modnet::on_peer_left(peer);
                         push_event(n, format!("peer {peer} left (slot {slot:?}): {reason:?}"));
                     }
                     HostEvent::Message { from, kind, payload } if kind == kmp_net::kind::GAME && !payload.is_empty() => {
@@ -272,6 +277,7 @@ fn pump_session(n: &mut Net) {
                         }
                         n.inbox.push_back((fake_user(from), ch, data));
                     }
+                    HostEvent::Message { from, kind, payload } if kind == kmp_net::kind::MOD_RELIABLE || kind == kmp_net::kind::MOD_STATE => crate::modnet::on_message(from, kind, &payload),
                     HostEvent::Message { from, kind, .. } => push_event(n, format!("peer {from}: unexpected kind {kind}")),
                     HostEvent::HandshakeRejected { conn, reason } => push_event(n, format!("handshake rejected conn {conn}: {reason:?}")),
                     HostEvent::Violation { peer, violation } => {
@@ -285,11 +291,13 @@ fn pump_session(n: &mut Net) {
             let evs = c.tick(now);
             for e in evs {
                 match e {
-                    ClientEvent::Welcomed { peer, session, max_peers, .. } => {
+                    ClientEvent::Welcomed { peer, session, max_peers, host_mods, .. } => {
                         n.welcomed = true;
                         n.my_peer = peer;
                         n.need_go = max_peers > 2;
                         push_event(n, format!("welcomed as peer {peer} (session {session:016x}, max {max_peers})"));
+                        let line = crate::modnet::on_welcomed(&host_mods);
+                        push_event(n, line);
                     }
                     ClientEvent::Rejected(r) => push_event(n, format!("rejected: {r:?}")),
                     ClientEvent::PeerJoined(p) => push_event(n, format!("peer joined: {p:?}")),
@@ -308,6 +316,7 @@ fn pump_session(n: &mut Net) {
                         capture(false, from, ch, &data, "");
                         n.inbox.push_back((from, ch, data));
                     }
+                    ClientEvent::Message { origin, kind, payload } if kind == kmp_net::kind::MOD_RELIABLE || kind == kmp_net::kind::MOD_STATE => crate::modnet::on_message(origin, kind, &payload),
                     ClientEvent::Message { kind, .. } => push_event(n, format!("unexpected kind {kind}")),
                     ClientEvent::Violation(v) => {
                         n.stats.violations += 1;
@@ -1323,6 +1332,7 @@ fn cmd_invoke(req: &Json) -> Json {
 /// The kmp session was closed (client `leave`): the wrapper hooks go back to pass-through.
 pub(crate) fn session_closed() {
     ACTIVE.store(false, Ordering::Release);
+    crate::modnet::reset();
     CLIENT.store(false, Ordering::Release);
     // The host's routing flags are cleared by the leave path only after our own "peer left"
     // event; a session ended any other way (the game's heartbeat timeout -> LeaveLobby) left them
@@ -1339,6 +1349,7 @@ pub(crate) fn lobby_entered() -> bool {
 
 pub(crate) fn start_session(sess: Sess, port: u16) {
     LOBBY_ENTERED.store(false, Ordering::Release);
+    crate::modnet::reset();
     CLIENT.store(matches!(sess, Sess::Client(_)), Ordering::Release);
     let mut g = lock(&NET);
     *g = Some(Net {
@@ -2021,6 +2032,9 @@ pub unsafe fn status_json(rt: &Runtime) -> Json {
         j.set("my_slot", n.np.my_slot.map(|s| s as i32));
         j.set("kmp_violations", n.stats.violations);
     }
+    drop(g);
+    // R7: which mods each peer runs (host) or the host runs (client), with the differences.
+    j.set("mods", crate::modnet::status_json());
     j
 }
 

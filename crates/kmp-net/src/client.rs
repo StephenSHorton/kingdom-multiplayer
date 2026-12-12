@@ -5,11 +5,12 @@ use crate::limits::{channel, Reliability, SendError};
 use crate::session::{LeaveReason, SessionConfig, SessionError};
 use crate::transport::{ConnId, Transport, TransportEvent};
 use crate::validate::{PeerValidator, SeqOut, Verdict, Violation};
-use crate::wire::{self, kind, Hello, PeerEntry, PeerId, Reject, RejectReason, Welcome};
+use crate::wire::{self, kind, Hello, ModList, PeerEntry, PeerId, Reject, RejectReason, Welcome};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientEvent {
-    Welcomed { peer: PeerId, session: u64, max_peers: u16, peers: Vec<PeerEntry> },
+    /// `host_mods`: what the host says it runs (PROTO 3).
+    Welcomed { peer: PeerId, session: u64, max_peers: u16, peers: Vec<PeerEntry>, host_mods: ModList },
     Rejected(Reject),
     PeerJoined(PeerEntry),
     PeerLeft(PeerId),
@@ -51,6 +52,8 @@ pub struct ClientSession<T: Transport> {
     /// Everyone in the session as the host announced it (host included), and its cap.
     roster: Vec<PeerEntry>,
     max_peers: u16,
+    /// The host's mods from WELCOME.
+    host_mods: ModList,
 }
 
 /// Bound on messages held before WELCOME.
@@ -62,7 +65,7 @@ impl<T: Transport> ClientSession<T> {
     pub fn connect(mut transport: T, addr: T::Addr, cfg: SessionConfig, now_ms: u64) -> Result<Self, SendError> {
         let host = transport.connect(addr, now_ms)?;
         let id = &cfg.identity;
-        let hello = Hello { proto: id.proto, game_build_hash: id.game_build_hash, mod_version: id.mod_version.clone(), name: id.name.clone() };
+        let hello = Hello { proto: id.proto, game_build_hash: id.game_build_hash, mod_version: id.mod_version.clone(), name: id.name.clone(), mods: id.mods.clone() };
         let mut seq_out = SeqOut::default();
         let seq = seq_out.next(channel::CONTROL, Reliability::ReliableOrdered);
         transport.send(host, channel::CONTROL, Reliability::ReliableOrdered, &wire::encode(kind::HELLO, 0, 0, seq, &hello.encode()))?;
@@ -87,6 +90,7 @@ impl<T: Transport> ClientSession<T> {
             leave_reason: None,
             roster: Vec::new(),
             max_peers: 0,
+            host_mods: ModList::default(),
         })
     }
 
@@ -150,6 +154,11 @@ impl<T: Transport> ClientSession<T> {
         (&self.roster, self.max_peers)
     }
 
+    /// The mods the host said it runs (empty before WELCOME).
+    pub fn host_mods(&self) -> &ModList {
+        &self.host_mods
+    }
+
     /// Why the session ended: rejected (with the host's reason), timed out, transport loss.
     pub fn leave_reason(&self) -> Option<LeaveReason> {
         self.leave_reason
@@ -199,7 +208,8 @@ impl<T: Transport> ClientSession<T> {
                         self.val.accept_hello();
                         self.roster = w.peers.clone();
                         self.max_peers = w.max_peers;
-                        self.events.push(ClientEvent::Welcomed { peer: w.peer, session: w.session, max_peers: w.max_peers, peers: w.peers });
+                        self.host_mods = w.host_mods.clone();
+                        self.events.push(ClientEvent::Welcomed { peer: w.peer, session: w.session, max_peers: w.max_peers, peers: w.peers, host_mods: w.host_mods });
                         // Replay what overtook WELCOME, in arrival order (per channel order holds).
                         let early = std::mem::take(&mut self.early);
                         self.early_bytes = 0;

@@ -74,6 +74,24 @@ pub fn match_hashes(ga: &str, md: &str) -> Option<Build> {
 /// SHA-256 of a file as lowercase hex, via Windows CNG (no hashing crate).
 pub fn sha256_file(path: &std::path::Path) -> Result<String, String> {
     let mut f = std::fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    let mut buf = vec![0u8; 1 << 20];
+    let out = sha256_stream(|push| loop {
+        match f.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => push(&buf[..n])?,
+            Err(e) => return Err(format!("read: {e}")),
+        }
+    })?;
+    Ok(out.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// SHA-256 of bytes in memory (the handshake's mods hash), via Windows CNG.
+pub fn sha256_bytes(data: &[u8]) -> Result<[u8; 32], String> {
+    sha256_stream(|push| push(data))
+}
+
+/// SHA-256 over every chunk `feed` pushes.
+fn sha256_stream(feed: impl FnOnce(&mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String>) -> Result<[u8; 32], String> {
     unsafe {
         let mut alg: HANDLE = std::ptr::null_mut();
         let st = BCryptOpenAlgorithmProvider(&mut alg, wide("SHA256").as_ptr(), std::ptr::null(), 0);
@@ -86,24 +104,14 @@ pub fn sha256_file(path: &std::path::Path) -> Result<String, String> {
             BCryptCloseAlgorithmProvider(alg, 0);
             return Err(format!("BCryptCreateHash 0x{st:X}"));
         }
-        let mut buf = vec![0u8; 1 << 20];
-        let mut res = Ok(());
-        loop {
-            match f.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    let st = BCryptHashData(h, buf.as_ptr(), n as u32, 0);
-                    if st != 0 {
-                        res = Err(format!("BCryptHashData 0x{st:X}"));
-                        break;
-                    }
-                }
-                Err(e) => {
-                    res = Err(format!("read: {e}"));
-                    break;
-                }
+        let mut res = feed(&mut |chunk: &[u8]| {
+            let st = BCryptHashData(h, chunk.as_ptr(), chunk.len() as u32, 0);
+            if st != 0 {
+                Err(format!("BCryptHashData 0x{st:X}"))
+            } else {
+                Ok(())
             }
-        }
+        });
         let mut out = [0u8; 32];
         if res.is_ok() {
             let st = BCryptFinishHash(h, out.as_mut_ptr(), 32, 0);
@@ -113,7 +121,7 @@ pub fn sha256_file(path: &std::path::Path) -> Result<String, String> {
         }
         BCryptDestroyHash(h);
         BCryptCloseAlgorithmProvider(alg, 0);
-        res.map(|_| out.iter().map(|b| format!("{b:02x}")).collect())
+        res.map(|_| out)
     }
 }
 
@@ -127,6 +135,14 @@ mod tests {
         assert!(!b.is_empty());
         assert!(r.iter().all(|x| b.iter().any(|y| y.label == x.label)));
         assert!(b.iter().all(|x| x.sha_assembly.len() == 64 && x.sha_metadata.len() == 64));
+    }
+
+    #[test]
+    fn sha256_bytes_known_vector() {
+        let h = sha256_bytes(b"abc").unwrap();
+        assert_eq!(h.iter().map(|b| format!("{b:02x}")).collect::<String>(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let e = sha256_bytes(b"").unwrap();
+        assert_eq!(e[0], 0xe3);
     }
 
     #[test]

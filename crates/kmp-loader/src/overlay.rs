@@ -492,6 +492,19 @@ pub unsafe fn not_playable_reason(rt: &Runtime) -> Option<String> {
 
 /// Bounding box (x, y, w, h; y up from the bottom) of the texels with alpha >= 0.5 in a
 /// `w` x `h` image read through `alpha(x, y)`. None when nothing is opaque.
+/// `b` (x, y, w, h with y counted from the bottom, as texture rows are) limited to its bottom
+/// `max_h` rows, sides re-trimmed to the opaque texels left. `max_h` <= 0 or a box that already
+/// fits: unchanged. `w` is the alpha grid's width.
+pub fn cap_height(b: [i32; 4], max_h: i32, alpha: impl Fn(i32, i32) -> f32, w: i32) -> [i32; 4] {
+    if max_h <= 0 || b[3] <= max_h {
+        return b;
+    }
+    match opaque_box(w, max_h, |x, y| alpha(x, b[1] + y)) {
+        Some(s) => [s[0], b[1] + s[1], s[2], s[3]],
+        None => [b[0], b[1], b[2], max_h],
+    }
+}
+
 pub fn opaque_box(w: i32, h: i32, alpha: impl Fn(i32, i32) -> f32) -> Option<[i32; 4]> {
     let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, -1, -1);
     for y in 0..h {
@@ -565,7 +578,9 @@ unsafe fn read_alpha(rt: &Runtime, tex: Ptr, rect: [i32; 4]) -> Result<Vec<f32>,
 
 /// A sprite of the same texture cut down to its opaque texels (one-time GPU read). Returns the
 /// new sprite (kept from unloading; the caller holds a handle) and the crop inside the sprite.
-pub unsafe fn crop_to_pixels(rt: &Runtime, sprite: Ptr) -> Result<(Ptr, [i32; 4]), String> {
+/// `max_h` > 0 keeps at most that many rows from the bottom of the drawn pixels (the feet), and
+/// re-trims the sides to what is left; 0 keeps everything.
+pub unsafe fn crop_to_pixels(rt: &Runtime, sprite: Ptr, max_h: i32) -> Result<(Ptr, [i32; 4]), String> {
     let tex = get_obj(rt, sprite, "get_texture").ok_or("sprite texture")?;
     if get::<i32>(rt, sprite, "get_packingRotation").unwrap_or(0) != 0 {
         return Err("rotated in its atlas".into());
@@ -577,6 +592,7 @@ pub unsafe fn crop_to_pixels(rt: &Runtime, sprite: Ptr) -> Result<(Ptr, [i32; 4]
     }
     let a = read_alpha(rt, tex, r)?;
     let b = opaque_box(r[2], r[3], |x, y| a[(y * r[2] + x) as usize]).ok_or("no opaque texel read back")?;
+    let b = cap_height(b, max_h, |x, y| a[(y * r[2] + x) as usize], r[2]);
     let ppu = get::<f32>(rt, sprite, "get_pixelsPerUnit").ok_or("ppu")?;
     let sk = rt.class(CORE, "UnityEngine", "Sprite").ok_or("Sprite class")?;
     let create = rt.methods_named(sk, "Create", 6).into_iter().next().ok_or("Sprite.Create/6")?;
@@ -1061,6 +1077,26 @@ mod tests {
         assert_eq!(opaque_box(6, 4, img), Some([1, 1, 4, 2]));
         assert_eq!(opaque_box(6, 4, |_, _| 0.0), None);
         assert_eq!(opaque_box(3, 2, |_, _| 1.0), Some([0, 0, 3, 2]));
+    }
+
+    #[test]
+    fn cap_height_keeps_the_feet_and_retrims_the_sides() {
+        // A pikeman-like frame, rows counted from the bottom: body x 2..6 on rows 1..10, a pike
+        // at x 8 on rows 1..30.
+        let img = |x: i32, y: i32| if ((2..=6).contains(&x) && (1..=10).contains(&y)) || (x == 8 && (1..=30).contains(&y)) { 1.0 } else { 0.0 };
+        let b = opaque_box(12, 32, img).unwrap();
+        assert_eq!(b, [2, 1, 7, 30]);
+        // Capped at 12 rows: bottom rows 1..12 stay, pike and body both still in.
+        assert_eq!(cap_height(b, 12, img, 12), [2, 1, 7, 12]);
+        // Feet only (the body ends at row 10; at 5 rows only rows 1..5).
+        assert_eq!(cap_height(b, 5, img, 12), [2, 1, 7, 5]);
+        // A frame that fits, or no cap: unchanged.
+        assert_eq!(cap_height(b, 30, img, 12), b);
+        assert_eq!(cap_height(b, 0, img, 12), b);
+        // Only the pike above row 10: capping to rows 1..3 of a frame starting at row 11 trims to it.
+        let high = |x: i32, y: i32| if x == 8 && (11..=30).contains(&y) || ((2..=6).contains(&x) && y == 30) { 1.0 } else { 0.0 };
+        let hb = opaque_box(12, 32, high).unwrap();
+        assert_eq!(cap_height(hb, 3, high, 12), [8, 11, 1, 3]);
     }
 
     #[test]

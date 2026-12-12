@@ -319,9 +319,10 @@ mod tests {
         // Packets seen from real joiners (docs/design/CAPTURE-NOTES.md, run-1796989879).
         assert_eq!(packet(&[handshake_with(VANILLA_HANDSHAKE_PROTOCOL), heartbeat(0x0007_159b)]), hex("02002809000000020000001e9b150700"));
         // The modded value: 0x4B4D0109 (1263337737) seen live with PROTO 1 (M7); PROTO 2 (two copies
-        // per PC) gives 0x4B4D0209 (1263337993).
+        // per PC) gave 0x4B4D0209 (1263337993); PROTO 3 (mods list + mod channels) gives
+        // 0x4B4D0309 (1263338249).
         assert_eq!(HANDSHAKE_PROTOCOL, 0x4B4D_0000 | ((kmp_net::wire::PROTO as i32) << 8) | 9);
-        assert_eq!(HANDSHAKE_PROTOCOL, 1263337993);
+        assert_eq!(HANDSHAKE_PROTOCOL, 1263338249);
         assert_eq!(packet(&[static_rpc(SRPC_JOIN_INFO, &[])]), hex("01004681040000"));
         assert_eq!(packet(&[single(code::WORLD_SYNC_REQUEST)]), hex("010054"));
         assert_eq!(packet(&[static_rpc(SRPC_AFTER_CATCHUP, &[0; 4]), single(code::CLIENT_READY)]), hex("02004620040400000000002e"));

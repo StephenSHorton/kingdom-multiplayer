@@ -244,7 +244,7 @@ lobby tag `kmp_udp`. A second instance joins that lobby through the same gates a
    `JoinLobbyFromBoot`. One account in its own lobby may or may not get a `LobbyEnter_t` from
    Steam; `lobby` on instance 1 shows which happened.
 6. Check that the game's own handshake uses the modded protocol version: the host Player.log line
-   "Client joined with correct game protocol version: 1263337993" (PROTO 2; 1263337737 with 0.1.0). Isolation test:
+   "Client joined with correct game protocol version: 1263338249" (PROTO 3; 1263337993 with PROTO 2, 1263337737 with 0.1.0). Isolation test:
    `cmd 1 {"cmd":"protover","v":9}` before the join. The host then logs "Denied incoming join due
    to invalid client protocol version".
 7. `cmd 0 {"cmd":"invitetest"}` gives `translated: 18400007e000001 -> <real lobby>`. Invitee 0

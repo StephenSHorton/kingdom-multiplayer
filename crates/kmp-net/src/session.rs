@@ -3,7 +3,7 @@
 use crate::limits::SendError;
 use crate::transport::DisconnectReason;
 use crate::validate::Rules;
-use crate::wire::{PeerId, RejectReason, PROTO};
+use crate::wire::{ModList, PeerId, RejectReason, PROTO};
 
 /// Why a peer (or our client) left the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,11 +61,18 @@ pub struct Identity {
     pub game_build_hash: [u8; 32],
     pub mod_version: String,
     pub name: String,
+    /// The mods this side runs, sent in HELLO (client) or WELCOME (host). Informational in
+    /// kmp-net: a different list never refuses a join here.
+    pub mods: ModList,
 }
 
 impl Identity {
     pub fn new(game_build_hash: [u8; 32], mod_version: &str, name: &str) -> Self {
-        Identity { proto: PROTO, game_build_hash, mod_version: mod_version.into(), name: name.into() }
+        Identity { proto: PROTO, game_build_hash, mod_version: mod_version.into(), name: name.into(), mods: ModList::default() }
+    }
+    pub fn with_mods(mut self, mods: ModList) -> Self {
+        self.mods = mods;
+        self
     }
 }
 

@@ -7,8 +7,9 @@
 //! - 2b: the counts on screen through the core overlay (overlay.rs): per unit type the game's own
 //!   sprite of that unit (read from the game at runtime) followed by its number in our pixel
 //!   digits. No words. Hidden while the game is not in a playable state (loading screen, menus).
-//! - Clients in co-op: their own Kingdom sets are not trusted (COUNTER.md §1.3), so nothing is
-//!   drawn there. 2c (the host broadcasting its counts) is open.
+//! - 2c: clients in co-op do not trust their own Kingdom sets (COUNTER.md §1.3). The host sends
+//!   its counts on the mod channel (`MOD_STATE`, modnet.rs) once a second and at once when a peer
+//!   joins; a client draws the same counter from the host's latest counts.
 //!
 //! Reads only: no hooks, no game object of the game's is created, moved or changed.
 
@@ -120,6 +121,76 @@ struct Snapshot {
     /// "solo", "host", "client" or "none" (no kingdom).
     role: &'static str,
     at_ms: u64,
+    /// Client: age of the host's counts in ms (None = none received yet / not a client).
+    host_age_ms: Option<u64>,
+}
+
+// ------------------------------------------------------------------ 2c: counts on the wire
+
+/// Wire format version of the counts message.
+const WIRE_V: u8 = 1;
+/// A client hides counts older than this (the host sends every second).
+pub const STALE_MS: u64 = 5000;
+
+/// `v u8 | n u8 | (key str | count i32, -1 = unknown) * n`. Keys, not indices, so a host and a
+/// client with different kind lists still agree on what they share.
+fn encode_counts(counts: &[(&'static str, Option<i64>)]) -> Vec<u8> {
+    let mut v = vec![WIRE_V, counts.len().min(255) as u8];
+    for (k, n) in counts.iter().take(255) {
+        v.push(k.len() as u8);
+        v.extend_from_slice(k.as_bytes());
+        let n = n.map(|n| n.clamp(0, i32::MAX as i64) as i32).unwrap_or(-1);
+        v.extend_from_slice(&n.to_le_bytes());
+    }
+    v
+}
+
+/// The counts in KINDS order from a counts message; kinds it does not carry are None. None for a
+/// message of another version or a broken one.
+fn decode_counts(b: &[u8]) -> Option<Vec<(&'static str, Option<i64>)>> {
+    if b.len() < 2 || b[0] != WIRE_V {
+        return None;
+    }
+    let n = b[1] as usize;
+    let mut i = 2;
+    let mut got: Vec<(&[u8], i32)> = Vec::with_capacity(n);
+    for _ in 0..n {
+        let l = *b.get(i)? as usize;
+        let key = b.get(i + 1..i + 1 + l)?;
+        let c = i32::from_le_bytes(b.get(i + 1 + l..i + 5 + l)?.try_into().ok()?);
+        got.push((key, c));
+        i += 5 + l;
+    }
+    if i != b.len() {
+        return None;
+    }
+    Some(KINDS.iter().map(|k| (k.key, got.iter().find(|g| g.0 == k.key.as_bytes()).and_then(|g| (g.1 >= 0).then_some(g.1 as i64)))).collect())
+}
+
+/// Client: the host's latest counts as a snapshot (counts None until the first message).
+fn host_snapshot() -> Snapshot {
+    let now = crate::win::tick_ms();
+    match crate::modnet::latest_state(ID).and_then(|(b, age)| decode_counts(&b).map(|c| (c, age))) {
+        Some((counts, age)) => Snapshot { counts, role: "client", at_ms: now.saturating_sub(age), host_age_ms: Some(age) },
+        None => Snapshot { counts: KINDS.iter().map(|x| (x.key, None)).collect(), role: "client", at_ms: now, host_age_ms: None },
+    }
+}
+
+/// Host: last join generation the counts went out for.
+static SENT_GEN: AtomicU64 = AtomicU64::new(u64::MAX);
+static SENDS: AtomicU64 = AtomicU64::new(0);
+
+/// Host: sends the counts to every joined client.
+fn broadcast(s: &Snapshot) {
+    match crate::modnet::send_state(ID, &encode_counts(&s.counts)) {
+        Ok(n) if n > 0 => {
+            if SENDS.fetch_add(1, Ordering::Relaxed) == 0 {
+                info!("counter: first counts sent to {n} client(s)");
+            }
+        }
+        Ok(_) => {}
+        Err(e) => warn!("counter: counts not sent: {e:?}"),
+    }
 }
 
 static SNAP: Mutex<Option<Snapshot>> = Mutex::new(None);
@@ -200,9 +271,12 @@ unsafe fn role(rt: &Runtime) -> &'static str {
 unsafe fn read_counts(rt: &Runtime) -> Snapshot {
     let now = crate::win::tick_ms();
     let Some(k) = coop::kingdom(rt) else {
-        return Snapshot { counts: KINDS.iter().map(|x| (x.key, None)).collect(), role: "none", at_ms: now };
+        return Snapshot { counts: KINDS.iter().map(|x| (x.key, None)).collect(), role: "none", at_ms: now, host_age_ms: None };
     };
     let role = role(rt);
+    if role == "client" {
+        return host_snapshot();
+    }
     let knights = rt.get_field::<Ptr>(k, "_knights").filter(|p| !p.is_null());
     let squires = knights.and_then(|s| set_items(rt, s)).map(|v| v.iter().filter(|c| is_squire(rt, **c)).count() as i64);
     let counts = KINDS
@@ -219,7 +293,7 @@ unsafe fn read_counts(rt: &Runtime) -> Snapshot {
             (x.key, n)
         })
         .collect();
-    Snapshot { counts, role, at_ms: now }
+    Snapshot { counts, role, at_ms: now, host_age_ms: None }
 }
 
 // ------------------------------------------------------------------ icons
@@ -261,6 +335,97 @@ unsafe fn live_sprite(rt: &Runtime, class: &str) -> Option<Ptr> {
     None
 }
 
+// ------------------------------------------------------------------ idle frames
+
+/// Kinds whose prefab sprite is not an idle frame (knight and squire: `slash_2`; pikeman:
+/// `defence_16`, the pike levelled), with the first frame of the base controller's stand clip
+/// (research/SPRITES.md, the `knight` / `SquireControllerOverride` / `pikeman` / `JavelinThrower`
+/// controllers; names checked in the asset census). Archer, builder, farmer, vagrant and peasant
+/// prefabs already show an idle frame.
+const IDLE_FRAMES: &[(&str, &str)] = &[("Knight", "knight_idle_0"), ("Squire", "squire_idle_0"), ("Pikeman", "pikeman_idle_0"), ("JavelinThrower", "Javeliner_Male_Idle_Defend_Up_Egypt_0")];
+
+/// Icons are at most this many game pixels tall: the knight's idle frame (25), the tallest
+/// standing body. A taller frame (a pike or javelin held upright) keeps its bottom rows, so every
+/// icon is a standing unit at the same 1:1 scale; the weapon's shaft shows above the head.
+pub const MAX_ICON_H: i32 = 25;
+
+/// Loaded sprites with an `IDLE_FRAMES` name: (name, GC handles). Filled by one scan of every
+/// loaded `Sprite` the first time such a kind is on screen (the game's sprite atlas API that
+/// would look one up by name is stripped from this build).
+static IDLE: Mutex<Option<Vec<(&'static str, Vec<usize>)>>> = Mutex::new(None);
+
+unsafe fn scan_idle_frames(rt: &Runtime) -> Vec<(&'static str, Vec<usize>)> {
+    let t0 = crate::win::tick_ms();
+    let mut out: Vec<(&'static str, Vec<usize>)> = IDLE_FRAMES.iter().map(|f| (f.1, Vec::new())).collect();
+    let r = (|| -> Option<usize> {
+        let sk = rt.class("UnityEngine.CoreModule.dll", "UnityEngine", "Sprite")?;
+        let t = rt.type_object(sk)?;
+        let rk = crate::nplayer::unity_class(rt, "Resources")?;
+        let m = rt.methods_named(rk, "FindObjectsOfTypeAll", 1).into_iter().find(|m| !(rt.api.il2cpp_method_is_generic)(*m))?;
+        let arr = rt.invoke(m, std::ptr::null_mut(), &mut [t]).ok().filter(|a| !a.is_null())?;
+        let ok = crate::nplayer::unity_class(rt, "Object")?;
+        let get_name = rt.method(ok, "get_name", 0)?;
+        let n = (rt.api.il2cpp_array_length)(arr) as usize;
+        let lens: Vec<usize> = IDLE_FRAMES.iter().map(|f| f.1.encode_utf16().count()).collect();
+        for i in 0..n {
+            let sp = *((arr as usize + 0x20 + i * 8) as *const Ptr);
+            if sp.is_null() {
+                continue;
+            }
+            let Ok(name) = rt.invoke(get_name, sp, &mut []) else { continue };
+            if name.is_null() {
+                continue;
+            }
+            // Il2CppString: length i32 at 0x10; only read the text when a length matches.
+            let len = *((name as usize + 0x10) as *const i32) as usize;
+            if !lens.contains(&len) {
+                continue;
+            }
+            let Some(text) = rt.read_string(name) else { continue };
+            if let Some(slot) = out.iter_mut().find(|o| o.0 == text) {
+                slot.1.push((rt.api.il2cpp_gchandle_new)(sp, false));
+            }
+        }
+        Some(n)
+    })();
+    let found: Vec<String> = out.iter().map(|o| format!("{} x{}", o.0, o.1.len())).collect();
+    info!("counter: idle frame scan of {:?} loaded sprites took {} ms: {}", r, crate::win::tick_ms().saturating_sub(t0), found.join(", "));
+    out
+}
+
+/// The idle frame for prefab tag `tag`, cut to its pixels and capped at [`MAX_ICON_H`]: when the
+/// name exists more than once (`squire_idle_0` does), the candidate with the smallest opaque area
+/// (the base unit; the other is a larger variant). None if the tag has no idle entry or nothing
+/// was found.
+unsafe fn idle_icon(rt: &Runtime, tag: &str) -> Option<(Ptr, String)> {
+    let name = IDLE_FRAMES.iter().find(|f| f.0 == tag)?.1;
+    let handles = {
+        let mut g = lock(&IDLE);
+        if g.is_none() {
+            *g = Some(scan_idle_frames(rt));
+        }
+        g.as_ref().unwrap().iter().find(|e| e.0 == name).map(|e| e.1.clone()).unwrap_or_default()
+    };
+    let mut best: Option<(i32, Ptr, [i32; 4])> = None;
+    for h in &handles {
+        let s = (rt.api.il2cpp_gchandle_get_target)(*h);
+        if s.is_null() || !overlay::alive(rt, s) {
+            continue;
+        }
+        match overlay::crop_to_pixels(rt, s, MAX_ICON_H) {
+            Ok((c, b)) => {
+                let area = b[2] * b[3];
+                if best.map(|x| area < x.0).unwrap_or(true) {
+                    best = Some((area, c, b));
+                }
+            }
+            Err(e) => warn!("counter: idle frame {name} not cropped ({e})"),
+        }
+    }
+    let (_, c, b) = best?;
+    Some((c, format!("idle frame {name} (of {}), cropped to {}x{} at {},{}", handles.len(), b[2], b[3], b[0], b[1])))
+}
+
 /// Last time (ms) an icon was looked for and not found, per kind key.
 static ICON_MISS: Mutex<Vec<(&'static str, u64)>> = Mutex::new(Vec::new());
 /// A missing icon is looked for again at most this often (a miss walks the prefab list and
@@ -289,16 +454,22 @@ unsafe fn ensure_icons(rt: &Runtime, want: &[&'static str]) {
             (rt.api.il2cpp_gchandle_free)(h);
             lock(&ICONS).retain(|x| x.0 != k.key);
         }
-        let (sprite, from) = match icon {
-            Icon::Tag(t) => match prefab_sprite(rt, t) {
-                Some(s) => (Some(s), format!("prefab tag {t}")),
-                None => (live_sprite(rt, t), format!("live {t}")),
-            },
+        let Icon::Tag(t) = icon;
+        if let Some((icon, note)) = idle_icon(rt, t) {
+            let h = (rt.api.il2cpp_gchandle_new)(icon, false);
+            info!("counter: icon for {} from {note}", k.key);
+            lock(&ICONS).push((k.key, h, note));
+            lock(&ICON_MISS).retain(|m| m.0 != k.key);
+            continue;
+        }
+        let (sprite, from) = match prefab_sprite(rt, t) {
+            Some(s) => (Some(s), format!("prefab tag {t}")),
+            None => (live_sprite(rt, t), format!("live {t}")),
         };
         if let Some(s) = sprite {
             let name = invoke_inst(rt, s, "get_name", &mut []).ok().and_then(|n| rt.read_string(n)).unwrap_or_default();
             // Cut the sprite down to its drawn pixels (the game's frames carry wide margins).
-            let (icon, note) = match overlay::crop_to_pixels(rt, s) {
+            let (icon, note) = match overlay::crop_to_pixels(rt, s, MAX_ICON_H) {
                 Ok((c, b)) => (c, format!("{from}: {name}, cropped to {}x{} at {},{}", b[2], b[3], b[0], b[1])),
                 Err(e) => {
                     warn!("counter: icon for {} not cropped ({e}); whole frame", k.key);
@@ -440,8 +611,9 @@ unsafe fn view_tick(rt: &Runtime) {
     let why = match &snap {
         _ if !cfg().enabled => Some("disabled in kmp.toml [counter]".to_string()),
         None => Some("no counts yet".into()),
-        Some(s) if s.role == "client" => Some("co-op client: counts come from the host in 2c (not built)".into()),
         Some(s) if s.role == "none" => Some("no kingdom".into()),
+        Some(Snapshot { role: "client", host_age_ms: None, .. }) => Some("co-op client: no counts from the host yet".into()),
+        Some(Snapshot { role: "client", host_age_ms: Some(a), .. }) if *a > STALE_MS => Some(format!("co-op client: the host's counts are {a} ms old")),
         Some(_) => overlay::not_playable_reason(rt),
     };
     match (&why, &snap) {
@@ -453,13 +625,7 @@ unsafe fn view_tick(rt: &Runtime) {
                 overlay::set_visible(rt, ID, true);
             }
         }
-        _ => {
-            if let Some(Snapshot { role: "client", .. }) = snap {
-                overlay::remove_all(rt, ID);
-            } else {
-                overlay::set_visible(rt, ID, false);
-            }
-        }
+        _ => overlay::set_visible(rt, ID, false),
     }
     *lock(&HIDDEN_WHY) = why;
 }
@@ -486,11 +652,28 @@ impl crate::mods::Mod for CounterMod {
     unsafe fn on_tick(&self, rt: &Runtime) {
         let now = crate::win::tick_ms();
         // Twice per frame (two pump hooks): the view at most every 100 ms, counts once a second.
+        // 2c: a peer joined since the last send -> read and send now, not at the next second.
+        let gen = crate::modnet::join_gen();
+        let joined = SENT_GEN.load(Ordering::Relaxed) != gen;
         let last = LAST_COUNT_MS.load(Ordering::Relaxed);
-        if now.saturating_sub(last) >= 1000 {
+        if now.saturating_sub(last) >= 1000 || joined {
             LAST_COUNT_MS.store(now, Ordering::Relaxed);
             let s = read_counts(rt);
+            // Gate on the kmp session, not the role string: only a kmp host sends.
+            if crate::modnet::role() == crate::modnet::Role::Host && s.role != "client" {
+                SENT_GEN.store(gen, Ordering::Relaxed);
+                broadcast(&s);
+            } else {
+                SENT_GEN.store(gen, Ordering::Relaxed);
+            }
             *lock(&SNAP) = Some(s);
+        }
+        // A client's view follows the host's latest message, not only the once-a-second read.
+        if coop::session_active() && coop::CLIENT.load(Ordering::Acquire) {
+            let lv = LAST_VIEW_MS.load(Ordering::Relaxed);
+            if now.saturating_sub(lv) >= 100 {
+                *lock(&SNAP) = Some(host_snapshot());
+            }
         }
         let lv = LAST_VIEW_MS.load(Ordering::Relaxed);
         if now.saturating_sub(lv) >= 100 {
@@ -499,7 +682,7 @@ impl crate::mods::Mod for CounterMod {
         }
     }
     fn register_commands(&self) {
-        crate::ctl::register(crate::ctl::Command { name: "state", main_thread: true, handler: cmd_state, help: "villager counter: counts per unit type read from the Kingdom sets now (host / single player), role, whether it is on screen and why not, icon sources" });
+        crate::ctl::register(crate::ctl::Command { name: "state", main_thread: true, handler: cmd_state, help: "villager counter: counts per unit type (host / single player: read from the Kingdom sets now; co-op client: the host's latest counts, with their age), role, whether it is on screen and why not, icon sources, counts sent (host)" });
     }
 }
 
@@ -518,7 +701,10 @@ fn cmd_state(req: &Json) -> Json {
             .with("on", ON.load(Ordering::Acquire))
             .with("role", snap.role)
             .with("counts", counts)
-            .with("shown", if snap.role == "client" { Vec::new() } else { shown_now })
+            .with("shown", shown_now)
+            .with("source", if snap.role == "client" { "host" } else { "local" })
+            .with("host_age_ms", snap.host_age_ms)
+            .with("sends", SENDS.load(Ordering::Relaxed))
             .with("visible", lock(&HIDDEN_WHY).is_none() && ON.load(Ordering::Acquire))
             .with("hidden_why", lock(&HIDDEN_WHY).clone())
             .with("position", cfg().position.name())
@@ -526,7 +712,7 @@ fn cmd_state(req: &Json) -> Json {
         // What is on screen comes from the last once-a-second read.
         if let Some(d) = lock(&SNAP).clone() {
             let list: Vec<Json> = shown(&d).into_iter().map(|(k, n)| Json::obj().with("kind", k).with("n", n)).collect();
-            j.set("drawn", Json::obj().with("age_ms", crate::win::tick_ms().saturating_sub(d.at_ms)).with("shown", if d.role == "client" { Vec::new() } else { list }));
+            j.set("drawn", Json::obj().with("age_ms", crate::win::tick_ms().saturating_sub(d.at_ms)).with("shown", list));
         }
         if req.get("probe").is_some() {
             j.set("probe", probe(rt));
@@ -667,8 +853,36 @@ mod tests {
     }
 
     #[test]
+    fn counts_roundtrip_by_key() {
+        let mut counts: Vec<(&'static str, Option<i64>)> = KINDS.iter().map(|k| (k.key, Some(0))).collect();
+        counts[0].1 = Some(7);
+        counts[3].1 = None;
+        counts[10].1 = Some(123_456);
+        let b = encode_counts(&counts);
+        assert_eq!(decode_counts(&b).unwrap(), counts);
+        // A host that only knows some keys (or in another order): the rest are None.
+        let part = encode_counts(&[("vagrants", Some(4)), ("archers", Some(2)), ("future_kind", Some(9))]);
+        let d = decode_counts(&part).unwrap();
+        assert_eq!(d.len(), KINDS.len());
+        assert_eq!(d.iter().find(|c| c.0 == "archers").unwrap().1, Some(2));
+        assert_eq!(d.iter().find(|c| c.0 == "vagrants").unwrap().1, Some(4));
+        assert_eq!(d.iter().find(|c| c.0 == "builders").unwrap().1, None);
+        // Other version, truncated, trailing bytes: refused.
+        let mut v2 = b.clone();
+        v2[0] = 2;
+        assert!(decode_counts(&v2).is_none());
+        assert!(decode_counts(&b[..b.len() - 1]).is_none());
+        let mut long = b.clone();
+        long.push(0);
+        assert!(decode_counts(&long).is_none());
+        assert!(decode_counts(&[]).is_none());
+        // The whole message fits a MOD_STATE datagram with room to spare.
+        assert!(b.len() + 1 + ID.len() < kmp_net::validate::MAX_MOD_STATE / 2);
+    }
+
+    #[test]
     fn only_positive_counts_with_an_icon_are_shown() {
-        let s = Snapshot { counts: vec![("archers", Some(3)), ("builders", Some(0)), ("peasants", None), ("vagrants", Some(2)), ("dogs", Some(1))], role: "solo", at_ms: 0 };
+        let s = Snapshot { counts: vec![("archers", Some(3)), ("builders", Some(0)), ("peasants", None), ("vagrants", Some(2)), ("dogs", Some(1))], role: "solo", at_ms: 0, host_age_ms: None };
         assert_eq!(shown(&s), vec![("archers", 3), ("vagrants", 2)]);
     }
 }
