@@ -483,11 +483,27 @@ unsafe fn ensure_pool(rt: &Runtime, prefab: Ptr) -> Result<Ptr, String> {
     Ok(p)
 }
 
-/// The pool's live rounds (`Pool._activeCache`).
-unsafe fn active_rounds(rt: &Runtime, pool: Ptr) -> Vec<Ptr> {
-    let Some(list) = field_ptr(rt, pool, "_activeCache") else { return vec![] };
+/// The living objects of one of the pool's lists.
+unsafe fn pool_list(rt: &Runtime, pool: Ptr, list: &str) -> Vec<Ptr> {
+    let Some(list) = field_ptr(rt, pool, list) else { return vec![] };
     let (Some(items), Some(n)) = (field_ptr(rt, list, "_items"), fld::<i32>(rt, list, "_size")) else { return vec![] };
     crate::rules::array_items(rt, items, n.max(0) as usize).into_iter().filter(|g| crate::overlay::alive(rt, *g)).collect()
+}
+
+/// Destroys the pool's spent rounds (`Pool._cache`). The game reuses a cached object only when it
+/// has a network header; ours have none, so every shot is a new clone and the spent ones would
+/// stay in the level for good.
+unsafe fn drop_spent(rt: &Runtime, pool: Ptr) {
+    let spent = pool_list(rt, pool, "_cache");
+    if spent.is_empty() {
+        return;
+    }
+    let Some(list) = field_ptr(rt, pool, "_cache") else { return };
+    if invoke_inst(rt, list, "Clear", &mut []).is_ok() {
+        for go in spent {
+            crate::overlay::destroy(rt, go);
+        }
+    }
 }
 
 unsafe fn despawn(rt: &Runtime, go: Ptr) {
@@ -691,7 +707,7 @@ unsafe fn tick_rounds(rt: &Runtime, st: &mut State, now: f32, clear: bool) {
         return;
     };
     let (sprites, gi) = (arms.rounds.clone(), arms.gun);
-    let active = active_rounds(rt, pool);
+    let active = pool_list(rt, pool, "_activeCache");
     st.rounds.retain(|r| active.iter().any(|g| *g as usize == r.go));
     let range = st.guns[gi].def.range_px as f32 / PPU;
     for go in active {
@@ -725,6 +741,7 @@ unsafe fn tick_rounds(rt: &Runtime, st: &mut State, now: f32, clear: bool) {
             st.rounds[i].key = key;
         }
     }
+    drop_spent(rt, pool);
 }
 
 unsafe fn show(rt: &Runtime, sr: Ptr, sprites: &[usize], key: usize) {
@@ -882,6 +899,8 @@ pub fn cmd_gun(req: &Json) -> Json {
                 .with("name", get_obj(rt, p, "get_gameObject").and_then(|g| obj_name(rt, g)))
                 .with("sync", fld::<u8>(rt, p, "sync").map(|v| v != 0))
                 .with("total", get::<i32>(rt, p, "get_total"))
+                .with("cached", get::<i32>(rt, p, "get_cached"))
+                .with("objects", get_obj(rt, p, "get_transform").and_then(|t| get::<i32>(rt, t, "get_childCount")))
         });
         Json::obj()
             .with("guns", st.guns.iter().map(|g| Json::from(g.id.as_str())).collect::<Vec<_>>())

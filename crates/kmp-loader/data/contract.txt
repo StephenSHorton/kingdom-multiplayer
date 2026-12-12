@@ -610,7 +610,10 @@ method opt Assembly-CSharp.dll - PoolManager CreatePoolFor 1
 method opt Assembly-CSharp.dll - Pool GetPoolFromPrefabAsset 1
 method opt Assembly-CSharp.dll - Pool Despawn 2
 method opt Assembly-CSharp.dll - Pool get_total 0
+method opt Assembly-CSharp.dll - Pool get_cached 0
+method opt UnityEngine.CoreModule.dll UnityEngine Transform get_childCount 0
 field  opt Assembly-CSharp.dll - Pool _activeCache
+field  opt Assembly-CSharp.dll - Pool _cache
 field  opt Assembly-CSharp.dll - Pool sync
 method opt Assembly-CSharp.dll - Enemy get_Damageable 0
 method opt Assembly-CSharp.dll - Enemy get_IsDespawning 0
