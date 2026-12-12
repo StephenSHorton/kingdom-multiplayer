@@ -38,18 +38,18 @@ mod pack_tests {
             eprintln!("error: {e}");
         }
         assert!(pack.is_ok(), "{} errors", pack.errors.len());
-        assert_eq!(pack.cards.len(), 90);
+        assert_eq!(pack.cards.len(), 95);
         let s = summarize(&pack.cards, SetKind::Launch);
-        assert_eq!(s.total, 81);
+        assert_eq!(s.total, 86);
         assert_eq!(summarize(&pack.cards, SetKind::Later).total, 9);
         let b = |x: Banner| s.by_banner.get(&x).copied().unwrap_or(0);
         assert_eq!(
             (b(Banner::Yew), b(Banner::Sheaf), b(Banner::Bastion), b(Banner::Saddle), b(Banner::Camp), b(Banner::Bounty)),
-            (10, 12, 9, 17, 7, 11)
+            (10, 13, 9, 21, 7, 11)
         );
         assert_eq!(s.greedmarks, 12);
         assert_eq!(s.crowns, 7);
-        assert_eq!(s.personal, 19);
+        assert_eq!(s.personal, 23);
         let crowns: Vec<&str> = pack.cards.iter().filter(|c| c.tier == Tier::Crown).map(|c| c.id.as_str()).collect();
         assert_eq!(
             crowns,

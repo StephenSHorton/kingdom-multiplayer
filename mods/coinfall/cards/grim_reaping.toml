@@ -1,8 +1,8 @@
 # Coinfall writ #125 (docs/design/AUGMENTS.md §3). Our own name and text.
 [card]
-id = "black_harvest"
+id = "grim_reaping"
 number = 125
-name = "Black Harvest"
+name = "Grim Reaping"
 tier = "greedmark"
 scope = "kingdom"
 text = "Greed surges tonight and tomorrow night. Lose no wall tonight and three gems wait for every monarch at dawn."

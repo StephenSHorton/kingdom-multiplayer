@@ -1,8 +1,8 @@
 # Coinfall writ #116 (docs/design/AUGMENTS.md §3). Our own name and text.
 [card]
-id = "night_rider"
+id = "moonlit_pace"
 number = 116
-name = "Night Rider"
+name = "Moonlit Pace"
 tier = "copper"
 scope = "personal"
 banner = "saddle"

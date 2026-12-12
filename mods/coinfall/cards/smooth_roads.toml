@@ -1,8 +1,8 @@
 # Coinfall writ #105 (docs/design/AUGMENTS.md §3). Our own name and text.
 [card]
-id = "kingsroad"
+id = "smooth_roads"
 number = 105
-name = "Kingsroad"
+name = "Smooth Roads"
 tier = "gem"
 scope = "all"
 banner = "saddle"

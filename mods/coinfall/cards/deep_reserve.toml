@@ -6,7 +6,7 @@ name = "Deep Reserve"
 tier = "copper"
 scope = "personal"
 banner = "saddle"
-text = "Your steed's second wind runs deeper."
+text = "Your steed's reserve runs deeper."
 set = "launch"
 
 [effect_1]

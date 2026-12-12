@@ -71,6 +71,7 @@ Steed eatDuration float owner
 Steed eatFullStaminaDelay float owner
 Steed wellFedDuration float owner
 Steed rearingCooldown float owner
+Steed rearingDuration float owner
 Steed reserveProbability float owner
 Steed reserveStamina float owner
 Steed walkSpeed float owner

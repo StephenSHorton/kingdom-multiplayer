@@ -1,8 +1,8 @@
 # Coinfall writ #71 (docs/design/AUGMENTS.md §3). Our own name and text.
 [card]
-id = "second_wind"
+id = "hidden_reserve"
 number = 71
-name = "Second Wind"
+name = "Hidden Reserve"
 tier = "copper"
 scope = "personal"
 banner = "saddle"

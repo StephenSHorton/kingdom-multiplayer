@@ -1,0 +1,21 @@
+# Coinfall writ #130 (docs/design/AUGMENTS.md §3). Our own name and text.
+[card]
+id = "harvest_gem"
+number = 130
+name = "Harvest Gem"
+tier = "gem"
+scope = "area"
+banner = "sheaf"
+text = "When autumn comes, you may find a gem at your feet."
+set = "launch"
+
+[effect_1]
+verb = "on_event"
+event = "season_autumn"
+action = "spawn_currency"
+currency = "gem"
+amount = 1
+cap = 1
+cap_per = "island"
+chance = 0.5
+cap_per_player = true

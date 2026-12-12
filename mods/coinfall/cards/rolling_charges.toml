@@ -1,8 +1,8 @@
 # Coinfall writ #100 (docs/design/AUGMENTS.md §3). Our own name and text.
 [card]
-id = "rolling_thunder"
+id = "rolling_charges"
 number = 100
-name = "Rolling Thunder"
+name = "Rolling Charges"
 tier = "copper"
 scope = "kingdom"
 banner = "bounty"
