@@ -2012,6 +2012,13 @@ mod tests {
         let (_, full) = load_packs(&[tmp.clone()]);
         let armed = full.iter().find(|d| d.key == "chaingun").unwrap();
         assert_eq!((armed.note.clone(), armed.bullet.as_ref().map(|b| b.hit_damage)), (None, Some(1)));
+        // A looped impact would pile up objects: the steed stays look only.
+        let spark = pack.join("src/chaingun_impact.toml");
+        let once = std::fs::read_to_string(&spark).unwrap();
+        std::fs::write(&spark, once.replace("loop = false", "loop = true")).unwrap();
+        let (_, looped) = load_packs(&[tmp.clone()]);
+        assert!(looped.iter().find(|d| d.key == "chaingun").unwrap().note.as_deref().unwrap().contains("must play once"));
+        std::fs::write(&spark, once).unwrap();
         assert_eq!(defs.iter().find(|d| d.key == "grey_warhorse").unwrap().mod_type, MOD_TYPE_BASE + 1);
         // Wrong size: skipped with the reason.
         std::fs::write(pack.join("sprites/chaingun_weapon.png"), crate::png::tests_support::blank_png(w as u32 + 1, h as u32)).unwrap();

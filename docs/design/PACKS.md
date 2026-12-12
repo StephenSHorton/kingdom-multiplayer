@@ -92,9 +92,9 @@ Multipliers are used because the base values live in prefab data the dump does n
 |---|---|
 | `weapon` | `chain_gun`, `artillery` or `missile_rack`; fixes the sequences the weapon layer must have (section 6) |
 | `projectile` | content key of a `projectile` entry in the same pack |
-| `fire_rate` | rounds per second, > 0. **Must equal the emit keys per second of the weapon layer's fire sequence** (decision 25), checked as exact fractions: emits x `tick_hz` / `length_ticks` (a float is read by its decimal spelling, so `10.0` equals `10` and `9.99` does not). A rate with no finite decimal form (20/3 per second) can never pass: pick sequence timing whose rate is a terminating decimal. A one-shot fire sequence is not cross-checked (a warning) |
-| `range_px` | whole game px (32 per unit), > 0 |
-| `overheat_after_s`, `cool_s` | chain gun: seconds of continuous fire before overheat, then seconds in overheat before `spin_down`; > 0 |
+| `fire_rate` | rounds per second, > 0, at most 60. **Must equal the emit keys per second of the weapon layer's fire sequence** (decision 25), checked as exact fractions: emits x `tick_hz` / `length_ticks` (a float is read by its decimal spelling, so `10.0` equals `10` and `9.99` does not). A rate with no finite decimal form (20/3 per second) can never pass: pick sequence timing whose rate is a terminating decimal. A one-shot fire sequence is not cross-checked (a warning) |
+| `range_px` | whole game px (32 per unit), 1..2048 |
+| `overheat_after_s`, `cool_s` | chain gun: seconds of continuous fire before overheat, then seconds in overheat before `spin_down`; > 0, at most 600 |
 | `reload_s`, `splash_px` | reserved for artillery and missiles; read when those weapons are built |
 
 Spin-up and spin-down time are not numbers here: they are the lengths of the `spin_up` and `spin_down` sequences, so art and behaviour cannot disagree.
@@ -106,7 +106,8 @@ Spin-up and spin-down time are not numbers here: they are the lengths of the `sp
 | `[base]` | `prefab` | `arrow` (one rotated sprite, 8x4 class) or `fire_arrow` (own 4-key loop) (SPRITES.md §4) |
 | `[look]` | `sprite` | `src/<asset>.toml` with `kind = "projectile"` (first sequence = flight loop, drawn facing +x and mirrored, never rotated) |
 | | `impact` | optional; `src/<asset>.toml` with `kind = "effect"`, played once where a round lands |
-| `[stats]` | `hit_damage`, `perfect_damage_multiplier` | whole numbers >= 0 (`Arrow` int fields) |
+| `[stats]` | `hit_damage` | whole number, 0..1000 |
+| | `perfect_damage_multiplier` | whole number >= 0; accepted but without effect: a mounted gun never fires the game's perfect shots |
 | | `speed_px` | whole game px per second, 32..2048 (default 512); rounds fly flat, without gravity |
 | | `can_bounce` | bool |
 

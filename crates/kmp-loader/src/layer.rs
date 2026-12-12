@@ -295,11 +295,6 @@ pub fn has_layers() -> bool {
     !lock(&ST).layers.is_empty()
 }
 
-/// The spec of a loaded layer (`pack/key`).
-pub fn spec_of(id: &str) -> Option<LayerSpec> {
-    lock(&ST).layers.iter().find(|l| l.id == id).map(|l| l.spec.clone())
-}
-
 /// The gun's phase and how far into it the gun is; `None` hands the layer back (it rests).
 pub fn drive(state: Option<(&'static str, u64)>) {
     let mut st = lock(&ST);

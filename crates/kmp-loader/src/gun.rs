@@ -158,6 +158,10 @@ pub fn load(pack_dir: &std::path::Path, id: &str, def: &GunDef, proj: Option<&Pr
     }
     let bullet = crate::layer::load_sheet(pack_dir, id, &proj.sprite, "projectile")?;
     let impact = proj.impact.as_ref().map(|r| crate::layer::load_sheet(pack_dir, id, r, "effect")).transpose()?;
+    // A looped impact would never end: one more object per round, for good.
+    if impact.as_ref().is_some_and(|i| i.spec.seqs[0].looped) {
+        return Err("its impact must play once (loop = false)".into());
+    }
     Ok(Gun { id: id.to_string(), def: def.clone(), proj: proj.clone(), weapon: weapon.clone(), bullet, impact })
 }
 
@@ -349,6 +353,8 @@ struct State {
     overheats: u64,
     errors: u64,
     last_error: Option<String>,
+    /// Why the arms could not be built; the next burst tries again, not the next round.
+    broken: Option<String>,
     /// The last aim target: object, hit points.
     aimed: Option<(usize, i32)>,
     log: Vec<String>,
@@ -370,6 +376,7 @@ static ST: Mutex<State> = Mutex::new(State {
     overheats: 0,
     errors: 0,
     last_error: None,
+    broken: None,
     aimed: None,
     log: Vec::new(),
 });
@@ -391,11 +398,13 @@ fn note(st: &mut State, s: String) {
     }
 }
 
-/// The ability's steed is a loaded gun steed and content is live (single player).
+/// The ability's steed is a loaded gun steed under the monarch the gun serves, and content is live
+/// (single player). A second local rider's steed keeps the game's own ability.
 unsafe fn is_gun_ability(rt: &Runtime, ability: Ptr) -> bool {
     let Some(steed) = field_ptr(rt, ability, "_steed") else { return false };
     let Some(id) = crate::content::field_i32(rt, steed, "steedType").and_then(crate::content::layer_id_of_type) else { return false };
-    lock(&ST).guns.iter().any(|g| g.id == id) && crate::content::may_create(rt)
+    let gun = lock(&ST).guns.iter().any(|g| g.id == id);
+    gun && crate::content::ridden_steed(rt) == Some(steed) && crate::content::may_create(rt)
 }
 
 /// `BuffUnitsSteedAbility.OnRiderActionStateChanged(old, new)`: a gun steed's ability is its gun.
@@ -601,7 +610,16 @@ unsafe fn fire(rt: &Runtime, st: &mut State, gi: usize, player: Ptr, emit: &str)
         None => true,
     };
     if dead {
-        st.arms = Some(build_arms(rt, gi, &st.guns[gi])?);
+        if let Some(e) = &st.broken {
+            return Err(e.clone());
+        }
+        match build_arms(rt, gi, &st.guns[gi]) {
+            Ok(a) => st.arms = Some(a),
+            Err(e) => {
+                st.broken = Some(e.clone());
+                return Err(e);
+            }
+        }
     }
     let g = &st.guns[gi];
     let arms = st.arms.as_ref().expect("built");
@@ -791,6 +809,7 @@ pub unsafe fn tick(rt: &Runtime, solo: bool) {
     let m = st.machine;
     if m.phase == Phase::SpinUp && before != Phase::SpinUp {
         st.bursts += 1;
+        st.broken = None;
         // The game's own standing abilities stop the mount when they start (`_controlMovement`).
         if let Some(mv) = get_obj(rt, player, "get_mover") {
             let mut zero = 0.0f32;
