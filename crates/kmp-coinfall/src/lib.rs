@@ -21,7 +21,7 @@ pub mod toml;
 
 /// The repo's own launch pack, relative to this crate.
 pub fn default_cards_dir() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/coinfall/cards")
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods/coinfall/cards")
 }
 
 #[cfg(test)]
@@ -29,11 +29,11 @@ mod pack_tests {
     use crate::card::{Banner, FieldTable, SetKind, Tier};
     use crate::pack::{load_dir, summarize};
 
-    /// Validates every file in packs/coinfall/cards and checks the launch set's shape
+    /// Validates every file in mods/coinfall/cards and checks the launch set's shape
     /// against AUGMENTS §3.9.
     #[test]
     fn launch_pack_validates() {
-        let pack = load_dir(&crate::default_cards_dir(), &FieldTable::builtin()).expect("read packs/coinfall/cards");
+        let pack = load_dir(&crate::default_cards_dir(), &FieldTable::builtin()).expect("read mods/coinfall/cards");
         for e in &pack.errors {
             eprintln!("error: {e}");
         }

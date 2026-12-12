@@ -1,6 +1,6 @@
 # AUGMENTS: Coinfall, a draft-a-card mode for Kingdom Two Crowns
 
-Status: design, 2026-12-11. C1 and C2 are built (no game hooks): `crates/kmp-coinfall` holds the writ schema, validator and draft engine, `packs/coinfall/cards/` the 24 launch writs, and `coinfall-sim` prints offer distributions. The engine's choices where this doc is silent are listed at the top of `crates/kmp-coinfall/src/engine.rs`.
+Status: design, 2026-12-11. C1 and C2 are built (no game hooks): `crates/kmp-coinfall` holds the writ schema, validator and draft engine, `mods/coinfall/cards/` the 24 launch writs, and `coinfall-sim` prints offer distributions. The engine's choices where this doc is silent are listed at the top of `crates/kmp-coinfall/src/engine.rs`.
 
 Sources:
 - `research/AUG-MECHANICS.md` (genre mechanics, and the list of Riot things we must not copy);
@@ -412,7 +412,7 @@ These belong in core, not in Coinfall, because other mods will need them too:
 - **Monarch proximity sweep** (host, about 4 Hz, from replicated positions) for A-scope and Crew writs.
 
 ### 5.3 Data-driven cards
-Cards live in `packs/coinfall/cards/*.toml` in the repo (installed as `mods/coinfall/cards/*.toml`). `number` (the row in §3) and `set` (`launch` / `later`, default `later`) are optional. Each writ composes **effect verbs** implemented once in Rust:
+Cards live in `mods/coinfall/cards/*.toml` (the ECOSYSTEM layout; they are mod data, not a content pack). `number` (the row in §3) and `set` (`launch` / `later`, default `later`) are optional. Each writ composes **effect verbs** implemented once in Rust:
 
 | Verb | What it does |
 |---|---|
