@@ -355,6 +355,18 @@ mod tests {
     }
 
     #[test]
+    fn join_check_membership_is_per_mod() {
+        // Which mods count toward the join check (Mod::in_handshake). The presentation-only ones
+        // (counter, offscreen) stay in until Stephen decides (asked 2026-12-12); debug is local
+        // only; content joins only once a pack loaded (its own rule, not checked here).
+        let by_id = |id: &str| list().iter().find(|m| m.id() == id).copied().expect(id);
+        for id in [MULTIPLAYER, "coop-rules", "riders", "counter", "offscreen", "director"] {
+            assert!(by_id(id).in_handshake(), "{id} counts toward the join check");
+        }
+        assert!(!by_id("debug").in_handshake());
+    }
+
+    #[test]
     fn the_static_list_resolves_with_multiplayer_first() {
         let specs = specs_of(list());
         let order = resolve(&specs).expect("static mod list");

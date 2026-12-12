@@ -9,7 +9,7 @@
 //! | `kmp_mod` | `kingdom-multiplayer` (absent in a vanilla lobby) |
 //! | `kmp_proto` | kmp-net protocol version |
 //! | `kmp_build` | GameAssembly.dll sha256 (64 hex) |
-//! | `kmp_ver` | mod version |
+//! | `kmp_ver` | full loader version `<crate version>-<build id>` (exact build match) |
 //! | `kmp_gproto` | the game's `NetworkProtocolVersion` as the mod sets it |
 //! | `kmp_cap` | player cap (also the Steam member limit) |
 //! | `kmp_mods` | sha256 (64 hex) of the host's handshake mods list; shown, not a join gate (the kmp handshake refuses a different list and names the differences) |
@@ -140,10 +140,10 @@ pub fn check_tags(ours: &LobbyTags, get: &dyn Fn(&str) -> String) -> TagVerdict 
 pub fn verdict_message(v: &TagVerdict) -> String {
     match v {
         TagVerdict::Ours => String::new(),
-        TagVerdict::Vanilla => "Can't join: that game is not running kingdom-multiplayer".into(),
-        TagVerdict::Mismatch(k, theirs, _) if *k == key::VER => format!("Can't join: host has kingdom-multiplayer {theirs}"),
+        TagVerdict::Vanilla => format!("Can't join: that game is not running {PRODUCT}"),
+        TagVerdict::Mismatch(k, theirs, ours) if *k == key::VER => version_message(theirs, ours),
         TagVerdict::Mismatch(k, _, _) if *k == key::BUILD => "Can't join: host has a different game version".into(),
-        TagVerdict::Mismatch(_, _, _) => "Can't join: host has an incompatible kingdom-multiplayer".into(),
+        TagVerdict::Mismatch(_, _, _) => format!("Can't join: host runs an incompatible {PRODUCT}"),
     }
 }
 
@@ -204,8 +204,32 @@ pub fn mods_message(d: &crate::wire::ModsDiff) -> String {
         .unwrap_or_else(|| format!("Can't join: mods differ from the host's ({total} differ)."))
 }
 
-/// [`reject_message`] with the host's detail (a mods refusal names the mods).
+/// The mod's name as players see it (the ecosystem is "Crownkit", Stephen 2026-12-12). The lobby
+/// tag value [`MOD_ID`], the crates and the `%LOCALAPPDATA%` folder keep `kingdom-multiplayer`.
+pub const PRODUCT: &str = "Crownkit";
+
+/// One line for a joiner whose loader build differs from the host's (both the full versions of
+/// the handshake / `kmp_ver` tag, e.g. `0.2.0-3da26f97`). Peers must run the exact same build.
+/// Within [`MODS_MESSAGE_MAX`]; versions too long to fit are left out, and so are versions with
+/// anything but printable ASCII (both strings come from the peer: a lobby tag or a reject detail,
+/// and the game's pixel font has no other glyphs).
+pub fn version_message(host: &str, mine: &str) -> String {
+    let shown = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic());
+    let full = format!("Can't join: host runs {PRODUCT} {host}, you run {mine}.");
+    if full.len() <= MODS_MESSAGE_MAX && shown(host) && shown(mine) {
+        return full;
+    }
+    format!("Can't join: host runs another {PRODUCT} version.")
+}
+
+/// [`reject_message`] with the host's detail (a mods refusal names the mods, a version refusal
+/// both versions).
 pub fn rejection_message(r: &crate::wire::Reject, cap: Option<u16>) -> String {
+    if r.reason == crate::RejectReason::ModVersion {
+        if let Some(d) = crate::wire::VersionDiff::decode(&r.detail) {
+            return version_message(&d.host, &d.joiner);
+        }
+    }
     if r.reason == crate::RejectReason::ModsMismatch {
         let d = crate::wire::ModsDiff::decode(&r.detail);
         if !d.is_empty() {
@@ -220,7 +244,8 @@ pub fn reject_message(reason: crate::RejectReason, cap: Option<u16>) -> String {
     match reason {
         ModsMismatch => "Can't join: mods differ from the host's".into(),
         Full => enter_message(enter::FULL, cap),
-        Protocol | ModVersion => "Can't join: host has an incompatible kingdom-multiplayer".into(),
+        ModVersion => format!("Can't join: host runs another {PRODUCT} version"),
+        Protocol => format!("Can't join: host runs an incompatible {PRODUCT}"),
         GameBuild => "Can't join: host has a different game version".into(),
         NotAccepting => "Can't join right now; try again in a moment".into(),
         Kicked => "Removed from the game".into(),
@@ -654,6 +679,31 @@ mod tests {
         let mut f = hosted();
         f.data.get_mut(&LOBBY).unwrap().insert(key::GPROTO.into(), "9".into());
         assert!(matches!(on_entered(&tags(), &f, LOBBY, enter::SUCCESS, false), Entered::Refuse(_)));
+    }
+
+    #[test]
+    fn version_refusal_names_both_builds_within_the_limit() {
+        // Handshake path: the host's ModVersion detail carries both full versions.
+        let d = crate::wire::VersionDiff { host: "0.2.0-3da26f97".into(), joiner: "0.2.0-f00e4ded".into() };
+        let r = crate::wire::Reject { reason: crate::RejectReason::ModVersion, detail: d.encode() };
+        assert_eq!(rejection_message(&r, None), "Can't join: host runs Crownkit 0.2.0-3da26f97, you run 0.2.0-f00e4ded.");
+        // Lobby-tag path (Steam flow, before the handshake): the same line.
+        let mut f = hosted();
+        f.data.get_mut(&LOBBY).unwrap().insert(key::VER.into(), "0.2.0-3da26f97".into());
+        let ours = LobbyTags { mod_version: "0.2.0-f00e4ded".into(), ..tags() };
+        assert_eq!(prejoin(&ours, &f, LOBBY, true), PreJoin::Refuse("Can't join: host runs Crownkit 0.2.0-3da26f97, you run 0.2.0-f00e4ded.".into()));
+        // Too long for the dialog (it does not wrap): no versions, still one line.
+        let long = crate::wire::VersionDiff { host: "9".repeat(60), joiner: "0.2.0-f00e4ded".into() };
+        let r = crate::wire::Reject { reason: crate::RejectReason::ModVersion, detail: long.encode() };
+        let m = rejection_message(&r, None);
+        assert!(m.len() <= MODS_MESSAGE_MAX, "{m}");
+        assert_eq!(m, "Can't join: host runs another Crownkit version.");
+        // Peer-supplied text that is not printable ASCII (newlines, other scripts) is not shown.
+        assert_eq!(version_message("0.2.0\nOK", "0.2.0-f00e4ded"), "Can't join: host runs another Crownkit version.");
+        assert_eq!(version_message("0.2.0-3da26f97", "0.2.0 é"), "Can't join: host runs another Crownkit version.");
+        // An older host's free-text detail.
+        let old = crate::wire::Reject { reason: crate::RejectReason::ModVersion, detail: "mod 0.1.3 != 0.2.0".into() };
+        assert_eq!(rejection_message(&old, None), "Can't join: host runs another Crownkit version");
     }
 
     #[test]

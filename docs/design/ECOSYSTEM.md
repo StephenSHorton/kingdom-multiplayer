@@ -1,6 +1,6 @@
-# ECOSYSTEM: from one multiplayer mod to a Kingdom mod kit
+# ECOSYSTEM: from one multiplayer mod to a Kingdom mod kit (Crownkit)
 
-Status: design, 2026-12-11. Nothing in this doc is built. It is based on research/ECO-OWN-SYSTEMS.md (what ww, pitt, Rimkit and sentou-koubou teach), research/ECO-CONTENT.md (what the game allows for content) and research/ECO-API.md (runtime and API options). Where those three disagree, this doc picks one answer and says so. STATUS.md stays the one source for what is built and proven.
+Status: design, 2026-12-11. The ecosystem is named **Crownkit** (Stephen, 2026-12-12); the repo and the `kmp-` crates keep their names. Much of it is built since; STATUS.md says what. It is based on research/ECO-OWN-SYSTEMS.md (what ww, pitt, Rimkit and sentou-koubou teach), research/ECO-CONTENT.md (what the game allows for content) and research/ECO-API.md (runtime and API options). Where those three disagree, this doc picks one answer and says so. STATUS.md stays the one source for what is built and proven.
 
 ---
 
@@ -25,7 +25,7 @@ What waits: moving `coop` / `nplayer` / `rules` into a multiplayer mod waits unt
 
 **"Engineers" in the villager counter.** The game has no engineer class. `Worker` is the builder, and the same unit crews ballistas and catapults. The counter can show "builders" and, if we find the field, how many are on siege engines. Peasants (jobless villagers) have no list of their own, so they are counted from all characters.
 
-**Name.** I propose **Crownkit** for the whole thing: the core, the SDK and the first-party mods. The crate prefix stays `kmp-`, to avoid a rename across a working repo; read it as "Kingdom mod platform". The repo name `kingdom-multiplayer` stays until you decide (see section 5).
+**Name.** I propose **Crownkit** for the whole thing: the core, the SDK and the first-party mods. The crate prefix stays `kmp-`, to avoid a rename across a working repo; read it as "Kingdom mod platform". The repo name `kingdom-multiplayer` stays (decided 2026-12-12, section 5).
 
 ---
 
@@ -240,11 +240,11 @@ Why debug comes before the counter (ECO-API put the counter first): the MCP half
 
 ---
 
-## 5. Open questions for Stephen (real decisions only)
+## 5. Questions for Stephen (all answered 2026-12-12, see DECISIONS-2026-12-12.md)
 
-1. **Name.** "Crownkit" for the ecosystem, with the `kmp-` crate prefix kept? Rename the repo, or keep `kingdom-multiplayer`?
-2. **Disabled client_required mods at join.** If a player has the steed pack installed but turned off and the host has it on, refuse the join (ww's rule, which hurt co-op), or let the host's set win for the session? **Answered 2026-12-12: refuse.** A mod turned off counts as missing; built in R7.
-3. **Host pushes data packs to joiners.** Allow a joiner to download the host's content packs for that session (data only, never code), or require everyone to install the same packs by hand?
+1. **Name.** "Crownkit" for the ecosystem, with the `kmp-` crate prefix kept? Rename the repo, or keep `kingdom-multiplayer`? **Answered 2026-12-12: Crownkit; the repo keeps its name.** Crates keep `kmp-`; user-facing text (dialogs, docs, status) says Crownkit; the lobby tag value, the `%LOCALAPPDATA%` folder and the zip name keep `kingdom-multiplayer`.
+2. **Disabled client_required mods at join.** If a player has the steed pack installed but turned off and the host has it on, refuse the join (ww's rule, which hurt co-op), or let the host's set win for the session? **Answered 2026-12-12: refuse.** A mod turned off counts as missing; built in R7. Which mods count is a per-mod property (`Mod::in_handshake`): `debug` never, `content` only once a pack loaded. The presentation-only `counter` and `offscreen` count for now; whether they should is asked separately (excluding them is one line each).
+3. **Host pushes data packs to joiners.** Allow a joiner to download the host's content packs for that session (data only, never code), or require everyone to install the same packs by hand? **Answered 2026-12-12: the host sends its data packs to joiners.** Not built yet (content is single player only today).
 4. **Debug in public sessions.** Allow the host to turn on cheats in a public Steam lobby (flagged in the lobby list), or restrict debug to private and test sessions entirely? **Answered 2026-12-12: allowed when it helps test a real session** (the debug mod is on whenever a ctl port is set; ctl stays 127.0.0.1 + token).
-5. **Who draws the art.** You, generated art cleaned up to the game's pixel scale, or a mix? This decides whether `tools/` gets a generator pipeline with a style bible (sentou-koubou) or just the sheet template.
-6. **Exact-match versions.** Must peers match the core's patch version exactly (pitt's lockstep), or only `proto` + the mods hash, letting core patch levels and `local_only` mods differ?
+5. **Who draws the art.** You, generated art cleaned up to the game's pixel scale, or a mix? This decides whether `tools/` gets a generator pipeline with a style bible (sentou-koubou) or just the sheet template. **Answered 2026-12-12: generated by us at the game's pixel scale, and Stephen checks it.** So `tools/` gets the generator pipeline (Mint, SPRITE-STUDIO.md).
+6. **Exact-match versions.** Must peers match the core's patch version exactly (pitt's lockstep), or only `proto` + the mods hash, letting core patch levels and `local_only` mods differ? **Answered 2026-12-12: the exact same version.** Built: the handshake and the `kmp_ver` lobby tag carry the full loader version `<crate version>-<build id>` (first 8 hex of the dll's own sha256) and the host refuses any other: "Can't join: host runs Crownkit X, you run Y." (PROTOCOL.md, HELLO step 4).

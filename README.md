@@ -1,4 +1,7 @@
-# kingdom-multiplayer
+# Crownkit (kingdom-multiplayer)
+
+**Crownkit** is a mod kit for Kingdom Two Crowns; its first and main mod is N-player online co-op.
+The repository, the crates (`kmp-*`) and the install folder keep the name `kingdom-multiplayer`.
 
 Online co-op for **Kingdom Two Crowns** with more than two players. The game's own online co-op is
 built for exactly two monarchs; this mod lets one host run a kingdom with N players, each with their
@@ -105,8 +108,10 @@ slot opens for the next joiner.
 
 1. Accept the Steam invite (or join through your Steam friends list).
 2. The game loads the host's kingdom and then lets you pick your look (skin).
-3. If the lobby is not a kingdom-multiplayer game, uses another mod version, or is full, the game
-   shows a one-line message ("Can't join: ...") and nothing else happens.
+3. If the lobby is not a Crownkit game, runs another Crownkit build, has other mods on, or is full,
+   the game shows a one-line message ("Can't join: ...") and nothing else happens. Everyone must
+   run the exact same Crownkit release ("Can't join: host runs Crownkit X, you run Y.") with the
+   same mods turned on.
 
 ### Two players on one PC (second copy)
 
@@ -189,8 +194,11 @@ The mod never patches game files and finds everything it uses by name when the g
 - **Installer says another mod owns version.dll:** see [Install](#install). Only one `version.dll`
   mod can load.
 - **Installer says the game is running:** close it (check Task Manager for `KingdomTwoCrowns.exe`).
-- **"Can't join: that game is not running kingdom-multiplayer":** the host has no mod, an
-  older/newer mod version, or `coop_hooks = false`. Everyone installs the same release.
+- **"Can't join: that game is not running Crownkit":** the host has no mod or `coop_hooks = false`.
+- **"Can't join: host runs Crownkit X, you run Y.":** you and the host run different Crownkit
+  builds (X and Y are the version and build id). Everyone installs the same release.
+- **"Can't join: mods differ. ...":** you and the host have different mods turned on (a mod turned
+  off counts as missing). Turn on or off the named mods in `kmp.toml` `[mods]` to match.
 - **"Can't join: game is full (N/N)":** the host's `max_players` is reached.
 - **A friend sits in the lobby and then gets the game's "connection failed" message:** they have
   no mod (or `coop_hooks = false`); vanilla players are refused after about 20 s.
@@ -204,6 +212,9 @@ The mod never patches game files and finds everything it uses by name when the g
 ## Building from source
 
 Requirements: Windows, Rust (stable, `x86_64-pc-windows-msvc`), Python 3, PowerShell 5.1+.
+
+Peers must run the exact same build: a dll you build yourself has its own build id and cannot join
+(or host) players who run the release zip, only others with the same dll.
 
 ```powershell
 # build the loader (target\release\version.dll)

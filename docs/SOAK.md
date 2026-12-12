@@ -17,7 +17,7 @@ kmp-fakeclient walk <capture.bin>...     # checks the host-stream parser against
 kmp-fakeclient version
 ```
 
-- `--mod-version` and `--build-sha` must match the host exactly (kmp-net HELLO checks).
+- `--mod-version` and `--build-sha` must match the host exactly (kmp-net HELLO checks). `--mod-version` is the host's full loader version, `status.build.loader_full` (e.g. `0.2.0-5b0c364a`); the default (the bare crate version) is refused.
   - The defaults are kmp-loader's Cargo version and the GameAssembly sha256 in TARGET.md.
   - `soak.ps1` passes the host's own values from `status.build`.
 - `--game-proto` is the protocol version in the game's own handshake (code 40). Since M7 a modded

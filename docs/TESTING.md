@@ -32,7 +32,7 @@ Rig runs never start the game from the Steam folder. The supervisor keeps its ow
 
 | Command | What it does |
 |---|---|
-| `kmp-rig launch --count N [--ttl 900] [--base-port 47100] [--fps N] [--min-free-gb 12] [--boot-timeout 180] [--settle 15] [--dll <path\to\version.dll>] [--max-players N] [--mods-off <i>:<mod id>,...] [--profile-prefix rig] [--foreground]` | Starts a detached supervisor, then waits until every instance reaches the menu: the title menu (`RunningGame`) with a saved campaign, or the biome select screen (`ShowingSplash`) with a fresh profile. Prints each instance's status and the resource figures. |
+| `kmp-rig launch --count N [--ttl 900] [--base-port 47100] [--fps N] [--min-free-gb 12] [--boot-timeout 180] [--settle 15] [--dll <path\to\version.dll>] [--max-players N] [--mods-off <i>:<mod id>,...] [--stamp <i>:<stamp>,...] [--profile-prefix rig] [--foreground]` | Starts a detached supervisor, then waits until every instance reaches the menu: the title menu (`RunningGame`) with a saved campaign, or the biome select screen (`ShowingSplash`) with a fresh profile. Prints each instance's status and the resource figures. |
 | `kmp-rig launch --count N [--ttl 900] [--base-port 47100] [--fps N] [--min-free-gb 12] [--boot-timeout 180] [--settle 15] [--dll <path\to\version.dll>] [--max-players N] [--profile-prefix rig] [--extra-toml <file>] [--foreground]` | Starts a detached supervisor, then waits until every instance reaches the menu: the title menu (`RunningGame`) with a saved campaign, or the biome select screen (`ShowingSplash`) with a fresh profile. Prints each instance's status and the resource figures. |
 | `kmp-rig status` | Shows the run phase, then for each instance: PID, whether it is alive, the control-channel `status` reply, and RAM, CPU and GPU memory. |
 | `kmp-rig cmd <i> '<json>'` | Sends one request line to instance `i` and prints the reply. |
@@ -41,6 +41,8 @@ Rig runs never start the game from the Steam folder. The supervisor keeps its ow
 | `kmp-rig kill` | Stops the run. The supervisor kills the instances, restores the registry, re-hashes the save trees and prints `isolation.txt`. If the supervisor is already dead, `kill` cleans up itself. |
 
 `--mods-off 1:counter,1:riders` writes `[mods] counter = false` / `riders = false` into instance 1's kmp.toml, so peers run different mod lists (the R7 handshake log and `mods.net`).
+
+`--stamp 1:stampb` sets `KMP_TEST_BUILD_STAMP=stampb` for instance 1, so it reports another loader build (`status.build.loader_full` = `<version>-stampb` instead of `<version>-<first 8 hex of the dll sha256>`) in its handshake and `kmp_ver` lobby tag. The host then refuses it as ModVersion ("Can't join: host runs Crownkit X, you run Y."), the exact-build rule, with the one mirror dll. The loader honours the env only with a test profile; stamps are 1..32 of `[A-Za-z0-9._]`. Instances without `--stamp` from one dll always match each other.
 
 Agent note: a launch from a tool shell can hold that tool call open until the detached supervisor exits. Start `launch` as a background task, then use `status`, `cmd` and `kill` from other calls.
 
@@ -295,6 +297,11 @@ lobby tag `kmp_udp`. A second instance joins that lobby through the same gates a
    holds for a plain ctl `join` (the message comes through the same dialog, and the closed session
    is dropped so a later `join` can run). A second copy refused for its mods says so once and stops
    auto-joining (mods cannot change while the game runs).
+8b. Version refusal (exact build): launch with `--stamp 1:stampb`. Instance 1's `status.build.loader_full`
+   is `<version>-stampb`, the host's `<version>-<first 8 hex of the dll sha256>`. The Steam flow refuses from the
+   `kmp_ver` tag before any connection, a plain ctl `join` in the handshake (host kmp.log `handshake rejected conn N
+   (<name>): ModVersion h:<host>|c:<joiner>`); both show "Can't join: host runs Crownkit X, you run Y." in the
+   game's dialog. A second copy refused for its build says so once and stops auto-joining (code only, not run live).
 9. `cmd 0 {"cmd":"steamleave"}` runs the game's `NetworkBigBoss.Disconnect`, which leaves the
    lobby through `LeaveActiveLobby`. Steam's lobby is left and the kmp session is cleared, so a
    second `steamhost` works in the same process. If a client already left, re-host only after the
@@ -328,7 +335,7 @@ and the mod's `kmp.log`.
    kmp.log: `old-API P2P session request ... refused` and, after 20 s, `never completed the kmp
    handshake: refused`. The host's game keeps running.
 8. The other way round: the host goes vanilla and the friend is modded. The friend's join is
-   refused before entering: "Can't join: that game is not running kingdom-multiplayer".
+   refused before entering: "Can't join: that game is not running Crownkit".
 9. Full: set `max_players = 2` on the host, with two players already in. A third join gets
    "Can't join: game is full (2/2)".
 

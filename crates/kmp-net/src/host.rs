@@ -296,9 +296,10 @@ impl<T: Transport> HostSession<T> {
         if h.game_build_hash != me.game_build_hash {
             return self.reject(c, RejectReason::GameBuild, "game build differs");
         }
+        // Exact build match (Stephen 2026-12-12): the full loader version, not just the crate's.
         if h.mod_version != me.mod_version {
-            let d = format!("mod {} != {}", h.mod_version, me.mod_version);
-            return self.reject(c, RejectReason::ModVersion, &d);
+            let d = wire::VersionDiff { host: me.mod_version.clone(), joiner: h.mod_version.clone() };
+            return self.reject(c, RejectReason::ModVersion, &d.encode());
         }
         // Mods before capacity: a joiner with other mods must fix that whether or not there is room.
         if self.cfg.refuse_mods_mismatch {

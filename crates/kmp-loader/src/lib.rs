@@ -105,7 +105,64 @@ pub fn build_json() -> json::Json {
         Some((label, gate, sha)) => json::Json::obj().with("label", label.as_str()).with("gate", gate.as_str()).with("game_assembly_sha256", sha.as_str()),
         None => json::Json::obj().with("gate", "pending"),
     };
-    j.with("loader_version", VERSION).with("loader_sha256", SELF_SHA.get().cloned())
+    j.with("loader_version", VERSION).with("loader_sha256", SELF_SHA.get().cloned()).with("loader_full", full_version()).with("test_build_stamp", test_build_stamp(testmode::resolved().is_some()))
+}
+
+/// Env `KMP_TEST_BUILD_STAMP`: stands in for the dll's build id in [`full_version`], so a rig run
+/// (one mirror dll for every instance) can give one instance another build. Honoured only with a
+/// test profile (`KMP_TEST_PROFILE`, rig runs); a player's game ignores it.
+pub const TEST_BUILD_STAMP_ENV: &str = "KMP_TEST_BUILD_STAMP";
+
+fn test_build_stamp(test_profile: bool) -> Option<String> {
+    if !test_profile {
+        return None;
+    }
+    std::env::var(TEST_BUILD_STAMP_ENV).ok().filter(|s| !s.is_empty() && s.len() <= 32 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_'))
+}
+
+/// The loader's full version, `<crate version>-<build id>` (e.g. `0.2.0-3da26f97`): the build id
+/// is the first 8 hex digits of this dll's own sha256. It goes in the kmp handshake
+/// (`Hello.mod_version`) and the `kmp_ver` lobby tag, and peers must match it exactly (Stephen
+/// 2026-12-12): every copy of one release zip (or one rig dll) matches, any other build does not.
+/// `None` until the dll has hashed itself (no session starts before; a placeholder would match
+/// another unhashed peer).
+pub fn full_version() -> Option<String> {
+    compose_full_version(VERSION, SELF_SHA.get().map(|s| s.as_str()), test_build_stamp(testmode::resolved().is_some()).as_deref())
+}
+
+fn compose_full_version(version: &str, self_sha: Option<&str>, test_stamp: Option<&str>) -> Option<String> {
+    let id = match test_stamp {
+        Some(t) => t.to_string(),
+        None => self_sha.filter(|s| s.len() >= 8 && s.is_char_boundary(8)).map(|s| s[..8].to_ascii_lowercase())?,
+    };
+    Some(format!("{version}-{id}"))
+}
+
+#[cfg(test)]
+mod full_version_tests {
+    use super::*;
+
+    #[test]
+    fn full_version_is_crate_version_and_dll_build_id() {
+        let sha = "3DA26F97aa00bb11cc22dd33ee44ff5566778899aabbccddeeff001122334455";
+        assert_eq!(compose_full_version("0.2.0", Some(sha), None).as_deref(), Some("0.2.0-3da26f97"));
+        // Not hashed yet: no version, so no session can start with a placeholder.
+        assert_eq!(compose_full_version("0.2.0", None, None), None);
+        assert_eq!(compose_full_version("0.2.0", Some("abc"), None), None);
+        // A test stamp replaces the build id.
+        assert_eq!(compose_full_version("0.2.0", Some(sha), Some("stampb")).as_deref(), Some("0.2.0-stampb"));
+    }
+
+    #[test]
+    fn test_build_stamp_needs_a_test_profile() {
+        std::env::set_var(TEST_BUILD_STAMP_ENV, "stampb");
+        assert_eq!(test_build_stamp(false), None, "a player's game (no test profile) ignores the env");
+        assert_eq!(test_build_stamp(true).as_deref(), Some("stampb"));
+        std::env::set_var(TEST_BUILD_STAMP_ENV, "bad stamp|x");
+        assert_eq!(test_build_stamp(true), None);
+        std::env::remove_var(TEST_BUILD_STAMP_ENV);
+        assert_eq!(test_build_stamp(true), None);
+    }
 }
 
 /// GameAssembly.dll sha256 once the build gate hashed it.
