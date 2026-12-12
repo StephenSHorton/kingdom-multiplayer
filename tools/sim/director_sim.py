@@ -101,9 +101,9 @@ def doc_cfg():
 
 def cal_cfg(e_ref_table, e_N_table):
     c = base_cfg()
-    # n_cap 100 (was 150): the pressure slope g stops at night 100, so in a 30-island reign the
-    # Dusk reference crew levels off under the losing line (long-reign section)
-    c.update(name="CAL", tiers=CAL_TIERS, spine="eref", kappa=1.10, par=0.8, rd_floor=0.8, surge_mult=1.0, n_cap=100,
+    # n_cap 80 (was 150): the pressure slope g stops at night 80, the end of the report, so in a
+    # 30-island reign the Dusk reference crew levels off under 1.6 and the losing line (long reigns)
+    c.update(name="CAL", tiers=CAL_TIERS, spine="eref", kappa=1.10, par=0.8, rd_floor=0.8, surge_mult=1.0, n_cap=80,
              surge_spend=0.25, spend_std=0.95, e_ref_kind="table", e_ref=e_ref_table,
              head_T="e_N", e_N=e_N_closed, e_N_fit=e_N_table, solo=1.0,
              cap_mode="dial_inside", cap_total=3.0, k_tail=0.25, ceil_hard=2.0)
@@ -174,6 +174,14 @@ def draft_days(crew, nights=NIGHTS):
             out[n] = False
             since += 1
     return out
+
+
+# Real limits a long reign meets (2026-12-12): unit counts stop the army (P_army of a full kingdom,
+# about 40 archers, 10 knights, 10 pikemen and the workers, scaled like income); writ income perks
+# stop adding at 25 writs (+50%); the pack has 7 unique Crowns, after which Crown screens close.
+ARMY_CAP = 150.0
+KC_INCOME_CAP = 25
+CROWNS = 7.0
 
 
 def expected_weight(crew, island, opening, crowns_open):
@@ -273,6 +281,7 @@ def run(cfg, tier, crew, N, k0=None, growth=None, nights=NIGHTS):
     cp = CREW[crew]
     drafts = draft_days(crew, nights)
     army, dfn = 3.0, 2.0
+    crowns_taken = 0.0
     kingdom, personal = [], [[] for _ in range(N)]
     pending_k, pending_p = [], [[] for _ in range(N)]
     p_lag = None
@@ -359,16 +368,21 @@ def run(cfg, tier, crew, N, k0=None, growth=None, nights=NIGHTS):
         normal_bodies = vanilla_normal_credits(n) * ramp_vanilla(n) * (1.3 if blood else 1.0) / 2.2
         # day: economy
         econ = TIER_ECON[tier] * cp["skill"] * coin_factor(N) * growth
-        inc = (6 + 0.5 * min(d, 16) + 3.0 * i) * econ * (1 + 0.02 * kc)
+        inc = (6 + 0.5 * min(d, 16) + 3.0 * i) * econ * (1 + 0.02 * min(kc, KC_INCOME_CAP))
         def_cap = 40 + 30 * min(i, 3)
         to_def = 0.35 * inc / 2.0
         room = max(0.0, def_cap * coin_factor(N) - dfn)
         dfn += min(to_def, room)
         army += 0.55 * inc / 3.0 + max(0.0, to_def - room) * 2.0 / 3.0
+        army = min(army, ARMY_CAP * coin_factor(N))
         # draft by day (enters P at the next dawn)
         if drafts[n] and n > 0:
-            crowns_open = i >= 1  # gates (Banner 3+, statues) met from island 2 in the model
+            # gates (Banner 3+, statues) met from island 2 in the model; closed once the 7 Crowns
+            # are expected to be held
+            crowns_open = i >= 1 and crowns_taken < CROWNS
             w = expected_weight(crew, i, d == 1, crowns_open) * (1 - cp["skip"])
+            if crowns_open and d != 1:
+                crowns_taken += tier_odds(i, False)[1]
             pending_k.append(w)
             for j in range(N):
                 pending_p[j].append(w)
@@ -442,7 +456,8 @@ def fit_e_N(table, growth=None):
 
 def e_N_closed(N):
     # closed form fitted to fit_e_N's table (printed next to it)
-    return 1.0 + 0.23 * (N - 2) if N >= 2 else 0.72
+    # solo 0.69 (was 0.72): the fit once every writ is kept for the reign (2026-12-12)
+    return 1.0 + 0.23 * (N - 2) if N >= 2 else 0.69
 
 
 # ---------------------------------------------------------------- report
@@ -631,16 +646,15 @@ def long_runs(cfg, tier, crew="ref"):
 
 
 def long_check(cfg):
-    """(e) long reigns: over 30 islands the reference crew at Dusk, N=2-4, keeps standard nights at
-    most 1.65 (nights 20+, the eased nights after each landing left out) and has no fought night at
-    the 2.0 losing line; at N=1-4 it never reaches the knee (a long reign is not read as a high
+    """(e) long reigns: over 30 islands the reference crew at Dusk, N=1-4, keeps standard nights at
+    most 1.6, target (a)'s top (nights 20+, the eased nights after each landing left out), has no
+    fought night at the 2.0 losing line, never reaches the knee (a long reign is not read as a high
     roll), and its threat per standing power point stays level from island 5 to island 30."""
     worst_lo, worst_hi, pins, ratio, peaks, std = 9.0, 0.0, [], [], {}, {}
     for N, rows in long_runs(cfg, 0).items():
         band = [rw["pi"] for rw in rows[19:] if rw["d"] > 5]
         std[N] = max(band)
-        if N >= 2:
-            worst_lo, worst_hi = min(worst_lo, min(band)), max(worst_hi, max(band))
+        worst_lo, worst_hi = min(worst_lo, min(band)), max(worst_hi, max(band))
         pins.append(first_pin(rows))
         peaks[N] = max(rw["peak"] for rw in rows[4:])
 
@@ -648,11 +662,11 @@ def long_check(cfg):
             sel = [rw for rw in rows if rw["island"] == i and rw["d"] > 5]
             return sum(rw["T0"] for rw in sel) / sum(rw["P_night"] for rw in sel)
         ratio.append(tp(LONG_ISLANDS - 1) / tp(4))
-    ok = (worst_hi <= 1.65 and all(peaks[N] < LOSE_LINE for N in LONG_NS if N >= 2)
+    ok = (worst_hi <= 1.6 and all(peaks[N] < LOSE_LINE for N in LONG_NS)
           and all(p is None for p in pins) and all(0.8 <= x <= 1.25 for x in ratio))
-    return ("e", ok, f"30 islands, ref crew Dusk: standard nights 20-{LONG_NIGHTS} in [{worst_lo:.2f}, {worst_hi:.2f}] at N=2-4 "
-                     f"(want <= 1.65, eased landing nights left out; solo tops out at {std[1]:.2f}); worst fought night N=1-4 "
-                     f"{', '.join(f'{peaks[N]:.2f}' for N in LONG_NS)} (want < 2.0 at N=2-4); first knee night {pins} (want None); "
+    return ("e", ok, f"30 islands, ref crew Dusk: standard nights 20-{LONG_NIGHTS} in [{worst_lo:.2f}, {worst_hi:.2f}] at N=1-4 "
+                     f"(want <= 1.6, eased landing nights left out; solo tops out at {std[1]:.2f}); worst fought night N=1-4 "
+                     f"{', '.join(f'{peaks[N]:.2f}' for N in LONG_NS)} (want < 2.0); first knee night {pins} (want None); "
                      f"T0 per standing power point, island 30 / island 5: {', '.join(f'{x:.2f}' for x in ratio)} (want 0.8-1.25)")
 
 
@@ -723,7 +737,7 @@ def main():
     p("| n | " + " | ".join(str(n) for n in range(1, 81, 5)) + " | 80 |")
     p("|---|" + "---|" * 17)
     p("| E_ref | " + " | ".join(f"{table[n]:.0f}" for n in range(1, 81, 5)) + f" | {table[80]:.0f} |\n")
-    p("e_N fitted from the crew model (mean P_lag(N)/P_lag(2) over nights 10-60) vs the closed form 1 + 0.23(N-2) (0.72 solo), and the old forms:\n")
+    p("e_N fitted from the crew model (mean P_lag(N)/P_lag(2) over nights 10-60) vs the closed form 1 + 0.23(N-2) (0.69 solo), and the old forms:\n")
     p("The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitted column is the evidence for it.\n")
     p("| N | fitted e_N | closed form | old e_N 1+0.35(N-2) | rules.rs Nf regular | Nf blend std / blood |")
     p("|---|---|---|---|---|---|")

@@ -84,4 +84,62 @@ mod pack_tests {
         assert_eq!(s("stand_fast"), Seals::Endless { fade: 0.5 });
         assert!(pack.cards.iter().filter(|c| matches!(c.tier, Tier::Crown | Tier::Greedmark)).all(|c| c.seals.is_unique()));
     }
+
+    /// Spill and Might (AUGMENTS §2.5) over a long reign with the launch pack: 30 islands at 1 and
+    /// 4 players, no personal or crew screen ever needs a fallback-tier card (the standing supply
+    /// holds), no screen is empty, Might rises on every island from island 3 and every pick adds
+    /// a full printed effect's weight to `P_card` (it rises on every island too).
+    #[test]
+    fn launch_pack_keeps_growing_for_30_islands() {
+        use crate::engine::{Choice, Owner, Reign, ScreenTier, SlotKind};
+        use crate::rng::Rng;
+        use crate::rules::{Rules, Step};
+        let pack = load_dir(&crate::default_cards_dir(), &FieldTable::builtin()).expect("read mods/coinfall/cards");
+        for players in [1usize, 4] {
+            let mut r = Reign::new(pack.cards.clone(), players, Step::Dusk, 7, Rules { set: Some(SetKind::Launch), ..Rules::default() });
+            let mut rng = Rng::new(11);
+            let (mut might, mut p_card) = (Vec::new(), Vec::new());
+            for _ in 0..30 {
+                r.start_island();
+                for _ in 0..6 {
+                    r.dawn(true);
+                    r.open_draft();
+                    let mut guard = 0;
+                    while let Some(s) = r.screens().first().cloned() {
+                        guard += 1;
+                        assert!(guard < 1000, "screens never closed");
+                        assert!(!s.offers.is_empty(), "island {}: an empty screen", r.island());
+                        if s.tier != ScreenTier::Crown {
+                            assert!(
+                                s.offers.iter().all(|o| o.kind != SlotKind::Fill),
+                                "{players}p island {}: a {:?} screen needed a fallback card",
+                                r.island(),
+                                s.tier
+                            );
+                        }
+                        let held: Vec<usize> = (0..s.offers.len())
+                            .filter(|k| {
+                                r.card(s.offers[*k].card).banners.iter().any(|b| match s.owner {
+                                    Owner::Player(p) => r.player_count(p, *b) > 0,
+                                    Owner::Crew => r.kingdom_count(*b) > 0,
+                                })
+                            })
+                            .collect();
+                        let k = if !held.is_empty() && rng.f64() < 0.7 { held[rng.below(held.len())] } else { rng.below(s.offers.len()) };
+                        r.pick(s.id, Choice::Offer(k)).expect("valid pick");
+                    }
+                }
+                might.push(r.might_total());
+                p_card.push(r.p_card());
+            }
+            for i in 1..30 {
+                assert!(p_card[i] > p_card[i - 1], "{players}p: P_card flat at island {}", i + 1);
+                if i >= 2 {
+                    assert!(might[i] > might[i - 1], "{players}p: Might flat at island {}", i + 1);
+                }
+            }
+            // linear, not converging: the last ten islands add at least as much as islands 6-15
+            assert!(p_card[29] - p_card[19] >= 0.9 * (p_card[14] - p_card[4]), "{players}p: {p_card:?}");
+        }
+    }
 }

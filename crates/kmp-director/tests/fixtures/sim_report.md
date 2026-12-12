@@ -7,13 +7,13 @@ E_ref (tier-0 reference crew, N=2, smoothed P_lag), every 5 nights:
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | E_ref | 5 | 28 | 65 | 104 | 122 | 151 | 207 | 244 | 256 | 304 | 366 | 385 | 405 | 470 | 516 | 520 | 548 |
 
-e_N fitted from the crew model (mean P_lag(N)/P_lag(2) over nights 10-60) vs the closed form 1 + 0.23(N-2) (0.72 solo), and the old forms:
+e_N fitted from the crew model (mean P_lag(N)/P_lag(2) over nights 10-60) vs the closed form 1 + 0.23(N-2) (0.69 solo), and the old forms:
 
 The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitted column is the evidence for it.
 
 | N | fitted e_N | closed form | old e_N 1+0.35(N-2) | rules.rs Nf regular | Nf blend std / blood |
 |---|---|---|---|---|---|
-| 1 | 0.69 | 0.72 | 1.00 | 1.00 | 1.00 / 1.00 |
+| 1 | 0.69 | 0.69 | 1.00 | 1.00 | 1.00 / 1.00 |
 | 2 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 / 1.00 |
 | 4 | 1.56 | 1.46 | 1.70 | 1.50 | 1.45 / 1.39 |
 | 6 | 2.08 | 1.92 | 2.40 | 2.00 | 1.90 / 1.77 |
@@ -25,7 +25,7 @@ The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitte
 
 - (a) **PASS**: Dusk ref standard nights 20-60 in [1.26, 1.47] (want 1.15-1.6; eased landing nights 1.09-1.30), worst fought night to 60 1.83 (want < 2.0); tiers ordered: True; Last Light strong crew: first fought night >= 2.0 is night 53 (want 45-60), first standard night >80
 - (b) **PASS**: first night at the knee/ceiling per tier: ref [None, None, None, None, None, None]; strong [None, None, None, None, None, None]; high-roll [18, 18, 17, 18, None, None] (want ref and strong none before 25; None = never)
-- (c) **PASS**: max/min pressure over N=1..8 on any night 10-60, ref crew Dusk = 1.12 (want <= 1.15)
+- (c) **PASS**: max/min pressure over N=1..8 on any night 10-60, ref crew Dusk = 1.09 (want <= 1.15)
 - (d) **PASS**: vanilla count multiplier used <= 3.00 (uncapped 3.61, cap_total 3.0); director appends bounded only by entity_cap 160 (max bodies 160); bodies N=6 / N=2 on nights 10-60: median 1.91, range 1.13-2.88 (e_N ratio 1.92)
 
 ### Standard-night pressure, reference crew, N=2
@@ -52,7 +52,7 @@ The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitte
 | 30 | 1.13 | 1.19 | 1.25 | 1.32 | 1.35 | 1.39 |
 | 45 | 1.21 | 1.30 | 1.38 | 1.47 | 1.51 | 1.56 |
 | 60 | 1.30 | 1.43 | 1.53 | 1.65 | 1.71 | 1.77 |
-| 80 | 1.32 | 1.50 | 1.64 | 1.79 | 1.88 | 1.95 |
+| 80 | 1.33 | 1.51 | 1.65 | 1.80 | 1.89 | 1.95 |
 | first night standard >= 2.0 | > 80 | > 80 | > 80 | > 80 | > 80 | > 80 |
 | first night peak (Surge/blood) >= 2.0 | > 80 | > 80 | 78 | 68 | 61 | 53 |
 
@@ -85,8 +85,8 @@ The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitte
 |---|---|---|---|---|---|---|---|
 | weak r (follow) | 1.00 (1.00) | 0.73 (0.93) | 0.59 (0.90) | 0.65 (0.91) | 0.62 (0.90) | 0.59 (0.90) | 0.60 (0.90) |
 | ref r (follow) | 1.00 (1.00) | 0.99 (1.00) | 0.96 (0.99) | 1.01 (1.00) | 1.00 (1.00) | 0.98 (1.00) | 0.98 (1.00) |
-| strong r (follow) | 1.00 (1.00) | 1.16 (1.08) | 1.25 (1.12) | 1.32 (1.16) | 1.27 (1.13) | 1.25 (1.12) | 1.27 (1.13) |
-| high r (follow) | 1.00 (1.00) | 1.42 (1.21) | 1.52 (1.26) | 1.57 (1.29) | 1.50 (1.25) | 1.47 (1.24) | 1.50 (1.25) |
+| strong r (follow) | 1.00 (1.00) | 1.16 (1.08) | 1.25 (1.12) | 1.32 (1.16) | 1.27 (1.13) | 1.25 (1.12) | 1.24 (1.12) |
+| high r (follow) | 1.00 (1.00) | 1.42 (1.21) | 1.52 (1.26) | 1.57 (1.29) | 1.50 (1.25) | 1.38 (1.19) | 1.34 (1.17) |
 | ref P_lag / E | 5 / 5 | 56 / 56 | 115 / 120 | 196 / 195 | 291 / 292 | 388 / 395 | 538 / 548 |
 
 ### Rubber band at Last Light, N=2
@@ -95,8 +95,8 @@ The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitte
 |---|---|---|---|---|---|---|---|
 | weak r (follow) | 1.00 (1.00) | 0.64 (0.92) | 0.53 (0.92) | 0.57 (0.92) | 0.55 (0.92) | 0.54 (0.92) | 0.53 (0.92) |
 | ref r (follow) | 1.00 (1.00) | 0.86 (0.97) | 0.86 (0.96) | 0.88 (0.97) | 0.88 (0.97) | 0.88 (0.97) | 0.87 (0.97) |
-| strong r (follow) | 1.00 (1.00) | 1.00 (1.00) | 1.10 (1.08) | 1.15 (1.11) | 1.11 (1.08) | 1.09 (1.07) | 1.09 (1.07) |
-| high r (follow) | 1.00 (1.00) | 1.21 (1.16) | 1.33 (1.24) | 1.34 (1.26) | 1.27 (1.20) | 1.23 (1.17) | 1.23 (1.17) |
+| strong r (follow) | 1.00 (1.00) | 1.00 (1.00) | 1.10 (1.08) | 1.15 (1.11) | 1.11 (1.08) | 1.09 (1.07) | 1.09 (1.06) |
+| high r (follow) | 1.00 (1.00) | 1.21 (1.16) | 1.33 (1.24) | 1.34 (1.26) | 1.27 (1.20) | 1.23 (1.17) | 1.22 (1.16) |
 | ref P_lag / E | 5 / 5 | 49 / 56 | 103 / 120 | 171 / 195 | 259 / 292 | 346 / 395 | 475 / 548 |
 
 ### First night the rubber band reaches its knee/ceiling (N=2)
@@ -112,17 +112,17 @@ The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitte
 
 | N | n 1 | n 10 | n 20 | n 30 | n 45 | n 60 | n 80 | max/min over N, n 10-60 |
 |---|---|---|---|---|---|---|---|---|
-| 1 | 1.60 | 1.18 | 1.14 | 1.36 | 1.40 | 1.52 | 1.56 | |
+| 1 | 1.60 | 1.14 | 1.10 | 1.32 | 1.35 | 1.46 | 1.50 | |
 | 2 | 1.47 | 1.16 | 1.11 | 1.32 | 1.35 | 1.47 | 1.50 | |
 | 4 | 1.88 | 1.13 | 1.06 | 1.28 | 1.30 | 1.41 | 1.43 | |
 | 6 | 1.95 | 1.14 | 1.05 | 1.27 | 1.29 | 1.39 | 1.41 | |
-| 8 | 1.86 | 1.15 | 1.05 | 1.28 | 1.29 | 1.39 | 1.41 | 1.12 |
+| 8 | 1.86 | 1.15 | 1.05 | 1.28 | 1.29 | 1.39 | 1.41 | 1.09 |
 
 ### Bodies and the count cap, reference crew, Dusk
 
 | N | dial x Nf (uncapped) | count mult used | bodies n 10 (vs N=2; vs Normal vanilla) | bodies n 30 (vs N=2; vs Normal vanilla) | bodies n 60 (vs N=2; vs Normal vanilla) | bodies n 80 (vs N=2; vs Normal vanilla) | elite overflow cr n 80 |
 |---|---|---|---|---|---|---|---|
-| 1 | 1.85 | 1.85 | 15 (x0.73; x1.9) | 36 (x0.80; x3.3) | 57 (x0.75; x7.2) | 39 (x0.80; x3.8) | 0 |
+| 1 | 1.85 | 1.85 | 15 (x0.72; x1.8) | 35 (x0.78; x3.3) | 55 (x0.73; x7.0) | 38 (x0.78; x3.7) | 0 |
 | 2 | 1.85 | 1.85 | 21 (x1.00; x2.6) | 45 (x1.00; x4.1) | 76 (x1.00; x9.6) | 49 (x1.00; x4.7) | 0 |
 | 4 | 2.68 | 2.68 | 31 (x1.48; x3.8) | 67 (x1.49; x6.2) | 114 (x1.50; x14.5) | 73 (x1.50; x7.1) | 0 |
 | 6 | 3.51 | 3.00 | 40 (x1.92; x4.9) | 84 (x1.89; x7.8) | 148 (x1.96; x18.9) | 92 (x1.90; x9.0) | 0 |
@@ -132,7 +132,7 @@ The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitte
 
 | N | dial x Nf (uncapped) | count mult used | bodies n 10 (vs N=2; vs Normal vanilla) | bodies n 30 (vs N=2; vs Normal vanilla) | bodies n 60 (vs N=2; vs Normal vanilla) | bodies n 80 (vs N=2; vs Normal vanilla) | elite overflow cr n 80 |
 |---|---|---|---|---|---|---|---|
-| 1 | 1.85 | 1.85 | 15 (x1.00; x1.8) | 47 (x1.30; x4.4) | 30 (x0.43; x3.8) | 43 (x0.77; x4.2) | 0 |
+| 1 | 1.85 | 1.85 | 15 (x1.00; x1.8) | 46 (x1.26; x4.2) | 50 (x0.73; x6.3) | 42 (x0.76; x4.1) | 0 |
 | 2 | 1.85 | 1.85 | 15 (x1.00; x1.8) | 36 (x1.00; x3.4) | 68 (x1.00; x8.7) | 56 (x1.00; x5.5) | 0 |
 | 4 | 2.68 | 2.68 | 22 (x1.45; x2.7) | 54 (x1.48; x5.0) | 102 (x1.49; x12.9) | 83 (x1.49; x8.1) | 0 |
 | 6 | 3.51 | 3.00 | 30 (x1.97; x3.6) | 68 (x1.87; x6.3) | 133 (x1.94; x16.9) | 107 (x1.91; x10.4) | 0 |
@@ -175,8 +175,8 @@ Peak = the worst night actually fought (Surge or blood moon). Under any-crown lo
 |---|---|---|---|---|---|---|---|
 | weak: P (card/army/def) | 5 (0/4/3) | 47 (24/12/13) | 72 (50/17/7) | 135 (90/25/22) | 194 (143/32/22) | 238 (184/38/21) | 337 (265/47/32) |
 | ref: P (card/army/def) | 5 (0/4/3) | 63 (32/17/18) | 117 (83/28/9) | 206 (130/46/34) | 310 (218/62/36) | 395 (288/76/34) | 553 (406/103/54) |
-| strong: P (card/army/def) | 5 (0/4/3) | 75 (35/22/22) | 150 (102/42/11) | 277 (172/67/45) | 391 (259/92/49) | 502 (346/115/47) | 712 (493/156/76) |
-| high: P (card/army/def) | 5 (0/5/4) | 90 (39/29/29) | 184 (117/61/13) | 329 (187/94/58) | 461 (276/135/61) | 593 (369/175/57) | 843 (524/241/94) |
+| strong: P (card/army/def) | 5 (0/4/3) | 75 (35/22/22) | 150 (102/42/11) | 277 (172/67/45) | 391 (259/92/49) | 502 (346/115/47) | 695 (493/143/73) |
+| high: P (card/army/def) | 5 (0/5/4) | 90 (39/29/29) | 184 (117/61/13) | 329 (187/94/58) | 461 (276/135/61) | 556 (369/139/57) | 749 (524/147/90) |
 
 ## Generated: sensitivity (crew income x0.8 and x1.25, E_ref and e_N kept from the x1.0 fit)
 
@@ -189,5 +189,5 @@ Shows what happens when real crews grow slower or faster than the model before E
 | x1.0 | ref | 1.32 | 1.47 | 1.64 | 2.01 | 60 |
 | x1.0 | strong | 1.13 | 1.30 | 1.39 | 1.77 | >80 |
 | x1.25 | ref | 1.25 | 1.40 | 1.54 | 1.92 | 78 |
-| x1.25 | strong | 1.08 | 1.24 | 1.37 | 1.74 | >80 |
+| x1.25 | strong | 1.08 | 1.26 | 1.37 | 1.74 | >80 |
 

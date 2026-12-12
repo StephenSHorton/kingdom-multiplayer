@@ -251,6 +251,12 @@ fn draft_days(crew: Crew, nights: u32) -> Vec<bool> {
     out
 }
 
+/// Real limits a long reign meets (the Python `ARMY_CAP`, `KC_INCOME_CAP`, `CROWNS`): unit
+/// counts stop the army, writ income perks stop at 25 writs, and the pack has 7 unique Crowns.
+pub const ARMY_CAP: f64 = 150.0;
+pub const KC_INCOME_CAP: usize = 25;
+pub const CROWNS: f64 = 7.0;
+
 fn expected_weight(crew: Crew, island: u32, opening: bool, crowns_open: bool) -> f64 {
     let (gem, mut crown) = tier_odds(island, opening);
     let gem = (gem + crew.profile().gem).clamp(0.0, 1.0);
@@ -308,6 +314,7 @@ pub fn run_nights(cfg: &SimCfg, tier: usize, crew: Crew, players: u32, growth: f
     let k0 = dc.par;
     let drafts = draft_days(crew, nights);
     let (mut army, mut dfn) = (3.0f64, 2.0f64);
+    let mut crowns_taken = 0.0f64;
     let np = players as usize;
     let mut kingdom: Vec<f64> = Vec::new();
     let mut personal: Vec<Vec<f64>> = vec![Vec::new(); np];
@@ -375,15 +382,19 @@ pub fn run_nights(cfg: &SimCfg, tier: usize, crew: Crew, players: u32, growth: f
         let normal_bodies = vanilla_normal_credits(n) * ramp_vanilla(n) * bm / 2.2;
         // day: economy
         let econ = TIER_ECON[tier] * cp.skill * coin_factor(players) * growth;
-        let inc = (6.0 + 0.5 * d.min(16) as f64 + 3.0 * i as f64) * econ * (1.0 + 0.02 * kc as f64);
+        let inc = (6.0 + 0.5 * d.min(16) as f64 + 3.0 * i as f64) * econ * (1.0 + 0.02 * kc.min(KC_INCOME_CAP) as f64);
         let def_cap = (40 + 30 * i.min(3)) as f64;
         let to_def = 0.35 * inc / 2.0;
         let room = (def_cap * coin_factor(players) - dfn).max(0.0);
         dfn += to_def.min(room);
         army += 0.55 * inc / 3.0 + (to_def - room).max(0.0) * 2.0 / 3.0;
+        army = army.min(ARMY_CAP * coin_factor(players));
         if drafts[n as usize] {
-            let crowns_open = i >= 1;
+            let crowns_open = i >= 1 && crowns_taken < CROWNS;
             let w = expected_weight(crew, i, d == 1, crowns_open) * (1.0 - cp.skip);
+            if crowns_open && d != 1 {
+                crowns_taken += tier_odds(i, false).1;
+            }
             pending_k.push(w);
             for pp in pending_p.iter_mut() {
                 pp.push(w);
@@ -756,7 +767,7 @@ pub fn report() -> String {
     p(&format!("|---|{}", "---|".repeat(17)));
     let es: Vec<String> = (1..81usize).step_by(5).map(|n| format!("{:.0}", table[n])).collect();
     p(&format!("| E_ref | {} | {:.0} |\n", es.join(" | "), table[80]));
-    p("e_N fitted from the crew model (mean P_lag(N)/P_lag(2) over nights 10-60) vs the closed form 1 + 0.23(N-2) (0.72 solo), and the old forms:\n");
+    p("e_N fitted from the crew model (mean P_lag(N)/P_lag(2) over nights 10-60) vs the closed form 1 + 0.23(N-2) (0.69 solo), and the old forms:\n");
     p("The CAL config runs on the closed form (what DIFFICULTY.md publishes); the fitted column is the evidence for it.\n");
     p("| N | fitted e_N | closed form | old e_N 1+0.35(N-2) | rules.rs Nf regular | Nf blend std / blood |");
     p("|---|---|---|---|---|---|");

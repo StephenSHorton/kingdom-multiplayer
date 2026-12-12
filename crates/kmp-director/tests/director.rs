@@ -117,14 +117,14 @@ fn director_spend_is_clamped() {
 #[test]
 fn pressure_slope_stops_at_n_cap_and_the_spine_keeps_following_e_ref() {
     let cfg = DirectorConfig::default();
-    assert_eq!(cfg.n_cap, 100);
+    assert_eq!(cfg.n_cap, 80);
     for t in &LADDER {
         let slope = |n: u32| threat::s_tier(&cfg, t, &E_REF_DEFAULT, n) / config::e_ref_lookup(&E_REF_DEFAULT, n);
         // past n_cap only E_ref moves the spine: the slope part g^(n_cap - 1) is fixed
-        for n in [100, 150, 400, 540, 900] {
-            assert!((slope(n) - slope(100)).abs() < 1e-9 * slope(100), "{n}");
+        for n in [80, 100, 150, 400, 540, 900] {
+            assert!((slope(n) - slope(80)).abs() < 1e-9 * slope(80), "{n}");
         }
-        assert!(slope(99) < slope(100) || t.g == 1.0);
+        assert!(slope(79) < slope(80) || t.g == 1.0);
         // and the spine keeps growing with a long reign's expected power
         assert!(threat::s_tier(&cfg, t, &E_REF_DEFAULT, 400) > threat::s_tier(&cfg, t, &E_REF_DEFAULT, 150));
         assert!(threat::s_tier(&cfg, t, &E_REF_DEFAULT, 900) > threat::s_tier(&cfg, t, &E_REF_DEFAULT, 540));
@@ -157,7 +157,7 @@ fn headcount_cancels_in_pressure() {
 
 #[test]
 fn e_n_curve() {
-    assert_eq!(e_n_default(1), 0.72);
+    assert_eq!(e_n_default(1), 0.69);
     assert_eq!(e_n_default(2), 1.0);
     assert!((e_n_default(6) - 1.92).abs() < 1e-12);
     assert!((e_n_default(8) - 2.38).abs() < 1e-12);

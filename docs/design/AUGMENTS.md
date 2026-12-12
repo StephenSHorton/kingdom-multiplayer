@@ -206,7 +206,8 @@ This is how the mode meets Stephen's requirement: it must stay hard, with tiered
   | Might, 1 / 4 players | 1 / 2 | 10 / 45 | 36 / 159 | 122 / 430 | 291 / 886 | 436 / 1254 | 686 / 1882 | 942 / 2522 | 1202 / 3175 |
 
   - Before the spill pass the effect a pick added fell to 0.46 of a writ by island 12 and 0.01 by island 30 (after cap groups, solo), while each pick still booked at least 1 weight. Now a pick is always one printed effect, and its weight stays at the tier's (about 5 a pick, Crowns and Gems included).
-  - Power is linear in picks with no ceiling; the bill is too. The director's `E_ref` is refit to this curve (DIFFICULTY-SIM "long reigns"): over 30 islands the Dusk reference crew of 2-4 sits at about 1.5 on normal nights and below 1.95 on Surges, never past the knee.
+  - Power is linear in picks with no ceiling; the bill is too. The director's `E_ref` is refit to this curve (DIFFICULTY-SIM "long reigns"): over 30 islands the Dusk reference crew of 1-4 sits at 1.2-1.57 on normal nights and below 1.96 on Surges, never past the knee.
+  - **What is measured and what is not.** Field + Might = 1.00 per pick holds by definition (Might is the share the fields cannot carry). The measured part is the field share: it falls to 0.10-0.14 of a pick by island 30, so late power lives in Might, and Might only becomes real power once the rank bonuses (§3.11) are hooked into the game. Until then a late pick is mostly bill: the full-weight seal rule must not go live before the rank bonuses do.
   - Coinfall adds no factor of its own.
 
 **What the card face shows.** Tithe pips = `round_half_up(k_now × power_weight / 1.5)`: the part of its weight the director passes through to threat right now, shown before the pick. `k_now` is the slope of the director's rubber band where the crew stood at the last dawn (DIFFICULTY §3.3-3.4): `k_up[step]` in the normal band, less below expectation or past the knee. In the band at Dusk that is Copper 1, Gem 2, Crown 3 (a Tithe +5 Crown shows 5). At Last Light it is 2, 3 and 5. Next to the pips sits the silhouette of the enemy kind the writ's Banner makes likelier: the first kind eligible tonight for its first tag, in DIFFICULTY §3.5 table order (below). Greedmarks show their event glyph (a Surge mark) instead of pips.
@@ -435,6 +436,7 @@ That set was too thin: `coinfall-sim` showed personal screens empty 81-96% of th
 - by first Banner: Yew 10, Sheaf 13, Bastion 9, Saddle 21, Camp 7, Bounty 11; Greedmark 12; Meta 3 (no Banner);
 - 7 Crown writs (§2.3);
 - 23 personal and 13 area writs on the personal screens.
+- The spill pass (§2.5) adds 5 launch standing writs (#132-#136), so the launch set is **91 writs**: Yew 10, Sheaf 13, Bastion 10, Saddle 24, Camp 7, Bounty 12 by first Banner; 26 personal writs.
 
 Solo runs pay for the wider pool in Banner rates: with 21 personal Saddle writs competing for 7 hand slots (the hand cap of that pass, removed by the seals pass, §2.5), a solo monarch's Saddle reaches Raised in 64% of 3-island launch-set reigns (99% before, when all 3 Saddle writs were always taken), and Sheaf Full drops from 88% to 47%.
 
