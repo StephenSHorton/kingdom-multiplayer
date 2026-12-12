@@ -930,7 +930,9 @@ fn cmd_wavecalc(req: &Json) -> Json {
         for n in counts {
             crate::players::players().force_wave_count(n.max(1));
             let mut logs = 0u8;
-            let r = invoke_inst(rt, em, "GetEnemies", &mut [wave, &mut logs as *mut u8 as *mut c_void]);
+            // A dry scope for the threat director: this build is a probe, never a side build of
+            // tonight's frozen plan or the trigger of a late plan.
+            let r = crate::director::dry_scope_tonight(|| invoke_inst(rt, em, "GetEnemies", &mut [wave, &mut logs as *mut u8 as *mut c_void]));
             let f = factors(&cfg(), n.max(1));
             match r {
                 Ok(list) if !list.is_null() => {

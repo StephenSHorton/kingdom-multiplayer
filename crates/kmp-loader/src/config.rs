@@ -202,7 +202,7 @@ impl Config {
                 }
                 (k, v) if crate::director::Settings::is_key(k) => {
                     if !c.director.apply(k, v) {
-                        c.warnings.push(format!("bad [director] value for {k}"));
+                        warnings.push(format!("unknown or mistyped key '{k}'"));
                     }
                 }
                 (k, v) if crate::counter::CounterConfig::is_key(k) => {

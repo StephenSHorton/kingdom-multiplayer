@@ -424,6 +424,8 @@ field  opt Assembly-CSharp.dll - Wave type
 method opt UnityEngine.CoreModule.dll UnityEngine AnimationCurve Evaluate 1
 method opt UnityEngine.CoreModule.dll UnityEngine Object get_name 0
 method opt UnityEngine.CoreModule.dll UnityEngine GameObject get_activeInHierarchy 0
+method opt UnityEngine.CoreModule.dll UnityEngine Component get_gameObject 0
+method opt UnityEngine.CoreModule.dll UnityEngine Component GetComponent 1
 class  opt Assembly-CSharp.dll - Boss
 field  opt Assembly-CSharp.dll - Boss level
 method opt Assembly-CSharp.dll - Boss SetStartingLevel 1

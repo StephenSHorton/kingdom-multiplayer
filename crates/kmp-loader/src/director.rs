@@ -430,6 +430,14 @@ pub fn apply_routes(p: &PurchasePlan, spawnable: impl Fn(Kind) -> bool) -> Appli
     a
 }
 
+/// Whether a purchase of vanilla kind `k` can be appended tonight: a kind the glue spawns as an
+/// extra blueprint and not zero-weighted for this wave (the same rule for the plan and wavecalc).
+pub fn route_ok(k: Kind, weight_override: &[(Kind, f64)]) -> bool {
+    matches!(k, Kind::TrollWeak | Kind::ToughTroll | Kind::Squid | Kind::Lurker | Kind::Crusher | Kind::Knight | Kind::Archer)
+        && enemy_of_kind(k).is_some()
+        && weight_override.iter().all(|w| w.0 != k || w.1 > 0.0)
+}
+
 /// The appends of build `idx` when tonight's wave is built `sides` times (once per side):
 /// round-robin, so the sides differ by at most one.
 pub fn side_share(appends: &[Kind], idx: usize, sides: usize) -> Vec<Kind> {
@@ -603,6 +611,8 @@ static DRY: AtomicBool = AtomicBool::new(false);
 static DRY_IDX: AtomicU32 = AtomicU32::new(0);
 /// The night a dry run prices (dawn runs before the plan exists, so `st.plan` is last night's).
 static DRY_N: AtomicU32 = AtomicU32::new(0);
+/// Tier a dry run prices with (`wavecalc {director:{tier}}`); `u32::MAX` = the campaign's.
+static DRY_TIER: AtomicU32 = AtomicU32::new(u32::MAX);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
 pub static C_ADD_APPLIED: AtomicU64 = AtomicU64::new(0);
@@ -633,6 +643,13 @@ pub fn dry_scope<T>(idx: u32, n: u32, f: impl FnOnce() -> T) -> T {
     DRY_IDX.store(prev_idx, Ordering::Release);
     DRY.store(prev, Ordering::Release);
     r
+}
+
+/// A dry scope for a `GetEnemies` call made outside the director (coop-rules `wavecalc`): the
+/// director's hooks then never take a side build of tonight's plan or start a late plan.
+pub fn dry_scope_tonight<T>(f: impl FnOnce() -> T) -> T {
+    let n = with_state(|st| st.plan.as_ref().map(|p| p.n).or(st.camp.as_ref().map(|c| c.last_n)).unwrap_or(1)).max(1);
+    dry_scope(0, n, f)
 }
 
 fn jsonl(j: &Json) {
@@ -1130,7 +1147,12 @@ unsafe fn before_geten(rt: &Runtime, wave: Ptr, td: i32, md: i32) -> Option<Wave
     let s = settings();
     let ramp = rampup(rt, md).unwrap_or(1.0);
     let dry = DRY.load(Ordering::Acquire);
+    let dry_tier = TierId::from_index(DRY_TIER.load(Ordering::Acquire) as usize).filter(|_| dry);
     let (seed, n, tier, idx, tonight) = with_state(|st| {
+        if dry && st.camp.is_none() {
+            // wavecalc before any campaign was seen: settings tier, a fixed seed.
+            return Some((derive_seed(&s, "wavecalc"), DRY_N.load(Ordering::Acquire), dry_tier.unwrap_or(s.tier), DRY_IDX.load(Ordering::Acquire), false));
+        }
         let c = st.camp.as_ref()?;
         let (idx, tonight) = match st.plan.as_ref() {
             _ if dry => (DRY_IDX.load(Ordering::Acquire), false),
@@ -1140,7 +1162,7 @@ unsafe fn before_geten(rt: &Runtime, wave: Ptr, td: i32, md: i32) -> Option<Wave
         // The roll seed's night: the night a dry run prices, else tonight's plan (the same n, so
         // the dawn pricing and the dusk build roll alike).
         let n = if dry { DRY_N.load(Ordering::Acquire) } else { st.plan.as_ref().map(|p| p.n).unwrap_or(c.last_n) };
-        Some((c.seed, n, c.tier, idx, tonight))
+        Some((c.seed, n, dry_tier.unwrap_or(c.tier), idx, tonight))
     })?;
     let t = kmp_director::config::tier(tier);
     Some(WaveCtx { dry, rampup: ramp, seed, n, idx, tier_volume: t.tier_volume, cap_total: s.cfg.cap_total, tonight, adds: vec![] })
@@ -1176,23 +1198,54 @@ unsafe extern "C-unwind" fn h_add(this: Ptr, ty: i32, curve: Ptr, day: i32, mult
     match ours {
         Ok(Some(m)) => {
             C_ADD_APPLIED.fetch_add(1, Ordering::Relaxed);
-            OWNS_ADD.store(true, Ordering::Release);
+            // Cleared on drop, so a managed exception unwinding through the trampoline cannot
+            // leave coop-rules passing every later call through unscaled.
+            let _own = Flag::set(&OWNS_ADD);
             tramp!(T_ADD, AddFn)(this, ty, curve, day, m, list, log, mi);
-            OWNS_ADD.store(false, Ordering::Release);
         }
-        _ => tramp!(T_ADD, AddFn)(this, ty, curve, day, mult, list, log, mi),
+        _ => {
+            OWNS_ADD.store(false, Ordering::Release);
+            tramp!(T_ADD, AddFn)(this, ty, curve, day, mult, list, log, mi)
+        }
+    }
+}
+
+/// Sets an atomic flag for a scope; clears it on drop (unwinding included).
+struct Flag(&'static AtomicBool);
+
+impl Flag {
+    fn set(f: &'static AtomicBool) -> Flag {
+        f.store(true, Ordering::Release);
+        Flag(f)
+    }
+}
+
+impl Drop for Flag {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Puts the outer `GetEnemies` context back on drop (unwinding included), so a throw inside the
+/// game's build never leaves a stale context for the next `AddEnemies` call.
+struct CtxScope(Option<WaveCtx>);
+
+impl Drop for CtxScope {
+    fn drop(&mut self) {
+        *lock(&CTX) = self.0.take();
     }
 }
 
 unsafe extern "C-unwind" fn h_geten(this: Ptr, wave: Ptr, td: i32, md: i32, days: i32, logs: u8, mi: *const c_void) -> Ptr {
     let ctx = catch_unwind(AssertUnwindSafe(|| crate::shared().and_then(|s| before_geten(&s.rt, wave, td, md)))).ok().flatten();
     let on = ctx.is_some();
-    if on {
-        *lock(&CTX) = ctx;
-    }
+    // Always set (None when the director is not acting), restored when this call ends.
+    let outer = std::mem::replace(&mut *lock(&CTX), ctx);
+    let scope = CtxScope(outer);
     let r = tramp!(T_GETEN, GetEnFn)(this, wave, td, md, days, logs, mi);
     if on {
         let ctx = lock(&CTX).take();
+        drop(scope);
         let _ = catch_unwind(AssertUnwindSafe(|| {
             if let (Some(c), Some(s)) = (ctx, crate::shared()) {
                 after_geten(&s.rt, c, wave, td, md, days, r);
@@ -1323,7 +1376,9 @@ unsafe fn apply_to_build(rt: &Runtime, list: Ptr, wave: Ptr, name: &str, td: i32
     });
 }
 
-/// Side table of director-levelled bosses: (boss component, level before).
+/// Side table of director-levelled bosses: (GC handle of the boss component, level before). The
+/// handle keeps the managed object alive, so the table never holds a freed pointer after a scene
+/// change (a destroyed Unity object is still a valid managed object; calls on it fail cleanly).
 static LEVELLED: Mutex<Vec<(usize, i32)>> = Mutex::new(Vec::new());
 
 unsafe fn boss_component(rt: &Runtime, enemy: Ptr) -> Option<Ptr> {
@@ -1360,17 +1415,18 @@ unsafe fn after_instantiate(rt: &Runtime, bp: Ptr, enemy: Ptr) {
     // A pooled boss spawned again before the tick restored it: restore first.
     let prev = {
         let mut t = lock(&LEVELLED);
-        t.iter().position(|e| e.0 == boss as usize).map(|i| t.remove(i))
+        t.iter().position(|e| (rt.api.il2cpp_gchandle_get_target)(e.0) == boss).map(|i| t.remove(i))
     };
-    if let Some((_, orig)) = prev {
+    if let Some((h, orig)) = prev {
         set_level(rt, boss, orig);
+        (rt.api.il2cpp_gchandle_free)(h);
         C_BOSS_RESTORED.fetch_add(1, Ordering::Relaxed);
     }
     let Some(add) = lv else { return };
     let orig = rt.get_field::<i32>(boss, "level").unwrap_or(0);
     if set_level(rt, boss, orig + add as i32) {
         C_BOSS_LEVELS.fetch_add(1, Ordering::Relaxed);
-        lock(&LEVELLED).push((boss as usize, orig));
+        lock(&LEVELLED).push(((rt.api.il2cpp_gchandle_new)(boss, false), orig));
         info!("director: {name} levelled {orig} -> {} (+{add})", orig + add as i32);
     }
 }
@@ -1390,12 +1446,15 @@ unsafe extern "C-unwind" fn h_inst(this: Ptr, pos: *const [f32; 3], parent: Ptr,
 /// Restores bosses that went back to the pool (inactive) to the level they had before.
 unsafe fn restore_pooled(rt: &Runtime) {
     let entries: Vec<(usize, i32)> = lock(&LEVELLED).clone();
-    for (boss, orig) in entries {
-        let b = boss as Ptr;
-        let alive = invoke_inst(rt, b, "get_gameObject", &mut []).ok().filter(|g| !g.is_null()).and_then(|g| call_bool(rt, g, "get_activeInHierarchy"));
+    for (h, orig) in entries {
+        let b = (rt.api.il2cpp_gchandle_get_target)(h);
+        let alive = if b.is_null() { None } else { invoke_inst(rt, b, "get_gameObject", &mut []).ok().filter(|g| !g.is_null()).and_then(|g| call_bool(rt, g, "get_activeInHierarchy")) };
         if alive != Some(true) {
-            set_level(rt, b, orig);
-            lock(&LEVELLED).retain(|e| e.0 != boss);
+            if !b.is_null() {
+                set_level(rt, b, orig);
+            }
+            lock(&LEVELLED).retain(|e| e.0 != h);
+            (rt.api.il2cpp_gchandle_free)(h);
             C_BOSS_RESTORED.fetch_add(1, Ordering::Relaxed);
             info!("director: pooled boss restored to level {orig}");
         }
@@ -1603,8 +1662,7 @@ fn freeze(st: &mut State, s: &Settings, n: u32, how: &'static str, w: (&str, usi
     let x = NightIn { n, players: inp.players, rampup: inp.rampup, power: inp.p_used, blood, vanilla: vanilla.clone(), seen: c.seen.clone(), entity_room: room, shares, weight_override: inp.weight_override.clone() };
     c.pre = Some((c.rhythm.clone(), c.ema));
     let (dawn, purch) = plan_night(&cfg, &mut c.rhythm, &mut c.ema, &x);
-    let spawn_ok: Vec<Kind> = ALL_KINDS.iter().copied().filter(|k| inp.weight_override.iter().all(|w| w.0 != *k || w.1 > 0.0) && enemy_of_kind(*k).is_some()).collect();
-    let applied = apply_routes(&purch, |k| spawn_ok.contains(&k) && matches!(k, Kind::TrollWeak | Kind::ToughTroll | Kind::Squid | Kind::Lurker | Kind::Crusher | Kind::Knight | Kind::Archer));
+    let applied = apply_routes(&purch, |k| route_ok(k, &inp.weight_override));
     let t = kmp_director::config::tier(c.tier);
     let bank_before_leftover = c.rhythm.bank;
     c.rhythm.bank_leftover(&cfg, t, dawn.night.t0, purch.leftover + applied.refund);
@@ -1819,12 +1877,18 @@ unsafe fn poll(rt: &Runtime) {
     let cs = cs.unwrap_or(std::ptr::null_mut());
     let real = rt.get_field::<i32>(cs, "realStartDateTime").unwrap_or(0) as i64;
     let biome = rt.get_field::<i32>(cs, "biomeIndex").unwrap_or(0);
-    let key = crate::sidecar::campaign_key(real, biome);
+    let fp = campaign_fp(rt, cs);
+    if fp == 0 {
+        // The fingerprint is part of the key (the only per-campaign part): wait for it rather
+        // than load or write a file under a key two campaigns can share.
+        undo_very_hard(Some(rt), "campaign fingerprint not readable yet");
+        return set_inactive("campaign fingerprint not readable yet");
+    }
+    let key = crate::sidecar::campaign_key(real, biome, fp);
     let d = managers_field(rt, "director").unwrap_or(std::ptr::null_mut());
     let reign = call_i32(rt, d, "get_TotalDaysInReign").unwrap_or(0).max(0) as u32;
     let land = call_i32(rt, cs, "get_CurrentLand");
     let reign_no = rt.get_field::<i32>(cs, "reign").unwrap_or(0);
-    let fp = campaign_fp(rt, cs);
     // Campaign change: load its sidecar, or opt a new one in.
     let changed = with_state(|st| st.camp.as_ref().map(|c| c.key != key).unwrap_or(true));
     if changed {
@@ -1834,7 +1898,7 @@ unsafe fn poll(rt: &Runtime) {
             load_unlocks(st);
             st.plan = None;
             st.camp = match &loaded {
-                Ok(Some(j)) if fp_mismatch(sidecar_fp(j), fp) || stale_sidecar(j.num("reign").map(|x| x as i32).unwrap_or(0), j.num("last_n").map(|x| x.max(0.0) as u32).unwrap_or(0), reign_no, reign) => {
+                Ok(Some(j)) if fp_mismatch(sidecar_fp(j), fp) => {
                     let opt = s.opt_in_new && reign <= 1;
                     warn!("director: campaign {key}: sidecar belongs to another campaign in this slot (it: reign {:?} day {:?} fp {:?}; the game: reign {reign_no} day {reign} fp {fp:016x}); starting over, opted in {opt}", j.num("reign"), j.num("last_n"), j.str("fp"));
                     let mut c = new_campaign(&key, &s, s.tier);
@@ -1842,6 +1906,18 @@ unsafe fn poll(rt: &Runtime) {
                     c.reign = reign_no;
                     c.fp = fp;
                     flush_now(&mut c, "stale sidecar replaced");
+                    Some(c)
+                }
+                Ok(Some(j)) if stale_sidecar(j.num("reign").map(|x| x as i32).unwrap_or(0), j.num("last_n").map(|x| x.max(0.0) as u32).unwrap_or(0), reign_no, reign) => {
+                    // This campaign's own file (the key holds its fingerprint) with counters ahead
+                    // of the game, e.g. a save restored from the cloud: keep the opt-in, tier and
+                    // seed (the tier lock), restart the night counters from the game's.
+                    let mut c = camp_from(j, &key, &s);
+                    warn!("director: campaign {key}: sidecar ahead of the game (it: reign {:?} day {:?}; the game: reign {reign_no} day {reign}); keeping opt-in {} and tier {}, night counters restart", j.num("reign"), j.num("last_n"), c.opted_in, c.tier.name());
+                    c.reign = reign_no;
+                    c.last_n = reign.saturating_sub(1);
+                    c.fp = fp;
+                    flush_now(&mut c, "counters resynced");
                     Some(c)
                 }
                 Ok(Some(j)) => {
@@ -2249,17 +2325,21 @@ pub fn wavecalc(args: &Json) -> Json {
         };
         let n_dry = args.num("n").map(|x| x.max(1.0) as u32).unwrap_or_else(|| with_state(|st| st.plan.as_ref().map(|p| p.n).or(st.camp.as_ref().map(|c| c.last_n)).unwrap_or(1)).max(1));
         let was = ACTIVE.swap(true, Ordering::AcqRel);
+        let want_tier = args.num("tier").and_then(|t| TierId::from_index(t as usize));
+        DRY_TIER.store(want_tier.map(|t| t.index() as u32).unwrap_or(u32::MAX), Ordering::Release);
         let mut sides = Vec::new();
         for k in 0..w.sides {
             match dry_build(rt, &w, k, n_dry) {
                 Ok(v) => sides.push(v),
                 Err(e) => {
                     ACTIVE.store(was, Ordering::Release);
+                    DRY_TIER.store(u32::MAX, Ordering::Release);
                     return fail("failed", e);
                 }
             }
         }
         ACTIVE.store(was, Ordering::Release);
+        DRY_TIER.store(u32::MAX, Ordering::Release);
         let s = settings();
         let (mut camp, n_now) = with_state(|st| (st.camp.clone(), st.camp.as_ref().map(|c| c.last_n).unwrap_or(1)));
         let tier = args.num("tier").and_then(|t| TierId::from_index(t as usize)).or(camp.as_ref().map(|c| c.tier)).unwrap_or(s.tier);
@@ -2278,7 +2358,7 @@ pub fn wavecalc(args: &Json) -> Json {
         let shares = axis_shares(inp.m.archers_pts, inp.m.towers_pts, inp.m.walls_pts, inp.m.power.army - inp.m.archers_pts, inp.p_used.total());
         let x = NightIn { n, players: inp.players, rampup: inp.rampup, power: inp.p_used, blood: w.wtype == 2, vanilla: vk.clone(), seen: c.seen.clone(), entity_room: room, shares, weight_override: inp.weight_override.clone() };
         let (dawn, purch) = plan_night(&cfg, &mut rhythm, &mut ema, &x);
-        let applied = apply_routes(&purch, |k| matches!(k, Kind::TrollWeak | Kind::ToughTroll | Kind::Squid) && inp.weight_override.iter().all(|w| w.0 != k || w.1 > 0.0));
+        let applied = apply_routes(&purch, |k| route_ok(k, &inp.weight_override));
         Json::obj()
             .with("wave", w.name)
             .with("sides", w.sides)
@@ -2339,6 +2419,27 @@ mod tests {
         assert!(c.mod_enabled(ID));
         assert!(c.director.opt_in_new);
         assert_eq!(c.director.tier, TierId::Gloam);
+    }
+
+    #[test]
+    fn a_bad_director_value_in_kmp_toml_is_reported() {
+        let c = crate::config::Config::from_text("[director]\ntier = 9\nkappa = \"x\"\nnope = 1\n");
+        assert_eq!(c.warnings.len(), 3, "{:?}", c.warnings);
+        assert!(c.warnings.iter().any(|w| w.contains("director.tier")), "{:?}", c.warnings);
+        assert_eq!(c.director, Settings::default(), "bad values leave the defaults");
+    }
+
+    /// The dusk plan and `wavecalc {director}` carry out the same purchases.
+    #[test]
+    fn one_route_rule_for_the_plan_and_wavecalc() {
+        let none: [(Kind, f64); 0] = [];
+        for k in [Kind::TrollWeak, Kind::ToughTroll, Kind::Squid, Kind::Lurker, Kind::Crusher, Kind::Knight, Kind::Archer] {
+            assert!(route_ok(k, &none), "{k:?}");
+            assert!(!route_ok(k, &[(k, 0.0)]), "{k:?} zero-weighted tonight");
+        }
+        for k in [Kind::Boss, Kind::Stealer, Kind::Sapper, Kind::Broodmother] {
+            assert!(!route_ok(k, &none), "{k:?} is never a plain append");
+        }
     }
 
     #[test]
