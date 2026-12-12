@@ -44,9 +44,13 @@ pub struct DawnIn {
     pub blood: bool,
     /// Credit value of the vanilla wave tonight (`W_v`).
     pub w_v: f64,
+    /// Whether `P_card` is measured (Coinfall on and read). Picks the `E_ref` curve
+    /// ([`config::ERefCurve::for_card`]): the long table only with measured card power.
+    pub card_measured: bool,
 }
 
-/// Steps 1-3 and the forecast, with the default `E_ref` and `e_N` curves.
+/// Steps 1-3 and the forecast, with the default `e_N` curve and the `E_ref` curve for
+/// `x.card_measured`.
 pub fn plan_dawn(cfg: &DirectorConfig, rhythm: &mut night::Rhythm, ema: &mut power::Ema, x: DawnIn) -> DawnPlan {
     let t = config::tier(cfg.tier);
     let p_lag = ema.update(cfg.ema_alpha, x.p_dawn);
@@ -54,7 +58,7 @@ pub fn plan_dawn(cfg: &DirectorConfig, rhythm: &mut night::Rhythm, ema: &mut pow
     let target = threat::target(
         cfg,
         t,
-        &config::E_REF_DEFAULT,
+        config::ERefCurve::for_card(x.card_measured).table(),
         threat::TargetIn { n: x.n, e_n, rd: threat::rd(cfg, x.rampup), p_lag },
     );
     let night = rhythm.plan(cfg, t, x.n, target.t0, x.blood, x.w_v);
