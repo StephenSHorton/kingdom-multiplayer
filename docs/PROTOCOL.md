@@ -122,8 +122,9 @@ Whitelist (`validate::Rules::default`). Each kind is bound to one channel, one r
 | PEER_LEFT | 7 | CONTROL | h->c | 2 (`peer u16`) | 50, 100 |
 | GAME | 32 | GAME | both | max | 4000, 8000; 8 MB/s |
 | BULK | 33 | BULK | both | max | 500, 1000; 128 MB/s |
-| STATE | 34 | STATE (unrel) | both | 1184 | 500, 1000 |
+| STATE | 34 | STATE (unrel) | both | 1180 | 500, 1000 |
 
+- "max" is `MAX_PAYLOAD` = 524288 - 16 (envelope) - 4 (protocol 2). The STATE cap is 1200 - 16 - 4. The 4 bytes are kept free for the forward header of a second copy per PC (docs/design/TWO-COPIES-PER-PC.md), so a forwarded copy's messages fit the transport limits exactly like a direct peer's.
 - Kinds below 32 are session-internal and fixed. Application kinds (32 and up) can be added or tuned with `Rules::set`.
 - The defaults are generous on purpose: real rates are unknown until the M3 traffic capture, and a world sync must never trip a limit.
 - Rate limits are counted when a message arrives, not when it was sent. After a stall (a receiver that stops polling, or a held link), a sender that stayed within its rate can land a whole backlog in one tick. Size each burst for the longest stall tolerated (up to `timeout_ms`), or a reliable-channel kick follows. Size the M3 numbers with this in mind.

@@ -12,6 +12,12 @@ Usage: python -I tools/rig/drive.py <scenario> [args...]
   twopc-play                 after twopc, quickly (before night 1's wave takes crowns): recruit by the forwarded
                              copy i3, i3 leaves and auto-rejoins, any-crown game over (host crownloss slot 1
                              drop + steal after a wavespawn) reaching all 4, then i2 leaves and the host drops i3 with it
+  twopc --direct 4           the same plus i4, a first copy that joins the host's link port (5-copy mixed run:
+                             --count 5 --second-copy 1,3 --local-ports 47391,47391,47392,47392,0); twopc-play
+                             --direct 4 then checks all 5
+  churn [--direct 4] [--prefix P]  after twopc: i2 (relay) leaves while i3 is mid-admission, both rejoin (slots
+                             reused), i2 is killed while i3 is mid-admission, then a forced any-crown game over on
+                             the rest; P = the run's --profile-prefix (names in the host's join lines)
 
 The run folder comes from %LOCALAPPDATA%/kingdom-multiplayer/rig/current. Ports are 47100 + i.
 Every wait has a deadline; a failed step prints FAIL and exits 1.
@@ -99,11 +105,14 @@ def join(n, skin_offset=0, host_loaded=False):
     return 0
 
 
-def twopc(host_port=47300):
+def twopc(host_port=47300, direct=()):
     # i1 and i3 (second copies) start their own campaign at the biome select and auto-join.
-    for i in (0, 2):
+    # `direct`: more first copies (i4, ...) that join the host's link port like a second PC.
+    firsts = (0, 2) + tuple(direct)
+    joiners = (1, 2, 3) + tuple(direct)
+    for i in firsts:
         log(f"newgame i{i}: {cmd(i, {'cmd': 'newgame'}).get('ok')}")
-    for i in (0, 2):
+    for i in firsts:
         if not wait_count(i, r"newgame done", 1, deadline_s=240):
             return 1
     log("first copies' campaigns running; i1 and i3 start theirs and auto-join on their own")
@@ -112,19 +121,21 @@ def twopc(host_port=47300):
     while time.time() < end and not cmd(0, {"cmd": "status"}).get("coop", {}).get("join_available"):
         time.sleep(2)
     log(f"join i2 (forwards i3): {cmd(2, {'cmd': 'join', 'port': host_port})}")
+    for k in direct:
+        log(f"join i{k} (direct, like another PC): {cmd(k, {'cmd': 'join', 'port': host_port})}")
     skinned = set()
     end = time.time() + 600
     while time.time() < end:
-        for k in (1, 2, 3):
+        for k in joiners:
             if k not in skinned and count(k, r"Successfully caught up to host!", True) >= 1:
                 skinned.add(k)
-                log(f"i{k} caught up; skin select: {cmd(k, {'cmd': 'newgame', 'skin': k}).get('ok')}")
+                log(f"i{k} caught up; skin select: {cmd(k, {'cmd': 'newgame', 'skin': k % 5}).get('ok')}")
         # Each joiner: its own campaign's newgame plus the joiner skin select (a select the game
         # already closed by itself ends as "gave up"; the skin is still checked in `players`).
-        done = [k for k in (1, 2, 3) if count(k, r"newgame (done|gave up)") >= 2]
+        done = [k for k in joiners if count(k, r"newgame (done|gave up)") >= 2]
         slots = count(0, r"slot \d+ caught up")
-        if len(done) == 3 and slots >= 3:
-            log(f"all four in (host 'slot k caught up' lines: {slots})")
+        if len(done) == len(joiners) and slots >= len(joiners):
+            log(f"all {len(joiners) + 1} in (host 'slot k caught up' lines: {slots})")
             return 0
         time.sleep(2)
     print(f"FAIL: joins incomplete (skinned {sorted(skinned)}, host caught-up lines {count(0, r'slot \d+ caught up')})")
@@ -163,26 +174,32 @@ def slot_of(i, k, key):
     return None
 
 
-def census():
-    return [(cmd(i, {"cmd": "objects", "class": "Beggar"}).get("count"), cmd(i, {"cmd": "objects", "class": "Peasant"}).get("count")) for i in range(4)]
+def census(n=4):
+    return [(cmd(i, {"cmd": "objects", "class": "Beggar"}).get("count"), cmd(i, {"cmd": "objects", "class": "Peasant"}).get("count")) for i in range(n)]
 
 
-def twopc_play():
+def my_slot(i):
+    return cmd(i, {"cmd": "net"}).get("np", {}).get("my_slot")
+
+
+def twopc_play(n=4):
     ok = True
-    # 1. Recruit by the forwarded copy (slot 3): camp coins at x -14..-19, then drop riding past
+    s3 = my_slot(3)
+    log(f"forwarded copy i3 has slot {s3}")
+    # 1. Recruit by the forwarded copy: camp coins at x -14..-19, then drop riding past
     #    the vagrants near x -6.
-    before = census()
+    before = census(n)
     log(f"census before (Beggar, Peasant) per instance: {before}")
     cmd(3, {"cmd": "move", "x": -20})
     end = time.time() + 40
-    while time.time() < end and (slot_of(3, 3, "coins") or 0) < 3:
+    while time.time() < end and (slot_of(3, s3, "coins") or 0) < 3:
         time.sleep(1)
-    log(f"i3 wallet after the coin pile: {slot_of(3, 3, 'coins')}")
+    log(f"i3 wallet after the coin pile: {slot_of(3, s3, 'coins')}")
     cmd(3, {"cmd": "move", "x": 0})
     drops = 0
     end = time.time() + 30
     while time.time() < end:
-        x = slot_of(3, 3, "x") or -99
+        x = slot_of(3, s3, "x") or -99
         if x > -8.5 and drops < 2:
             log(f"drop at x {x:.2f}: {cmd(3, {'cmd': 'drop'})}")
             drops += 1
@@ -191,14 +208,14 @@ def twopc_play():
             break
         time.sleep(0.25)
     time.sleep(6)
-    after = census()
-    wallets = [slot_of(i, 3, "coins") for i in range(4)]
+    after = census(n)
+    wallets = [slot_of(i, s3, "coins") for i in range(n)]
     log(f"census after: {after}; slot 3 wallet per instance: {wallets}")
     if not (len(set(after)) == 1 and after[0][1] > before[0][1] and len(set(wallets)) == 1):
-        print("FAIL: recruit by the forwarded copy not seen the same on all 4")
+        print(f"FAIL: recruit by the forwarded copy not seen the same on all {n}")
         ok = False
     # 2. The forwarded copy leaves, then auto-rejoins through its relay.
-    host_caught = count(0, r"slot 3 caught up")
+    host_caught = count(0, r"slot \d+ caught up")
     i3_caught = count(3, r"Successfully caught up to host!", True)
     log(f"i3 leave: {cmd(3, {'cmd': 'leave'})}")
     if not wait_count(0, r"forward: sub-peer \d+ of conn \d+ closed by its relay", 1, deadline_s=30, what="host sees the forwarded copy leave"):
@@ -208,17 +225,20 @@ def twopc_play():
     if not wait_count(3, r"Successfully caught up to host!", i3_caught + 1, player=True, deadline_s=240, what="forwarded copy caught up again"):
         return 1
     log(f"forwarded copy caught up again; skin select: {cmd(3, {'cmd': 'newgame', 'skin': 3}).get('ok')}")
-    if not wait_count(0, r"slot 3 caught up", host_caught + 1, deadline_s=60, what="host: slot 3 caught up again"):
+    if not wait_count(0, r"slot \d+ caught up", host_caught + 1, deadline_s=60, what="host: forwarded copy's slot caught up again"):
         return 1
     time.sleep(3)
-    for i in range(4):
+    for i in range(n):
         print(f"  i{i}: " + " ".join(f"{p['slot']}:{p['x']:.2f}/m{p['model']}" for p in cmd(i, {"cmd": "status"})["coop"]["players"] if p.get("x") is not None))
     # 2b. Every copy moves its own monarch (short moves near camp); all 4 must agree on every x.
-    for i, x in ((0, -9.0), (1, -5.0), (2, -10.0), (3, -3.0)):
+    for i, x in ((0, -9.0), (1, -5.0), (2, -10.0), (3, -3.0), (4, -7.0))[:n]:
         cmd(i, {"cmd": "move", "x": x})
     time.sleep(6)
-    rows = [{p["slot"]: p["x"] for p in cmd(i, {"cmd": "status"})["coop"]["players"] if p.get("x") is not None} for i in range(4)]
-    spread = max(max(r[k] for r in rows) - min(r[k] for r in rows) for k in range(4))
+    rows = [{p["slot"]: p["x"] for p in cmd(i, {"cmd": "status"})["coop"]["players"] if p.get("x") is not None} for i in range(n)]
+    if any(len(r) != n for r in rows):
+        print(f"FAIL: not every instance sees {n} monarchs: {rows}")
+        return 1
+    spread = max(max(r[k] for r in rows) - min(r[k] for r in rows) for k in range(n))
     log(f"after moves, slot x per instance: {rows}; max spread {spread:.3f}")
     if spread > 0.5:
         print("FAIL: positions disagree after moves")
@@ -233,7 +253,7 @@ def twopc_play():
     end = time.time() + 30
     lost = []
     while time.time() < end:
-        lost = [cmd(i, {"cmd": "rules"}).get("has_lost") for i in range(4)]
+        lost = [cmd(i, {"cmd": "rules"}).get("has_lost") for i in range(n)]
         if all(lost):
             break
         time.sleep(1)
@@ -250,6 +270,170 @@ def twopc_play():
     return 0 if ok else 1
 
 
+def inst_pid(i):
+    with open(os.path.join(run_dir(), "state.txt"), encoding="utf-8") as f:
+        for line in f:
+            p = line.rstrip("\n").split("\t")
+            if p[0] == "inst" and int(p[1]) == i:
+                return int(p[2])
+    return None
+
+
+def host_lines(pattern):
+    try:
+        with open(logpath(0), encoding="utf-8", errors="replace") as f:
+            return [m for m in (re.search(pattern, line) for line in f) if m]
+    except FileNotFoundError:
+        return []
+
+
+def host_health(want_slots, why):
+    """Host view after a churn step: kmp peers, game slots, joins idle, no sub-peer left over,
+    joinable. Waits up to 60 s for the host to settle."""
+    end = time.time() + 60
+    while True:
+        net = cmd(0, {"cmd": "net"})
+        st = cmd(0, {"cmd": "status"})
+        np = net.get("np", {})
+        slots = sorted(p["slot"] for p in np.get("peers", []))
+        kmp = sorted(p["peer"] for p in net.get("peers", []))
+        subs = net.get("local", {}).get("sub_peers", [])
+        ja = st.get("coop", {}).get("join_available")
+        ok = len(slots) == want_slots and len(kmp) == want_slots and np.get("joining") is None and np.get("admit_queue") == 0 and ja is True
+        if ok or time.time() > end:
+            log(f"host after {why}: kmp peers {kmp}, game slots {slots}, joining {np.get('joining')}, admit_queue {np.get('admit_queue')}, sub_peers {subs}, local_peers {net.get('local', {}).get('local_peers')}, join_available {ja}")
+            if not ok:
+                print(f"FAIL: host not clean after {why} (want {want_slots} slots)")
+            return ok, slots, subs
+        time.sleep(2)
+
+
+def go_mid_admission(name, joins_before, deadline_s=240):
+    """Waits for `name`'s next kmp join on the host, its OP_GO and its Server_HandleOnConnect,
+    and returns its peer id while its catch-up is still running (None on timeout)."""
+    end = time.time() + deadline_s
+    while time.time() < end:
+        js = host_lines(rf"coop: peer (\d+) joined \({re.escape(name)},")
+        if len(js) > joins_before:
+            p = js[-1].group(1)
+            if host_lines(rf"np: peer {p} slot \d+: Server_HandleOnConnect"):
+                if host_lines(rf"np: peer {p} slot \d+ caught up"):
+                    print(f"FAIL: peer {p} ({name}) already caught up; missed the admission window")
+                    return None
+                return int(p)
+        time.sleep(0.25)
+    print(f"FAIL: no admission of {name} within {deadline_s}s")
+    return None
+
+
+def rejoin_first_copy(k, port=47300):
+    """A first copy that left joins the host again (its game is back in its own campaign)."""
+    caught = count(k, r"Successfully caught up to host!", True)
+    end = time.time() + 120
+    r = {}
+    while time.time() < end:
+        r = cmd(k, {"cmd": "join", "port": port})
+        if r.get("ok", True) and "error" not in r:
+            break
+        time.sleep(5)
+    log(f"i{k} join again: {r}")
+    if not wait_count(k, r"Successfully caught up to host!", caught + 1, True, 300, f"i{k} caught up again"):
+        return False
+    nd = count(k, r"newgame (done|gave up)")
+    log(f"i{k} caught up again; skin select: {cmd(k, {'cmd': 'newgame', 'skin': k % 5}).get('ok')}")
+    wait_count(k, r"newgame (done|gave up)", nd + 1, deadline_s=150, what="skin select")
+    return True
+
+
+def churn(n, prefix):
+    """Relay (i2) leaving and being hard-killed while its forwarded copy (i3) is mid-admission.
+    Run right after `twopc` (n = 4, or 5 with `--direct 4`)."""
+    ok = True
+    exc0 = count(0, r"Exception:", True)
+    name3 = f"{prefix}3"
+    # A. i3 leaves; when its auto-rejoin is mid-admission, i2 (its relay) leaves.
+    joins3 = len(host_lines(rf"coop: peer (\d+) joined \({re.escape(name3)},"))
+    log(f"A. i3 leave: {cmd(3, {'cmd': 'leave'})}")
+    p = go_mid_admission(name3, joins3)
+    if p is None:
+        return 1
+    time.sleep(2)
+    left = count(0, r"coop: peer \d+ left")
+    link = count(0, r"closed with its link")
+    mid = not host_lines(rf"np: peer {p} slot \d+ caught up")
+    log(f"A. i3 is peer {p}, admitted, catch-up running={mid}: i2 leave now: {cmd(2, {'cmd': 'leave'})}")
+    if not wait_count(0, r"coop: peer \d+ left", left + 2, deadline_s=30, what="host drops relay + mid-admission copy"):
+        ok = False
+    log(f"A. host 'closed with its link' lines: {count(0, r'closed with its link') - link} new")
+    h, _, subs = host_health(n - 3, "relay left mid-admission")
+    ok = ok and h and not subs
+    # B. Both come back: i2 joins again, i3 auto-joins through it; slots must be reused, not leaked.
+    if not rejoin_first_copy(2):
+        return 1
+    joins3 = len(host_lines(rf"coop: peer (\d+) joined \({re.escape(name3)},"))
+    if not wait_count(3, r"Successfully caught up to host!", count(3, r"Successfully caught up to host!", True) + 1, True, 300, "i3 caught up through the rejoined relay"):
+        return 1
+    log(f"B. i3 caught up again; skin select: {cmd(3, {'cmd': 'newgame', 'skin': 3}).get('ok')}")
+    time.sleep(8)
+    h, slots, subs = host_health(n - 1, "both rejoined")
+    ok = ok and h and len(subs) == 1
+    if slots != list(range(1, n)):
+        print(f"FAIL: slots after rejoin are {slots}, want {list(range(1, n))} (leak?)")
+        ok = False
+    for i, x in ((0, -9.0), (1, -5.0), (2, -10.0), (3, -3.0), (4, -7.0))[:n]:
+        cmd(i, {"cmd": "move", "x": x})
+    time.sleep(6)
+    rows = [{p["slot"]: p["x"] for p in cmd(i, {"cmd": "status"})["coop"]["players"] if p.get("x") is not None} for i in range(n)]
+    spread = max(max(r[k] for r in rows) - min(r[k] for r in rows) for k in range(n)) if all(len(r) == n for r in rows) else 99
+    log(f"B. after rejoin + moves, slot x per instance: {rows}; max spread {spread:.3f}")
+    ok = ok and spread <= 0.5
+    # C. i3 leaves again; mid-admission, i2's process is killed (no close packet: host must time out).
+    joins3 = len(host_lines(rf"coop: peer (\d+) joined \({re.escape(name3)},"))
+    log(f"C. i3 leave: {cmd(3, {'cmd': 'leave'})}")
+    p = go_mid_admission(name3, joins3)
+    if p is None:
+        return 1
+    time.sleep(2)
+    left = count(0, r"coop: peer \d+ left")
+    pid = inst_pid(2)
+    mid = not host_lines(rf"np: peer {p} slot \d+ caught up")
+    log(f"C. i3 is peer {p}, catch-up running={mid}: taskkill i2 pid {pid}")
+    os.system(f"taskkill /F /PID {pid} >NUL 2>&1")
+    t0 = time.time()
+    if not wait_count(0, r"coop: peer \d+ left", left + 2, deadline_s=90, what="host drops killed relay + its copy"):
+        ok = False
+    log(f"C. host dropped both after {time.time() - t0:.1f}s")
+    h, _, subs = host_health(n - 3, "relay killed mid-admission")
+    ok = ok and h and not subs
+    rest = [i for i in range(n) if i not in (2, 3)]
+    for i in rest:
+        cmd(i, {"cmd": "move", "x": -6.0 - i})
+    time.sleep(6)
+    rows = [{p["slot"]: p["x"] for p in cmd(i, {"cmd": "status"})["coop"]["players"] if p.get("x") is not None} for i in rest]
+    keys = set(rows[0])
+    spread = max(max(r[k] for r in rows) - min(r[k] for r in rows) for k in keys) if all(set(r) == keys for r in rows) else 99
+    log(f"C. remaining copies {rest} after moves: {rows}; max spread {spread:.3f}")
+    ok = ok and spread <= 0.5
+    # D. Any-crown game over on what is left (forced): i1's crown dropped and stolen on the host.
+    s1 = my_slot(1)
+    log(f"D. wavespawn: {cmd(0, {'cmd': 'wavespawn'}, timeout=60).get('ok')}")
+    time.sleep(3)
+    log(f"D. crownloss drop slot {s1}: {cmd(0, {'cmd': 'crownloss', 'slot': s1, 'phase': 'drop'})}")
+    time.sleep(1)
+    log(f"D. crownloss steal slot {s1}: {cmd(0, {'cmd': 'crownloss', 'slot': s1, 'phase': 'steal'})}")
+    end = time.time() + 30
+    lost = []
+    while time.time() < end:
+        lost = [cmd(i, {"cmd": "rules"}).get("has_lost") for i in rest]
+        if all(lost):
+            break
+        time.sleep(1)
+    log(f"D. has_lost on {rest}: {lost}")
+    ok = ok and all(lost)
+    log(f"host Player.log exceptions during churn: {count(0, r'Exception:', True) - exc0}")
+    return 0 if ok else 1
+
+
 def main():
     a = sys.argv[1:]
     if not a:
@@ -258,10 +442,13 @@ def main():
     if a[0] == "join":
         off = int(a[a.index("--skin-offset") + 1]) if "--skin-offset" in a else 0
         return join(int(a[1]), off, "--host-loaded" in a)
+    direct = tuple(int(x) for x in a[a.index("--direct") + 1].split(",")) if "--direct" in a else ()
     if a[0] == "twopc":
-        return twopc()
+        return twopc(direct=direct)
     if a[0] == "twopc-play":
-        return twopc_play()
+        return twopc_play(4 + len(direct))
+    if a[0] == "churn":
+        return churn(4 + len(direct), a[a.index("--prefix") + 1] if "--prefix" in a else "twopc")
     if a[0] == "cmd":
         print(json.dumps(cmd(int(a[1]), json.loads(a[2]), timeout=60), indent=1))
         return 0

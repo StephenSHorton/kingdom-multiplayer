@@ -138,6 +138,12 @@ static GUARD: AtomicBool = AtomicBool::new(false);
 pub fn guard() -> bool {
     GUARD.load(Ordering::Acquire)
 }
+/// Every guard hook is in place and the modded protocol is set. A second copy without it must
+/// not run (lib.rs fails closed): its game would run the vanilla lobby flow on the shared account.
+static GUARD_READY: AtomicBool = AtomicBool::new(false);
+pub fn guard_ready() -> bool {
+    GUARD_READY.load(Ordering::Acquire)
+}
 const GUARD_MSG: &str = "This is the second copy: it joins the first copy on this PC by itself. Host or join with the first copy.";
 
 /// Guard counters (for `lobby` / tests): creates refused, joins refused, real callbacks swallowed, invites dropped.
@@ -457,7 +463,9 @@ unsafe extern "C-unwind" fn h_data(this: Ptr, cb: *const u8, mi: *const c_void) 
 unsafe extern "C-unwind" fn h_p2preq(this: Ptr, id: u64, mi: *const c_void) {
     let refuse = catch_unwind(|| {
         hit(7);
-        if !enabled() || coop::peer_of(id).is_some() {
+        // The second copy's guard refuses too: accepting would open an old-API session for the
+        // account that the first copy refused.
+        if !refuse_p2p_request(enabled() || guard(), coop::peer_of(id).is_some()) {
             return false;
         }
         with(|s| {
@@ -484,6 +492,12 @@ unsafe extern "C-unwind" fn h_p2preq(this: Ptr, id: u64, mi: *const c_void) {
 /// game we refused, or Steam's own) while the Steam flow is on. 0 is ours (`show_message`'s
 /// fallback modal). Seen live: a real failure callback ran the game's connection-failure routine,
 /// whose disconnect later ended the host's whole session.
+/// True when an old-API P2P session request must not reach the game's accept path: the Steam
+/// flow (or the second copy's guard) is on and the id is no kmp peer.
+fn refuse_p2p_request(on: bool, is_kmp_peer: bool) -> bool {
+    on && !is_kmp_peer
+}
+
 fn swallow_p2p_failure(enabled: bool, id: u64) -> bool {
     enabled && id != 0 && coop::peer_of(id).is_none()
 }
@@ -1076,6 +1090,11 @@ unsafe fn set_game_protocol(rt: &Runtime, v: Option<i32>) -> Result<(i32, i32), 
 /// Installs the Steam-flow hooks (from coop::install, after the seam). All or nothing: a
 /// partial Steam flow could put a modded player into a vanilla lobby.
 pub unsafe fn install(rt: &Runtime) -> Vec<String> {
+    if crate::second_copy() {
+        // Guard mode from the first hook on: a hook that goes live before the end of install must
+        // already refuse (not pass through as "flow off").
+        GUARD.store(true, Ordering::Release);
+    }
     struct H {
         image: &'static str,
         ns: &'static str,
@@ -1139,7 +1158,7 @@ pub unsafe fn install(rt: &Runtime) -> Vec<String> {
     *lock(&ST) = Some(State::default());
     if crate::second_copy() {
         // Hooks stay in place as a guard; the lobby flow itself never runs here.
-        GUARD.store(true, Ordering::Release);
+        GUARD_READY.store(true, Ordering::Release);
         info!("steam: second copy: lobby flow OFF, guard ON (no real lobby is created, joined or left by this process)");
         report.push("steam guard (second copy)".into());
     } else {
@@ -1395,6 +1414,14 @@ mod tests {
         assert!(!swallow_p2p_failure(false, real), "flow off: vanilla behaviour");
         assert!(!swallow_p2p_failure(true, 0), "0 is our own fallback modal");
         assert!(!swallow_p2p_failure(true, 0x0110_0001_7E00_0002), "a kmp peer's failure reaches the game");
+    }
+
+    #[test]
+    fn old_api_p2p_requests_from_non_peers_are_refused_in_guard_mode_too() {
+        // `on` = flow on, or the second copy's guard (the caller passes `enabled() || guard()`).
+        assert!(refuse_p2p_request(true, false));
+        assert!(!refuse_p2p_request(true, true), "a kmp peer reaches the game");
+        assert!(!refuse_p2p_request(false, false), "flow off and no guard: vanilla behaviour");
     }
 
     #[test]

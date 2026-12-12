@@ -57,7 +57,7 @@ impl Default for Rules {
         add(kind::PONG, channel::STATE, U, 8, true, true, ctl);
         add(kind::GAME, channel::GAME, R, MAX_PAYLOAD, true, true, Rate::new(4000.0, 8000.0, 8e6, 16e6));
         add(kind::BULK, channel::BULK, R, MAX_PAYLOAD, true, true, Rate::new(500.0, 1000.0, 128e6, 256e6));
-        add(kind::STATE, channel::STATE, U, crate::limits::MAX_UNRELIABLE - crate::wire::HEADER_LEN, true, true, Rate::new(500.0, 1000.0, 2e6, 4e6));
+        add(kind::STATE, channel::STATE, U, crate::wire::MAX_UNRELIABLE_PAYLOAD, true, true, Rate::new(500.0, 1000.0, 2e6, 4e6));
         r
     }
 }

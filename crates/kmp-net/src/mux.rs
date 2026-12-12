@@ -31,6 +31,8 @@ pub const LOCAL_BASE: ConnId = 0x4000_0000;
 pub const SUB_BASE: ConnId = 0x8000_0000;
 
 const _: () = assert!(ENVELOPE_VERSION != FWD_TAG);
+// Session messages leave room for this header (wire.rs MAX_PAYLOAD / MAX_UNRELIABLE_PAYLOAD).
+const _: () = assert!(crate::wire::FWD_RESERVE == FWD_HEADER);
 
 pub fn encode_fwd(op: u8, sub: u16, payload: &[u8]) -> Vec<u8> {
     let mut v = Vec::with_capacity(FWD_HEADER + payload.len());

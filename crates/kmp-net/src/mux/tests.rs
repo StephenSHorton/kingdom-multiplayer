@@ -369,3 +369,39 @@ fn oversize_forwarded_reliable_message_closes_only_that_copy() {
     // The relay's own link is untouched.
     assert!(relay.send(up, channel::GAME, Reliability::ReliableOrdered, b"ok").is_ok());
 }
+
+/// The largest message the session lets anyone send must reach a forwarded copy and come back
+/// from it, both reliable (GAME, BULK) and unreliable (STATE): the forward header must still fit
+/// under 524288 / 1200 (wire.rs reserves it).
+#[test]
+fn session_size_limits_hold_through_forwarding_both_ways() {
+    use crate::wire::{MAX_PAYLOAD, MAX_UNRELIABLE_PAYLOAD};
+    let mut w = World::four(9, Faults { latency_ms: 2, ..Default::default() });
+    let b2 = w.id("B2");
+    let big = vec![0x5Au8; MAX_PAYLOAD];
+    let small = vec![0xA5u8; MAX_UNRELIABLE_PAYLOAD];
+    // Down: host -> everyone (B2 through B1).
+    w.host.send(Target::Joined, kind::BULK, &big).unwrap();
+    w.host.send(Target::Joined, kind::STATE, &small).unwrap();
+    // Up: B2 -> host -> everyone else.
+    w.b2.as_mut().unwrap().send(kind::GAME, &big).unwrap();
+    w.b2.as_mut().unwrap().send(kind::STATE, &small).unwrap();
+    // One byte more is refused by the session itself, never by the forwarding path.
+    assert!(w.b2.as_mut().unwrap().send(kind::GAME, &vec![0; MAX_PAYLOAD + 1]).is_err());
+    assert!(w.b2.as_mut().unwrap().send(kind::STATE, &vec![0; MAX_UNRELIABLE_PAYLOAD + 1]).is_err());
+    w.run(2000);
+    let got = |evs: &[ClientEvent], o: PeerId, k: u8, len: usize| {
+        evs.iter().any(|e| matches!(e, ClientEvent::Message { origin, kind, payload } if *origin == o && *kind == k && payload.len() == len))
+    };
+    assert!(got(&w.b2ev, crate::HOST_PEER, kind::BULK, MAX_PAYLOAD), "B2 missed the host's largest reliable message");
+    assert!(got(&w.b2ev, crate::HOST_PEER, kind::STATE, MAX_UNRELIABLE_PAYLOAD), "B2 missed the host's largest unreliable message");
+    for (name, evs) in [("A2", &w.a2ev), ("B1", &w.b1ev)] {
+        assert!(got(evs, b2, kind::GAME, MAX_PAYLOAD), "{name} missed B2's largest reliable message");
+        assert!(got(evs, b2, kind::STATE, MAX_UNRELIABLE_PAYLOAD), "{name} missed B2's largest unreliable message");
+    }
+    for m in [&w.host.transport().stats().clone(), &w.b1.as_ref().unwrap().transport().stats().clone()] {
+        assert_eq!(m.dropped_oversize, 0, "{m:?}");
+    }
+    assert_eq!(w.b1.as_ref().unwrap().transport().local_peers(), 1, "B2 still forwarded");
+    assert_eq!(w.host.violations(), 0);
+}

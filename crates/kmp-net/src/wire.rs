@@ -7,7 +7,13 @@ use crate::limits::MAX_MESSAGE;
 
 pub const ENVELOPE_VERSION: u8 = 1;
 pub const HEADER_LEN: usize = 16;
-pub const MAX_PAYLOAD: usize = MAX_MESSAGE - HEADER_LEN;
+/// Room kept free in every session message for the forward header (mux.rs `FWD_HEADER`), so a
+/// message a forwarded copy sends or receives fits the transport limits exactly like a direct
+/// peer's (docs/design/TWO-COPIES-PER-PC.md).
+pub const FWD_RESERVE: usize = 4;
+pub const MAX_PAYLOAD: usize = MAX_MESSAGE - HEADER_LEN - FWD_RESERVE;
+/// Largest payload of an unreliable session message (one datagram with the forward header).
+pub const MAX_UNRELIABLE_PAYLOAD: usize = crate::limits::MAX_UNRELIABLE - HEADER_LEN - FWD_RESERVE;
 
 /// Our session protocol version (the handshake's `proto`). Bump on any wire change.
 /// 2: forward frames (mux.rs) for a second game copy per PC.

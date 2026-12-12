@@ -367,6 +367,12 @@ fn post_init(via: &str, ret: i32) {
     } else if !cfg.coop_hooks && !test {
         info!("coop seam: off (coop_hooks = false in kmp.toml); the game runs vanilla");
     }
+    // A second copy shares the Steam account with the first copy: without every guard hook (seam
+    // missing, a contract gap, a Steam hook that failed) its game would run the vanilla lobby flow
+    // on that account, and a lobby leave there takes the first copy out. It cannot join anyway.
+    if !second_copy_may_run(SECOND_COPY.load(Ordering::Acquire), crate::steam_session::guard_ready()) {
+        testmode::fail_closed("second copy without its complete Steam lobby guard (seam or Steam hooks not installed)");
+    }
     // The main-thread pump drives co-op (admission, leaves, rules, Steam lobby flow) as well as
     // the control channel: without it a normal launch could host but never admit anyone.
     let pump = pump_wanted(layout_ok, test, ctl_port, seam);
@@ -413,6 +419,11 @@ fn post_init(via: &str, ret: i32) {
     });
 }
 
+/// A second copy runs only with its Steam lobby guard complete; other launches are unaffected.
+pub fn second_copy_may_run(second_copy: bool, guard_ready: bool) -> bool {
+    !second_copy || guard_ready
+}
+
 /// Whether the main-thread pump (SteamManager/Game.Update hooks driving `ctl::drain` and
 /// `coop::tick`) runs: test profiles and the control channel need it, and so does every launch
 /// where the co-op seam is installed (normal players: `coop_hooks = true`, no ctl port).
@@ -422,7 +433,14 @@ pub fn pump_wanted(layout_ok: bool, test: bool, ctl_port: u16, seam_installed: b
 
 #[cfg(test)]
 mod pump_tests {
-    use super::pump_wanted;
+    use super::{pump_wanted, second_copy_may_run};
+
+    #[test]
+    fn second_copy_runs_only_with_its_steam_guard_complete() {
+        assert!(second_copy_may_run(false, false), "a normal launch never fails on this");
+        assert!(second_copy_may_run(true, true));
+        assert!(!second_copy_may_run(true, false), "no guard: fail closed");
+    }
 
     #[test]
     fn normal_launch_with_the_seam_runs_the_pump() {

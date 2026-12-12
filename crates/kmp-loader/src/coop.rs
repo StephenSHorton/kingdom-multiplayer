@@ -685,7 +685,19 @@ unsafe extern "C-unwind" fn h_leave(lobby: u64, mi: *const c_void) {
     if lobby == FAKE_LOBBY {
         return;
     }
+    if !leave_reaches_steam(crate::steam_session::guard(), lobby) {
+        // Second copy: the account's real lobby belongs to the first copy; leaving it here would
+        // take the account (and the first copy) out.
+        let _ = catch_unwind(|| info!("steam guard (second copy): LeaveLobby({lobby:x}) not sent to Steam"));
+        return;
+    }
     tramp!(T_LEAVE, LeaveFn)(lobby, mi)
+}
+
+/// Whether a `LeaveLobby(lobby)` the game makes goes on to Steam: never for the synthetic lobby,
+/// never for a real one in the second copy's guard mode.
+pub(crate) fn leave_reaches_steam(guard: bool, lobby: u64) -> bool {
+    lobby != FAKE_LOBBY && !guard
 }
 
 /// The game left the synthetic lobby (quit to menu) while in a kmp client session that the Steam
@@ -1894,6 +1906,14 @@ mod tests {
         assert_eq!(peer_of(0x0110_0001_04B3_A990), None); // a real-looking account id
         assert!(is_fake(FAKE_LOBBY));
         assert!(!is_fake(0));
+    }
+
+    #[test]
+    fn second_copy_guard_never_leaves_a_real_lobby() {
+        assert!(leave_reaches_steam(false, 0x0186_0000_1234_5678));
+        assert!(!leave_reaches_steam(true, 0x0186_0000_1234_5678));
+        assert!(!leave_reaches_steam(false, FAKE_LOBBY));
+        assert!(!leave_reaches_steam(true, FAKE_LOBBY));
     }
 
     #[test]

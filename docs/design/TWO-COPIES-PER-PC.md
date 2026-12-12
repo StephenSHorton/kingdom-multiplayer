@@ -86,6 +86,11 @@ Env `KMP_SECOND_COPY=1` (set by the launcher; the rig sets it with `--second-cop
     process) are refused with a dialog line.
   - A real `LobbyEnter_t` or `LobbyCreated_t` is swallowed, and the guard never leaves a real lobby.
   - Invites are dropped.
+  - A `LeaveLobby` for any real lobby is not sent to Steam (only the synthetic lobby's leave runs).
+  - Old-API P2P session requests from non-kmp ids are refused (never accepted for the account).
+  - Fail-closed: guard mode is on before the first hook goes live, and a second copy whose guard
+    is incomplete (seam not installed, a contract gap, a Steam hook or the protocol set failed)
+    terminates before game code runs, like a test profile without its isolation hooks.
 - **Auto-join:** while not in a session and once the game runs a campaign or the title menu
   (ProgramDirector RunningGame, then 5 s to settle), it joins 127.0.0.1:`local_port` (its own
   kmp.toml).
@@ -149,6 +154,9 @@ opened as conn 0x8000000n`, `forward: sub-peer k closed (...)`.
 - **A second ISteamNetworkingMessages user on one account:** copy 2 never loads the Messages API.
   Whether Steam still delivers B1's messages correctly with B2 running on the same account can
   only be checked on two PCs.
-- **Size limits:** a forwarded message has 4 header bytes. Messages up to `MAX_MESSAGE - 4`
-  reliable and `MAX_UNRELIABLE - 4` unreliable pass. Larger ones are counted (`dropped_oversize`),
-  and a reliable one closes that sub-peer. The game's largest message is about 74 KB.
+- **Size limits:** a forwarded message has 4 header bytes. The session keeps them free in every
+  message (`wire::FWD_RESERVE`: GAME/BULK payloads up to 524288 - 16 - 4, STATE up to
+  1200 - 16 - 4), so whatever the session lets anyone send also fits forwarded, both ways
+  (test `session_size_limits_hold_through_forwarding_both_ways`). The mux still counts and drops
+  an oversize frame (`dropped_oversize`; a reliable one closes that sub-peer) as a backstop. The
+  game's largest message is about 74 KB.
