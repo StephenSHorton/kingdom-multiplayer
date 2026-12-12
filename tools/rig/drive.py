@@ -6,6 +6,9 @@ Usage: python -I tools/rig/drive.py <scenario> [args...]
                              no KMP_PACKS): newgame on 0..N-1, host on 0; i1 joins once per content.pack_tamper
                              mode (flip, oversize, badfile, escape) and must be refused each time; then tamper
                              off and serial joins 1..N-1, each checked for the downloaded pack (PACKS.md section 8)
+  refusals [K] [--host-loaded]  a joiner refused K times (default 5), then a matching join: launch --count 3
+                             --stamp 2:other. i2 hosts on 47301 as the mismatched host, i1 joins it K times in one
+                             process, then joins i0 and must pass its skin select (or be told there is none) at once
   cmd I '<json>'             one request, pretty reply
   players                    status.coop.players on every instance (slot, x, coins, model)
   counts                     Player.log/kmp.log line counts of the known trouble lines per instance
@@ -101,6 +104,39 @@ def join(n, skin_offset=0, host_loaded=False):
             return 1
         log(f"slot {k} caught up")
     return 0
+
+
+def refusals(times, host_loaded=False):
+    for i in range(1 if host_loaded else 0, 3):
+        log(f"newgame i{i}: {cmd(i, {'cmd': 'newgame'}).get('ok')}")
+    for i in range(1 if host_loaded else 0, 3):
+        if not wait_count(i, r"newgame done", 1, deadline_s=240):
+            return 1
+    # A fresh island's cliff portal changes state a moment after the campaign starts and marks the
+    # game unjoinable; hosting (which marks it joinable) before that would hold the join for good.
+    time.sleep(10)
+    log(f"host i0: {cmd(0, {'cmd': 'host', 'port': 47300})}")
+    log(f"host i2 (the other build): {cmd(2, {'cmd': 'host', 'port': 47301})}")
+    for k in range(times):
+        before = count(1, r"join refused by the host")
+        cmd(1, {"cmd": "join", "port": 47301})
+        if not wait_count(1, r"join refused by the host", before + 1, deadline_s=60, what=f"refusal {k + 1}"):
+            return 1
+        log(f"refusal {k + 1} of {times}")
+        time.sleep(2)
+    caught = count(1, r"Successfully caught up to host!", True)
+    done = count(1, r"newgame done")
+    log(f"join i1 -> i0: {cmd(1, {'cmd': 'join', 'port': 47300})}")
+    if not wait_count(1, r"Successfully caught up to host!", caught + 1, True, 120, "catch-up"):
+        return 1
+    t0 = time.time()
+    log(f"caught up; newgame (skin) i1: {cmd(1, {'cmd': 'newgame', 'skin': 1}).get('ok')}")
+    if not wait_count(1, r"newgame done", done + 1, deadline_s=30, what="skin select done"):
+        return 1
+    with open(logpath(1), encoding="utf-8", errors="replace") as f:
+        last = [line.strip() for line in f if "newgame done" in line][-1]
+    log(f"skin select over {time.time() - t0:.1f} s after the catch-up: {last}")
+    return 0 if wait_count(0, r"slot 1 caught up", 1, deadline_s=60, what="slot 1 caught up") else 1
 
 
 def packs_of(i):
@@ -327,6 +363,8 @@ def main():
         return twopc()
     if a[0] == "packs":
         return packs(int(a[1]), "--hosted" in a)
+    if a[0] == "refusals":
+        return refusals(int(a[1]) if len(a) > 1 and a[1].isdigit() else 5, "--host-loaded" in a)
     if a[0] == "twopc-play":
         return twopc_play()
     if a[0] == "cmd":

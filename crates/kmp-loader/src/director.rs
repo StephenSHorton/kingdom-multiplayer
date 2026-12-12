@@ -752,8 +752,7 @@ unsafe fn has_authority(rt: &Runtime) -> bool {
 
 struct Measured {
     power: Power,
-    /// `power.card` was measured. Always false today: nothing in the loader reads Coinfall's
-    /// writs yet (its runtime hooks are C4), so `P_card` is 0 and not a measurement.
+    /// Whether `power.card` is a reading of Coinfall's writs ([`card_power`]) and not just 0.
     card_measured: bool,
     army: Army,
     def: Defence,
@@ -775,6 +774,14 @@ unsafe fn levels_of_set(rt: &Runtime, k: Ptr, field: &str) -> Option<Vec<u8>> {
 
 unsafe fn live_count(rt: &Runtime, class: &str) -> u32 {
     crate::rules::find_objects(rt, class).len() as u32
+}
+
+/// Coinfall's `P_card` read now: the writs held, weighed (AUGMENTS §2.7). `None` = not measured,
+/// which is every campaign today: Coinfall has no runtime in the loader yet (its hooks are C4),
+/// so there is nothing to read. Return `Some` only for a real reading with Coinfall on (0 writs
+/// held is `Some(0.0)`): it moves the campaign from the no-card `E_ref` table to the long one.
+unsafe fn card_power(_rt: &Runtime) -> Option<f64> {
+    None
 }
 
 /// DIFFICULTY §3.3 `P_army + P_def` read now (host or solo), plus the D4 completeness probes:
@@ -799,7 +806,8 @@ unsafe fn measure(rt: &Runtime) -> Measured {
     let def = Defence { wall_levels: walls.clone(), ballistas: live_count(rt, "Ballista"), catapults: live_count(rt, "Catapult"), tower_levels: towers.clone() };
     let walls_pts: f64 = walls.iter().map(|l| kmp_director::power::wall_points(*l)).sum();
     let towers_pts: f64 = towers.iter().map(|l| 2.0 * *l as f64).sum();
-    let power = Power { card: 0.0, army: kmp_director::power::p_army(&army), def: kmp_director::power::p_def(&def), steed: 0.0 };
+    let card = card_power(rt);
+    let power = Power { card: card.unwrap_or(0.0), army: kmp_director::power::p_army(&army), def: kmp_director::power::p_def(&def), steed: 0.0 };
     let snap = Snap {
         units: vec![
             ("archers", army.archers),
@@ -819,7 +827,7 @@ unsafe fn measure(rt: &Runtime) -> Measured {
         .with("workers_set", army.builders)
         .with("workers_live", live_count(rt, "Worker"))
         .with("tower_hp", "none in this build: the tower term is levels only (DIRECTOR-D1 2.2)");
-    Measured { power, card_measured: false, army, def, archers_pts: army.archers as f64, towers_pts, walls_pts, snap, probes }
+    Measured { power, card_measured: card.is_some(), army, def, archers_pts: army.archers as f64, towers_pts, walls_pts, snap, probes }
 }
 
 fn army_json(a: &Army) -> Json {

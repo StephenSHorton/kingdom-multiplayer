@@ -103,6 +103,8 @@ pub struct SimCfg {
     /// The sim's stress proxy: a fought night above this pressure is high stress.
     pub stress_hi: f64,
     pub rules: HeadcountRules,
+    /// Whether the modelled crew drafts writs. Off = a crew without Coinfall (`P_card` 0).
+    pub cards: bool,
 }
 
 /// The ladder with the sim's tier tuple applied. The sim models no relief cooldown (Last
@@ -133,7 +135,13 @@ impl SimCfg {
             stress_delay: false,
             ..DirectorConfig::default()
         };
-        SimCfg { dc, tiers: tiers_from(&CAL_TIERS), e_ref, stress_hi: 1.6, rules: HeadcountRules::default() }
+        SimCfg { dc, tiers: tiers_from(&CAL_TIERS), e_ref, stress_hi: 1.6, rules: HeadcountRules::default(), cards: true }
+    }
+
+    /// A live crew without Coinfall (the Python `no_card_cfg`): the CAL config on the no-card
+    /// `E_ref` table, flat after night 80, and a crew that never gets a writ.
+    pub fn no_card() -> SimCfg {
+        SimCfg { cards: false, ..SimCfg::cal(crate::config::E_REF_NO_CARD.to_vec()) }
     }
 
     pub fn e_n(&self, n_players: u32) -> f64 {
@@ -389,7 +397,7 @@ pub fn run_nights(cfg: &SimCfg, tier: usize, crew: Crew, players: u32, growth: f
         dfn += to_def.min(room);
         army += 0.55 * inc / 3.0 + (to_def - room).max(0.0) * 2.0 / 3.0;
         army = army.min(ARMY_CAP * coin_factor(players));
-        if drafts[n as usize] {
+        if cfg.cards && drafts[n as usize] {
             let crowns_open = i >= 1 && crowns_taken < CROWNS;
             let w = expected_weight(crew, i, d == 1, crowns_open) * (1.0 - cp.skip);
             if crowns_open && d != 1 {

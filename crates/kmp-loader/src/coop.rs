@@ -1239,6 +1239,8 @@ struct NewGame {
     /// Right-steps on the skin screen before the select (a joiner picking its own skin).
     skin_steps: i32,
     seen_shown: bool,
+    /// Joiner: since when the game has said "caught up, no skin select for you" (0 = it has not).
+    no_select_since: u64,
 }
 static NEWGAME: Mutex<Option<NewGame>> = Mutex::new(None);
 
@@ -1258,6 +1260,7 @@ fn cmd_newgame(req: &Json) -> Json {
             change: req.num("change").unwrap_or(-1.0) as i32,
             skin_steps: req.num("skin").unwrap_or(0.0) as i32,
             seen_shown: false,
+            no_select_since: 0,
         });
         info!("coop: newgame armed (biome steps {steps}, biome select shown={shown:?})");
         Json::obj().with("armed", true).with("biome_select_shown", shown)
@@ -1295,6 +1298,17 @@ unsafe fn tick_newgame(rt: &Runtime) {
         return;
     }
     if !shown {
+        if state == 0x200 && no_skin_select(rt) {
+            if ng.no_select_since == 0 {
+                ng.no_select_since = now;
+            }
+            if now - ng.no_select_since >= NO_SELECT_SETTLE_MS {
+                info!("coop: newgame done: the host offers this joiner no skin select (slot 1 keeps the look saved in the host's campaign; ALLOW_PLAYER_REROLL was 0)");
+                *g = None;
+            }
+        } else {
+            ng.no_select_since = 0;
+        }
         return;
     }
     ng.seen_shown = true;
@@ -1352,6 +1366,20 @@ unsafe fn tick_newgame(rt: &Runtime) {
             get_bool(rt, bs, "<SkinSelected>k__BackingField")
         );
     }
+}
+
+/// How long [`no_skin_select`] must hold before `newgame` believes it.
+const NO_SELECT_SETTLE_MS: u64 = 3000;
+
+/// Client: this copy has caught up and the host's ALLOW_PLAYER_REROLL answer was no, so the game
+/// will not open the skin select. ProgramDirector's joining block reads
+/// `NetworkBigBoss.allowClientApperanceReroll` once the catch-up ended and goes straight to the
+/// game when it is false. The host answers no for slot 1 when its campaign already has a P2 look
+/// (`player2SelectedAppearance`, saved with the campaign), so every joiner of a saved two-player
+/// campaign meets this. The flag is false before the answer too, hence the caught-up check.
+unsafe fn no_skin_select(rt: &Runtime) -> bool {
+    let caught_up = router(rt).and_then(|r| get_bool(rt, r, "client_hasCaughtUp")) == Some(true);
+    caught_up && static_obj(rt, "NetworkBigBoss", "get_Instance").and_then(|b| get_bool(rt, b, "allowClientApperanceReroll")) == Some(false)
 }
 
 /// Whether the skin screen's active selector is one of the locked ones.
@@ -1750,7 +1778,7 @@ unsafe fn tick_auto_newgame(rt: &Runtime) {
         return;
     }
     AUTO_NEWGAME_NEXT.store(now + 30_000, Ordering::Relaxed);
-    *lock(&NEWGAME) = Some(NewGame { deadline: now + 120_000, next: now + 3000, biome_steps: 0, presses: 0, change: -1, skin_steps: 0, seen_shown: false });
+    *lock(&NEWGAME) = Some(NewGame { deadline: now + 120_000, next: now + 3000, biome_steps: 0, presses: 0, change: -1, skin_steps: 0, seen_shown: false, no_select_since: 0 });
     info!("second copy: at the biome select; starting a local campaign (own profile) so it can join the first copy");
 }
 
