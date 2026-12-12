@@ -1022,8 +1022,18 @@ pub unsafe fn snapshot_with(rt: &Runtime, parts: &[Ptr], origin: [f32; 3], w: i3
     }
     list.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal)));
     let rtex = new_render_texture(rt, w, h)?;
+    // The command buffer's render target outlives the execute: put the active one back after the
+    // read, before our texture goes.
+    let prev_active = rt.call_static(CORE, "UnityEngine", "RenderTexture", "get_active", &mut []).unwrap_or(std::ptr::null_mut());
+    let set_active = rt.class(CORE, "UnityEngine", "RenderTexture").and_then(|k| rt.method(k, "set_active", 1));
+    let cb = match rt.new_object(cbk) {
+        Ok(cb) => cb,
+        Err(e) => {
+            destroy(rt, rtex);
+            return Err(e);
+        }
+    };
     let r = (|| -> Result<Vec<[f32; 4]>, String> {
-        let cb = rt.new_object(cbk)?;
         let id = rt.invoke(to_id, std::ptr::null_mut(), &mut [rtex])?;
         if id.is_null() {
             return Err("RenderTargetIdentifier".into());
@@ -1051,9 +1061,12 @@ pub unsafe fn snapshot_with(rt: &Runtime, parts: &[Ptr], origin: [f32; 3], w: i3
             rt.invoke(draw, cb, &mut [*r, *mat, &mut sub as *mut i32 as *mut c_void, &mut ps as *mut i32 as *mut c_void])?;
         }
         rt.invoke(exec, std::ptr::null_mut(), &mut [cb])?;
-        let _ = invoke_inst(rt, cb, "Dispose", &mut []);
         read_render_texture(rt, rtex, w, h)
     })();
+    let _ = invoke_inst(rt, cb, "Dispose", &mut []);
+    if let Some(m) = set_active {
+        let _ = rt.invoke(m, std::ptr::null_mut(), &mut [prev_active]);
+    }
     destroy(rt, rtex);
     let px = r?;
     // Rows bottom first -> top first; alpha to 0 or 1 (pixel art: the edge texels are whole).

@@ -157,11 +157,13 @@ impl Side {
     }
 }
 
-/// One other monarch: slot and world x.
+/// One other monarch: slot, world x, and how far its drawing reaches left and right of x (world
+/// units): it counts as off screen only once all of it is past the edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Other {
     pub slot: u8,
     pub x: f32,
+    pub reach: f32,
 }
 
 /// Markers that merged into one: the nearest first.
@@ -175,17 +177,21 @@ pub struct Group {
     pub dist: f32,
 }
 
-/// A marker shows once a monarch is this far past the screen edge (world units), and stays until
-/// it is this far back inside: no flicker at the edge.
+/// A marker shows once a monarch's whole drawing is this far past the screen edge (world units),
+/// and stays until it is this far back inside: no flicker at the edge.
 pub const EDGE_IN: f32 = 0.25;
+/// Reach used before a monarch's portrait (and so its measured drawing) exists: half the snapshot
+/// box, wider than any steed frame seen (64 px = 2 units).
+pub const DEFAULT_REACH: f32 = 1.5;
 /// Markers within this many world units of each other merge.
 pub const MERGE: f32 = 6.0;
 /// Groups per side; farther players join the last one.
 pub const MAX_TIERS: usize = 3;
 
-/// Off-screen test with hysteresis: `was` = shown last time.
-pub fn off_screen(view_x: f32, half_w: f32, x: f32, was: bool) -> Option<Side> {
-    let d = (x - view_x).abs() - half_w;
+/// Off-screen test with hysteresis: `reach` = how far the drawing extends from `x` to either side,
+/// `was` = shown last time.
+pub fn off_screen(view_x: f32, half_w: f32, x: f32, reach: f32, was: bool) -> Option<Side> {
+    let d = (x - view_x).abs() - half_w - reach.max(0.0);
     let out = if was { d > -EDGE_IN } else { d > EDGE_IN };
     out.then_some(if x < view_x { Side::Left } else { Side::Right })
 }
@@ -194,7 +200,7 @@ pub fn off_screen(view_x: f32, half_w: f32, x: f32, was: bool) -> Option<Side> {
 pub fn plan(view_x: f32, half_w: f32, local_x: f32, others: &[Other], shown: &[u8]) -> Vec<Group> {
     let mut out = Vec::new();
     for side in [Side::Left, Side::Right] {
-        let mut v: Vec<(f32, u8)> = others.iter().filter(|o| off_screen(view_x, half_w, o.x, shown.contains(&o.slot)) == Some(side)).map(|o| ((o.x - local_x).abs(), o.slot)).collect();
+        let mut v: Vec<(f32, u8)> = others.iter().filter(|o| off_screen(view_x, half_w, o.x, o.reach, shown.contains(&o.slot)) == Some(side)).map(|o| ((o.x - local_x).abs(), o.slot)).collect();
         v.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
         let mut groups: Vec<Group> = Vec::new();
         let mut last_d = f32::NEG_INFINITY;
@@ -381,6 +387,17 @@ pub fn crop(px: &[Px], w: i32, r: [i32; 4]) -> Vec<Px> {
     v
 }
 
+/// How far the opaque pixels of a snapshot (`w` wide, feet on column `w / 2`) reach left or right
+/// of the feet, in world units (the farther side; a whole pixel counts).
+pub fn drawing_reach(px: &[Px], w: i32) -> f32 {
+    let feet = w / 2;
+    let far = px.iter().enumerate().filter(|(_, p)| p[3] == 255).map(|(i, _)| {
+        let x = i as i32 % w;
+        if x >= feet { x - feet + 1 } else { feet - x }
+    }).max();
+    far.map_or(DEFAULT_REACH, |f| f as f32 / 32.0)
+}
+
 /// Big (nearest) and small (farther) head crops, in game pixels.
 pub const BIG: (i32, i32) = (14, 14);
 pub const SMALL: (i32, i32) = (9, 9);
@@ -448,6 +465,8 @@ struct Portrait {
     sprites: [[usize; 2]; 2],
     sizes: [(i32, i32); 2],
     head_bottom: [i32; 2],
+    /// How far the whole drawing reaches left or right of the feet, in world units.
+    reach: f32,
 }
 
 static ON: AtomicBool = AtomicBool::new(false);
@@ -586,6 +605,7 @@ unsafe fn build_portrait(rt: &Runtime, slot: u8, p: Ptr, dim: Dim) -> Result<Por
     let mut sprites = [[0usize; 2]; 2];
     let mut sizes = [(0, 0); 2];
     let mut head_bottom = [0; 2];
+    let reach = drawing_reach(&img, SNAP_W);
     for (t, (cw, ch)) in [BIG, SMALL].into_iter().enumerate() {
         let r = match crown_box {
             // opaque_box is y-up: the crown's top row from the top is SNAP_H - (y + h).
@@ -603,7 +623,7 @@ unsafe fn build_portrait(rt: &Runtime, slot: u8, p: Ptr, dim: Dim) -> Result<Por
         sizes[t] = (r[2], r[3]);
         head_bottom[t] = SNAP_H - 1 - (r[1] + r[3] - 1) - SNAP_FEET;
     }
-    Ok(Portrait { slot, key: portrait_key(rt, p, dim), sprites, sizes, head_bottom })
+    Ok(Portrait { slot, key: portrait_key(rt, p, dim), sprites, sizes, head_bottom, reach })
 }
 
 /// Portrait index for `slot`, (re)built when the skin, steed or dim changed. Failures are
@@ -686,6 +706,11 @@ unsafe fn hide(rt: &Runtime, why: String, remove: bool) {
     *lock(&HIDDEN_WHY) = Some(why);
 }
 
+/// The measured reach of `slot`'s last portrait, else [`DEFAULT_REACH`].
+fn reach_of(slot: u8) -> f32 {
+    lock(&PORTRAITS).iter().find(|p| p.slot == slot).map_or(DEFAULT_REACH, |p| p.reach)
+}
+
 unsafe fn view_tick(rt: &Runtime) {
     let c = cfg();
     if !c.enabled {
@@ -697,7 +722,7 @@ unsafe fn view_tick(rt: &Runtime) {
     let seen = crate::players::players().seen(rt);
     let Some(me) = seen.iter().find(|s| s.local) else { return hide(rt, "no local monarch".into(), false) };
     let Some(local_x) = position(rt, me.monarch as Ptr).map(|p| p[0]) else { return hide(rt, "local monarch position unreadable".into(), false) };
-    let others: Vec<(Other, Ptr, f32)> = seen.iter().filter(|s| !s.local).filter_map(|s| position(rt, s.monarch as Ptr).map(|p| (Other { slot: s.slot, x: p[0] }, s.monarch as Ptr, p[1]))).collect();
+    let others: Vec<(Other, Ptr, f32)> = seen.iter().filter(|s| !s.local).filter_map(|s| position(rt, s.monarch as Ptr).map(|p| (Other { slot: s.slot, x: p[0], reach: reach_of(s.slot) }, s.monarch as Ptr, p[1]))).collect();
     if others.is_empty() {
         return hide(rt, "no other player".into(), true);
     }
@@ -717,6 +742,12 @@ unsafe fn view_tick(rt: &Runtime) {
     }
     let Some((_, screen_h)) = overlay::screen_px(rt) else { return };
     let px_per_unit = screen_h as f32 / (2.0 * view.half_h);
+    // Every portrait first: a rebuild clears this mod's items, so none may be placed yet.
+    for g in &groups {
+        if let Some(o) = others.iter().find(|o| o.0.slot == g.slots[0]) {
+            ensure_portrait(rt, g.slots[0], o.1, c.dim);
+        }
+    }
     let mut keep: Vec<String> = Vec::new();
     let mut drawn = Vec::new();
     for side in [Side::Left, Side::Right] {
@@ -875,7 +906,7 @@ fn cmd_markers(req: &Json) -> Json {
                         .with("y", pos.map(|q| q[1]))
                         .with("model", crate::nplayer::model_of(rt, p.monarch as Ptr))
                         .with("off_screen", match (view, pos) {
-                            (Some(v), Some(q)) if !p.local => off_screen(v.x, v.half_w, q[0], shown.contains(&p.slot)).map(|s| s.name()),
+                            (Some(v), Some(q)) if !p.local => off_screen(v.x, v.half_w, q[0], reach_of(p.slot), shown.contains(&p.slot)).map(|s| s.name()),
                             _ => None,
                         })
                 })
@@ -886,7 +917,7 @@ fn cmd_markers(req: &Json) -> Json {
             "portraits",
             lock(&PORTRAITS)
                 .iter()
-                .map(|p| Json::obj().with("slot", p.slot as i64).with("model", p.key.0).with("steed", p.key.1).with("dim", p.key.2.name()).with("big", format!("{}x{}", p.sizes[0].0, p.sizes[0].1)).with("small", format!("{}x{}", p.sizes[1].0, p.sizes[1].1)).with("head_bottom", vec![Json::from(p.head_bottom[0]), Json::from(p.head_bottom[1])]))
+                .map(|p| Json::obj().with("slot", p.slot as i64).with("model", p.key.0).with("steed", p.key.1).with("dim", p.key.2.name()).with("big", format!("{}x{}", p.sizes[0].0, p.sizes[0].1)).with("small", format!("{}x{}", p.sizes[1].0, p.sizes[1].1)).with("head_bottom", vec![Json::from(p.head_bottom[0]), Json::from(p.head_bottom[1])]).with("reach", p.reach as f64))
                 .collect::<Vec<_>>(),
         );
         j.set("misses", lock(&MISS).iter().map(|m| Json::obj().with("slot", m.0 as i64).with("error", m.2.clone())).collect::<Vec<_>>());
@@ -1006,18 +1037,43 @@ mod tests {
 
     #[test]
     fn off_screen_has_hysteresis_at_the_edge() {
-        // View x 0, half width 15.
-        assert_eq!(off_screen(0.0, 15.0, 10.0, false), None);
-        assert_eq!(off_screen(0.0, 15.0, 15.1, false), None, "just past the edge: not yet");
-        assert_eq!(off_screen(0.0, 15.0, 15.3, false), Some(Side::Right));
-        assert_eq!(off_screen(0.0, 15.0, 14.9, true), Some(Side::Right), "stays until well back inside");
-        assert_eq!(off_screen(0.0, 15.0, 14.7, true), None);
-        assert_eq!(off_screen(0.0, 15.0, -40.0, false), Some(Side::Left));
+        // View x 0, half width 15, a point-sized monarch.
+        assert_eq!(off_screen(0.0, 15.0, 10.0, 0.0, false), None);
+        assert_eq!(off_screen(0.0, 15.0, 15.1, 0.0, false), None, "just past the edge: not yet");
+        assert_eq!(off_screen(0.0, 15.0, 15.3, 0.0, false), Some(Side::Right));
+        assert_eq!(off_screen(0.0, 15.0, 14.9, 0.0, true), Some(Side::Right), "stays until well back inside");
+        assert_eq!(off_screen(0.0, 15.0, 14.7, 0.0, true), None);
+        assert_eq!(off_screen(0.0, 15.0, -40.0, 0.0, false), Some(Side::Left));
+    }
+
+    #[test]
+    fn a_monarch_whose_drawing_still_reaches_into_view_has_no_marker() {
+        // Centre 1 unit past the edge, but the horse reaches 1 unit back: its tail is on screen.
+        assert_eq!(off_screen(0.0, 15.0, 16.0, 1.0, false), None);
+        assert_eq!(off_screen(0.0, 15.0, -16.0, 1.0, false), None);
+        assert_eq!(off_screen(0.0, 15.0, 16.3, 1.0, false), Some(Side::Right));
+        assert_eq!(off_screen(0.0, 15.0, 15.9, 1.0, true), Some(Side::Right), "hysteresis keeps its width");
+        assert_eq!(off_screen(0.0, 15.0, 15.7, 1.0, true), None);
+        let o = |slot, x| Other { slot, x, reach: 1.0 };
+        assert!(plan(0.0, 15.0, 0.0, &[o(1, 16.0)], &[]).is_empty());
+        assert_eq!(plan(0.0, 15.0, 0.0, &[o(1, 16.5)], &[]).len(), 1);
+    }
+
+    #[test]
+    fn reach_is_the_farther_opaque_column_from_the_feet() {
+        // 8 wide, feet on column 4: opaque at columns 1 and 5 -> 3 px left, 2 px right.
+        let mut px = vec![Z; 16];
+        px[1] = A;
+        px[8 + 5] = B;
+        assert_eq!(drawing_reach(&px, 8), 3.0 / 32.0);
+        px[8 + 7] = B;
+        assert_eq!(drawing_reach(&px, 8), 4.0 / 32.0);
+        assert_eq!(drawing_reach(&[Z; 16], 8), DEFAULT_REACH);
     }
 
     #[test]
     fn plan_sorts_by_distance_merges_close_players_and_caps_tiers() {
-        let o = |slot, x| Other { slot, x };
+        let o = |slot, x| Other { slot, x, reach: 0.0 };
         // Local monarch at 0, view 0 +- 15.
         let others = [o(1, 30.0), o(2, 33.0), o(3, 60.0), o(4, -20.0), o(5, 5.0), o(6, 120.0), o(7, 200.0)];
         let g = plan(0.0, 15.0, 0.0, &others, &[]);
