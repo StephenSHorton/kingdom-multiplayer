@@ -16,7 +16,7 @@ Never ship game art. Everything below is names and numbers; palette values are c
 Read live with `content.sprite_colors` (raw texels of the loaded atlas) and from rig shots at 3x-5x nearest:
 
 - **Alpha is a shader channel in the game, not edge smoothing.** Many opaque-looking texels carry alpha 0x40, 0x80, 0xb0, 0xbf or 0xd0 (warhorse 582 of its texels, rider 242): `Custom/PowerSprite2` reads them as recolour and emissive keys. Packs use **binary alpha only** (0 or 255) and draw with the steed's plain `Pow-Diffuse` material, so none of our texels are read as keys (decision 24).
-- **Ramps are short and hue-shifted:** 3 to 6 steps per material, dark steps cool or reddish, not black. The warhorse barding is a six-step blue-grey (#18273a to #747f8c); wood steps lean red-brown; gold leans orange in the shadows.
+- **Ramps are short and hue-shifted:** 3 to 6 steps per material, dark steps cool or reddish, not black. The warhorse barding is a five-step blue-grey (#18273a to #747f8c); wood steps lean red-brown; gold leans orange in the shadows.
 - **No black outline.** A form's edge is its own darkest step (the catapult frame's most common colour is its darkest wood, #3f2f2f, on its outline); dark-on-dark joins are allowed.
 - **Light from above:** top rows of forms take the lightest step, bottoms and the back edge the darkest.
 - **Small details are 1-2 px:** straps, rivets and bands are single rows or columns; must-read parts are at least 2 px wide (SPRITE-STUDIO 2.4 size budget).

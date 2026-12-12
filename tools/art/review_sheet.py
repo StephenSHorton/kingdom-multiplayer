@@ -160,7 +160,7 @@ def build(spec_path, shots, out):
             page.alpha_composite(z, (x, yy))
             x += z.width + PAD
         y += ch * ZOOM + 24
-    text(d, (PAD, y), "IN GAME (kmp-rig shot crops at screen 1:1 and 4x nearest; the camera may draw a game pixel as several screen pixels, see each label)")
+    text(d, (PAD, y), "IN GAME: kmp-rig shot crops, screen 1:1 and 4x nearest (camera may be N screen px per game px)")
     y += 14
     for im, label, src, box in crops:
         text(d, (PAD, y), f"{label}   [{src} crop {box[0]},{box[1]} {box[2]}x{box[3]}]", DIM)
