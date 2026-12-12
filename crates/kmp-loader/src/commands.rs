@@ -1,7 +1,7 @@
 //! Built-in control-channel commands (M2). Later milestones add theirs with `ctl::register`.
 //!
 //! - `ping` (network thread): liveness, pid, version, ticks so far.
-//! - `help` (network thread): the command table.
+//! - `help` (network thread): the command table (`cmd` short name, `name` = `<ns>.<cmd>`).
 //! - `status` (main thread): game state, scene, players, net flags, build gate, profile.
 //! - `quit` (main thread): replies, then calls `UnityEngine.Application.Quit()` on the next tick.
 //! - `call` (main thread): invokes a static, zero-argument managed method by name and returns
@@ -42,7 +42,7 @@ fn ping(_: &Json) -> Json {
 fn help(_: &Json) -> Json {
     let list: Vec<Json> = ctl::commands()
         .iter()
-        .map(|c| Json::obj().with("cmd", c.name).with("main_thread", c.main_thread).with("help", c.help))
+        .map(|c| Json::obj().with("cmd", c.name).with("main_thread", c.main_thread).with("help", c.help).with("name", ctl::full_name(c)))
         .collect();
     Json::obj().with("commands", list)
 }

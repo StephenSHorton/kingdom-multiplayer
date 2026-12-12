@@ -19,7 +19,8 @@ pub mod ctl;
 pub mod detour;
 mod exports;
 pub mod il2cpp;
-pub mod json;
+/// JSON lives in its own crate (kmp-json) so the rig and the MCP views share it.
+pub use kmp_json as json;
 pub mod nplayer;
 pub mod riders;
 pub mod rules;
@@ -398,7 +399,13 @@ fn post_init(via: &str, ret: i32) {
     if ctl_port != 0 {
         commands::register_builtin();
         match ctl::start(ctl_port) {
-            Ok(p) => info!("control channel listening on 127.0.0.1:{p} (pump={pump})"),
+            Ok(p) => {
+                info!("control channel listening on 127.0.0.1:{p} (pump={pump}; line-JSON, HTTP /v1 and /mcp)");
+                match ctl::write_token_file(&log::home_dir(), p) {
+                    Ok(f) => info!("control channel HTTP/MCP token in {}", f.display()),
+                    Err(e) => error!("control channel token file: {e}; HTTP/MCP unusable without KMP_CTL_TOKEN"),
+                }
+            }
             Err(e) => error!("control channel failed: {e}"),
         }
     }

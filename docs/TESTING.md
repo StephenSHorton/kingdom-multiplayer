@@ -147,6 +147,28 @@ M4 commands:
 | `drop` `{currency?}` | main | the local monarch's `TryDropCurrency` (default coin); reports the wallet before and after |
 | `objects` `{class}` | main | `FindObjectsOfType` count and sorted x of an Assembly-CSharp class (world observable, e.g. `DroppableCurrency`) |
 
+## MCP and HTTP (ECOSYSTEM mod 1a/1b)
+
+Every ctl command has a namespace, flags, help and an argument schema in `crates/kmp-loader/data/commands.json` (a loader unit test keeps it in step with the code). Full names are `<ns>.<cmd>` (`debug.move`, `multiplayer.host`, `coop-rules.crownloss`); core commands (`ping`, `help`, `log`, `status`, `quit`, `call`) have none. Short names keep working everywhere, so line-JSON requests and rig recipes are unchanged. `help` adds `name` (the full name) to each entry.
+
+**Rig MCP server (stdio).** `kmp-rig mcp` speaks MCP (JSON-RPC 2.0, one message per line) on stdin/stdout. Claude Code: `claude mcp add kmp-rig -- %LOCALAPPDATA%\kingdom-multiplayer\rigbin\kmp-rig.exe mcp` (or the path of a newer build).
+- One tool per catalogue command, named `<ns>_<cmd>` (`status`, `debug_move`, `multiplayer_join`, ...). Each takes `instance` (an index, a list, or `"all"`) plus the command's arguments, is checked against the schema, and is sent to that instance's ctl port (from the run's `state.txt`) as a line-JSON request with the short name, so older loader builds answer too. A failed command comes back as a tool error with the loader's reply.
+- `ctl {instance, cmd, args?}`: any command by name, for commands this rig build does not list.
+- `rig_status`, `rig_launch {count, ..., wait?}` (the `launch` options; returns when the run is ready unless `wait: false`), `rig_kill`, `rig_shot {instance}` (bmp path), `rig_logs {instance, player?, tail?, grep?}`, `rig_problems {instance?, log?, since?, limit?}`: WARN/ERROR/Exception lines of kmp.log and Player.log, deduplicated (timestamps, thread ids and numbers folded), each with `seq` (first line number), `count` and `new`. Pass the returned `since` object back to see only newer occurrences (a cursor past the end of a rotated log reads it from the start). With `wait`, `rig_launch` holds the stdio server until the run is ready; a client with a short tool timeout should pass `wait: false` and poll `rig_status`.
+- The raw commands (`call`, `invoke`, `latehook`) are hidden unless started with `--allow-raw`.
+- `rig_launch` and `rig_kill` run the rig exe as a child with its output in `<rig>/mcp-<cmd>-<unix>.txt`; the same rig rules apply (rig lock, mirror, muted, isolated saves).
+
+**In-game HTTP (single instance, outside the rig).** The ctl listener also speaks HTTP on the same 127.0.0.1 port (a connection whose first byte is an upper-case letter is HTTP; anything else is line-JSON):
+- `GET /v1/commands`: every command with `name`, `cmd`, `ns`, `main_thread`, `flags`, `help`, `schema`.
+- `POST /v1/cmd/<name>` (short or full name), body = the arguments object (empty body = `{}`): `{ok, value, error?, code?}`. Arguments are checked against the schema (400 `bad_args`); unknown command 404.
+- `POST /mcp`: MCP over streamable HTTP with single JSON responses (no SSE, no sessions; GET gives 405, a notification 202). Tools as above without `instance`; raw commands only with `KMP_MCP_RAW=1` in the game's environment.
+- Every request needs `Authorization: Bearer <token>`. The token is random per launch (or `KMP_CTL_TOKEN`, 16+ characters) and written to `<home>/ctl-token.txt` and `<home>/ctl-token-<port>.txt` (two instances outside the rig share a home and the later launch overwrites `ctl-token.txt`, so use the per-port file there; `KMP_HOME`, else `%LOCALAPPDATA%\kingdom-multiplayer`; a rig instance's is `<run>/i<k>/home/ctl-token.txt`). `Host` must be `127.0.0.1:<port>` or `localhost:<port>`, and any request with an `Origin` header is refused (403). Bodies need `Content-Length` (max 64 KB); one request per connection.
+- Example: `curl -s -H "Authorization: Bearer <token>" -d "{\"dx\":5}" http://127.0.0.1:47100/v1/cmd/debug.move`. Claude Code: `claude mcp add --transport http kmp http://127.0.0.1:<port>/mcp --header "Authorization: Bearer <token>"`.
+- REST and MCP calls are logged in kmp.log as `ctl rest: <name>` / `ctl mcp:<client>: <name>`; calls from `kmp-rig mcp` carry `"src":"rig"` and log as `ctl rig: <name>`. Line-JSON requests without `src` (recipes, drive.py) are not logged (unchanged).
+- Flags `cheat`, `host_only` and `test_only` are listed only; nothing enforces them yet, and a `host_only` command sent to a client still runs on that client.
+
+Not yet proven against a live game: the HTTP front inside a running instance, and `rig_launch` / `rig_kill` / `rig_shot` through MCP. The unit tests cover the protocol over loopback with fake ctl servers.
+
 ## Second instance
 
 Several instances start without any workaround:

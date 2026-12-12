@@ -10,9 +10,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kmp-json"
+version = "0.1.0"
+
+[[package]]
 name = "kmp-loader"
 version = "0.2.0"
 dependencies = [
+ "kmp-json",
  "kmp-net",
 ]
 
@@ -23,3 +28,6 @@ version = "0.1.0"
 [[package]]
 name = "kmp-rig"
 version = "0.1.0"
+dependencies = [
+ "kmp-json",
+]

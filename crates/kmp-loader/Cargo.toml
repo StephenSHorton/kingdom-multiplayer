@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 path = "src/lib.rs"
 
 # No third-party dependencies on purpose: Win32 calls are declared by hand in src/win.rs.
-# kmp-net is our own std-only transport/session crate (M3 co-op seam).
+# kmp-net is our own std-only transport/session crate (M3 co-op seam); kmp-json our own JSON.
 [dependencies]
 kmp-net = { path = "../kmp-net" }
+kmp-json = { path = "../kmp-json" }
