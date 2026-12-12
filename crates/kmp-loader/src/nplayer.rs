@@ -780,6 +780,13 @@ pub(crate) fn is_clone(p: Ptr) -> bool {
     lock(&PK).iter().any(|x| x.1 == p as usize) || lock(&PUPPETS).iter().any(|x| x.2 == p as usize)
 }
 
+/// Host: every monarch there is, also one nobody plays now (P2 hidden after its player left) or
+/// whose player is still joining.
+pub(crate) unsafe fn host_monarchs(rt: &Runtime) -> Vec<Ptr> {
+    let own = [player(rt, false), player(rt, true)].into_iter().flatten();
+    own.chain(pk_list().into_iter().map(|x| x.1)).filter(|p| crate::overlay::alive(rt, *p)).collect()
+}
+
 /// The global slot of a monarch on the host: a clone's own, else the game's player number.
 pub(crate) unsafe fn rider_slot(rt: &Runtime, p: Ptr) -> i32 {
     let pk = lock(&PK).iter().find(|x| x.1 == p as usize).map(|x| x.0 as i32);

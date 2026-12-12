@@ -184,8 +184,9 @@ pub fn reset() {
 }
 
 /// The steed to show for a rider on the loading screen when it is a pack steed: the template, for
-/// a pack type or for the base type of what the table says that slot rides (the game passes the
-/// campaign's type there, which is the base).
+/// a pack type or for what the table says that slot rides. The game passes the campaign's type
+/// there: the base, or the default horse when another player rides a steed of the same base (the
+/// campaign keeps one rider per type).
 pub unsafe fn loader_look(rt: &Runtime, slot: Option<u8>, ty: i32) -> Option<Ptr> {
     if !content::packs_live() {
         return None;
@@ -193,7 +194,7 @@ pub unsafe fn loader_look(rt: &Runtime, slot: Option<u8>, ty: i32) -> Option<Ptr
     let d = content::def_of_type(ty).or_else(|| {
         let slot = slot?;
         let id = with(|x| x.table.iter().find(|r| r.slot == slot).map(|r| r.id.clone()))?;
-        content::def_of_id(&id).filter(|d| d.base_type == ty)
+        content::def_of_id(&id)
     })?;
     content::template_of(rt, &d)
 }
@@ -255,17 +256,18 @@ unsafe fn tick_host(rt: &Runtime, now: u64) {
     let mut rows = Vec::new();
     let mut riders = BTreeMap::new();
     for m in &seen {
-        let Some((st, s)) = shown(rt, m.monarch as Ptr).map(|(st, s)| {
-            let d = content::def_of_type(s.ty);
-            (st, for_peers(s, d))
-        }) else { continue };
+        let Some((st, s)) = shown(rt, m.monarch as Ptr) else { continue };
+        let d = content::def_of_type(s.ty);
+        // The game sends such a steed's own type, which the others do not know: they are told.
+        let private = d.as_ref().is_some_and(|d| !d.shared);
+        let s = for_peers(s, d);
         if s.id.is_some() {
             with(|x| x.enforce.insert(m.slot));
         }
         if m.slot > 0 {
             riders.insert(m.slot, (names.get(&m.slot).cloned().unwrap_or_default(), s.id.clone()));
         }
-        let enforce = with(|x| x.enforce.contains(&m.slot));
+        let enforce = private || with(|x| x.enforce.contains(&m.slot));
         rows.push(Row { slot: m.slot, ty: if s.id.is_some() { -1 } else { s.ty }, id: s.id.unwrap_or_default(), net: np::net_id_of(rt, st).unwrap_or(-1), enforce });
     }
     // Players who went: remember a pack steed by name. A new player in slot 1 who left on one
@@ -296,7 +298,7 @@ unsafe fn tick_host(rt: &Runtime, now: u64) {
         }
     }
     if with(|x| now >= x.next_free) {
-        let free = find_free(rt, &seen);
+        let free = find_free(rt);
         with(|x| {
             x.next_free = now + FREE_MS;
             x.free = free;
@@ -319,8 +321,9 @@ unsafe fn tick_host(rt: &Runtime, now: u64) {
 }
 
 /// The pack steeds nobody rides: what is registered in the pack steeds' id blocks.
-unsafe fn find_free(rt: &Runtime, seen: &[crate::players::SeenPlayer]) -> Vec<Free> {
-    let ridden: Vec<Ptr> = seen.iter().filter_map(|m| steed_of(rt, m.monarch as Ptr)).collect();
+unsafe fn find_free(rt: &Runtime) -> Vec<Free> {
+    // Also under a monarch without a player: the others would show a steed the host hides.
+    let ridden: Vec<Ptr> = np::host_monarchs(rt).into_iter().filter_map(|m| steed_of(rt, m)).collect();
     let mut out = Vec::new();
     for d in content::shared_defs() {
         for net in (0..content::SLOTS).map(|s| content::net_id(&d, s) as i16) {
