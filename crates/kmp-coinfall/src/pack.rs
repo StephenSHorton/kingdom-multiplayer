@@ -122,8 +122,9 @@ pub fn load_texts(files: &[(String, String)], fields: &FieldTable) -> Pack {
 
 /// Spill needs a home (AUGMENTS §2.5 "Spill and Might"): a writ that writes a capped field may
 /// see its seals clipped, and the clipped part goes to its Banner's Might, so it must carry a
-/// Banner. (Standing writs' groups may bind since the spill rule: a full group moves their
-/// seals into Might instead of off the screens.)
+/// Banner. A standing writ is covered too: parse_card lets it write only capped fields. (Standing
+/// writs' groups may bind since the spill rule: a full group moves their seals into Might
+/// instead of off the screens.)
 fn check_spill_home(pack: &mut Pack, file_of: &BTreeMap<String, String>) {
     let mut errs = Vec::new();
     for c in &pack.cards {
@@ -239,9 +240,14 @@ mod tests {
     #[test]
     fn capped_writes_need_a_banner() {
         let ft = FieldTable::builtin();
-        let t = walker("a", "kingdom", 1.1, "").replace("banner = \"camp\"\n", "");
-        let p = load_texts(&[("a.toml".to_string(), t)], &ft);
-        assert!(p.errors.iter().any(|e| e.msg.contains("needs a banner")), "{:?}", p.errors);
+        // A meta writ may carry no banner (parse_card allows it), so only the pack-level spill
+        // rule can refuse it.
+        let bare = |seals: &str| walker("a", "kingdom", 1.1, seals).replace("banner = \"camp\"\n", "tags = \"meta\"\n");
+        for seals in ["", "seals = \"endless\""] {
+            let p = load_texts(&[("a.toml".to_string(), bare(seals))], &ft);
+            assert_eq!(p.errors.len(), 1, "{seals}: {:?}", p.errors);
+            assert!(p.errors[0].msg.contains("capped writes needs a banner"), "{seals}: {:?}", p.errors);
+        }
     }
 
     #[test]

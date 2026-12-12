@@ -760,8 +760,10 @@ impl Reign {
     }
 
     /// The part of a held writ's effect its fields really carry, in printed effects: its seal
-    /// strength (a standing writ's fades) times the share its cap groups let through. For a
-    /// kingdom copy on a group each monarch also fills (Smooth Roads), the mean over monarchs.
+    /// strength (a standing writ's fades) times the share its field writes let through, the mean
+    /// over every write: a capped write passes its cap group's share, an uncapped one (or a
+    /// `set`) passes in full. For a kingdom copy on a group each monarch also fills (Smooth
+    /// Roads), a capped write's share is the mean over monarchs.
     pub fn realized(&self, holder: Owner, c: CardIx) -> f64 {
         let card = &self.cards[c];
         let s = self.seals(holder, c);
@@ -769,24 +771,23 @@ impl Reign {
             return 0.0;
         }
         let st = card.seals.strength(s);
-        let mut groups: Vec<&'static crate::card::CapGroup> = Vec::new();
-        for (g, _) in card.capped_writes() {
-            if !groups.iter().any(|x| x.id == g.id) {
-                groups.push(g);
-            }
-        }
-        if groups.is_empty() {
+        let capped = card.capped_writes();
+        if capped.is_empty() {
             return st;
         }
         let views: Vec<Option<usize>> = match holder {
             Owner::Player(p) => vec![Some(p)],
             Owner::Crew => (0..self.players.len()).map(Some).collect(),
         };
+        let writes = card.all_writes();
         let mut share = 0.0;
-        for g in &groups {
-            share += views.iter().map(|v| self.group_ratio(g, *v)).sum::<f64>() / views.len() as f64;
+        for w in &writes {
+            share += match capped.iter().find(|(_, cw)| std::ptr::eq(*cw, *w)) {
+                Some((g, _)) => views.iter().map(|v| self.group_ratio(g, *v)).sum::<f64>() / views.len() as f64,
+                None => 1.0,
+            };
         }
-        st * share / groups.len() as f64
+        st * share / writes.len() as f64
     }
 
     /// The part of a held writ's seals its fields cannot carry (a standing writ's fade, or a
@@ -1615,6 +1616,25 @@ mod tests {
         let field = rq * 1.2f64.ln() + rb * 1.25f64.ln();
         assert!((field - 1.6f64.ln()).abs() < 1e-9, "{field}");
         assert!(r.might(Owner::Crew, Banner::Camp) > 0.0, "the sealed writ's clipped part spills to its own Banner");
+    }
+
+    #[test]
+    fn an_uncapped_write_is_never_counted_as_spill() {
+        // A writ with one capped and one uncapped write: only the capped half can be clipped.
+        let mut cards = wide_pool();
+        let mut boots = mk_capped("boots", Scope::Kingdom, Banner::Camp, "Archer", "walkSpeed", FieldOp::Mul, 1.25, "archer_walk_speed", Seals::Max(3));
+        let Effect::Field(w) = boots.effects[0].clone() else { panic!("a field write") };
+        boots.effects.push(Effect::Field(FieldWrite { field: "runSpeed".into(), cap: None, ..w }));
+        cards.push(boots);
+        let mut r = Reign::new(cards, 1, Step::Dusk, 4, Rules::default());
+        let b = r.index_of("boots").unwrap();
+        r.kingdom = vec![b];
+        r.kingdom_seals = [(b, 3)].into_iter().collect();
+        // 1.25^3 = 1.95, clipped at 1.6: the capped write passes ln 1.6 / ln 1.95.
+        let ratio = 1.6f64.ln() / 1.25f64.powi(3).ln();
+        let want = 3.0 * (ratio + 1.0) / 2.0;
+        assert!((r.realized(Owner::Crew, b) - want).abs() < 1e-9, "{} vs {want}", r.realized(Owner::Crew, b));
+        assert!((r.spill(Owner::Crew, b) - 3.0 * (1.0 - ratio) / 2.0).abs() < 1e-9);
     }
 
     #[test]
