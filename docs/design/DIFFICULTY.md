@@ -593,3 +593,45 @@ Merged with AUGMENTS' into one list: [AUGMENTS.md §7](AUGMENTS.md#7-open-questi
 ---
 
 Files read: AUGMENTS-REQUIREMENTS.md, RULES.md, ECOSYSTEM.md, ideas/STEEDS.md, research/DIFF-LEVERS.md, DIFF-THEORY.md, AUG-MECHANICS.md, ECO-API.md (plus the two candidate models). Unified with AUGMENTS.md on 2026-12-11: Greed's Tithe and the Hunger tiers were folded into this director and its ladder.
+
+---
+
+## Implementation notes (D2, D3)
+
+Built: `crates/kmp-director`, a std-only library with the planning code (D2), and its `director-sim` binary (D3). `director-sim` prints the §3.6 table, `--report` prints the full sim report, and `--check` prints the target lines. Tests: `tools/build.ps1 test --package kmp-director`. `tests/parity.rs` checks the Rust sim against `tools/sim/director_sim.py`, night by night, through fixtures that `python -I tools/sim/dump_fixture.py` writes. It also checks that the printed §3.6 rows are the ones above. The sim calls the library's own follow, `S_tier`, T0, D, night-type and bank code. Only the crew model is ported line for line.
+
+Where this doc was loose, the code takes these readings. The sim's behaviour, which §3.6 was generated from, decided each one unless DECISIONS-2026-12-11 says otherwise.
+
+- **Night-type order**: blood moon, then Surge (forced, then scheduled or bank-triggered), then Quiet, then Standard.
+  - A blood moon does not reset the Surge timer, so a Surge that falls due on a blood moon comes the next night.
+  - A forced Surge on a blood moon makes the blood moon spend the bank as a Surge would.
+- **Bank and Surge spend against T0**, T before `m_night`. That is what makes "a Surge is at most 1.25·T" true.
+  - A blood moon banks at `spend_std`.
+  - The library re-applies the cap against each night's T0 before planning (`bank_cap_each_night`, on by default). The sim caps only when it adds to the bank, so its parity config turns the option off.
+  - Measured with the option on: 42 of 9,600 sim nights change, in 7 of 120 runs (six weak-crew runs and one reference run at N=8). The §3.6 table does not change.
+- **Quiet after stress**: a high-stress Surge night does not buy a Quiet night, because the Surge was the warned night. This follows the sim.
+  - "Two high-stress nights in a row" lengthens the current Surge interval by one night.
+  - Last Light's "at most once per 12 nights" counts from the last stress-relief Quiet night.
+- **Portal destroyed**: the scheduled Surge that falls due next is skipped. If the crew is owed relief, that night becomes Quiet; otherwise it is Standard. The timer then restarts.
+- **Surge jitter**: each new interval is `surge_every` plus a seeded −1, 0 or +1. From Hollow Moon a Surge comes from both sides on a seeded coin flip.
+- **Forecast pips** read `T_tonight = T + bank spend` (`NightPlan::t_tonight`): §4.1 gives a Surge `m_night` = 1.0 + bank spend, and §4.4 counts the night type in, so a Surge's omen reads higher than the same night as a Standard one.
+- **The first dawn's EMA** takes P as it is.
+- **Seeded RNG**: SplitMix64, seeded from `run_seed XOR n` with a separate stream tag for remainder rolls, purchases and Surges. Adding a roll to one stream never shifts another.
+- **Purchases**:
+  - First contact (§5.3 promises the kind on its first eligible night):
+    - It always buys one unit when D can pay for it. The 15% cap applies only to the second unit.
+    - With the sim's own D (reference crew, Gloam, N=2), every kind first appears on its intro night. The exception is Broodmother, which waits for the first blood moon with a vanilla boss, on night 43.
+  - Broodmother is bought only by converting a vanilla Boss (Route A: Boss fields), so it adds no boss body.
+  - Conversions are capped at `convert_max` of the TrollWeak/ToughTroll count. Broodmother conversions are capped by the vanilla Boss count instead.
+  - Each elite rolls 1 to `max_mods` modifiers, uniformly, from those its step unlocks. If the budget is short, the elite drops modifiers.
+  - An elite costs D `(elite_mult − 1) × base`: ×3, ×11 or ×29 extra, or ×2 for a lone Gilded. The base unit is already paid for, in `W_v` or as an append, just as a conversion pays only `variant − base`. The sim also charges ×3 extra for an elite.
+  - Boss levels (+1 or +2, 15 credits a level) are bought in step 3, after the elites. Appends never include boss bodies.
+  - Last Light's +1 starting level is a ladder field (`boss_start_levels`) for the hook glue to apply. The director does not pay for it.
+  - Credits left after the entity cap ran out buy more elites, past `elite_share`, marked `overflow`.
+  - A Splitter takes 4 places under `entity_cap`, because its 3 greedlings count.
+  - Default append weights are placeholders until `[director.kinds]` exists: troll kinds 1, Squid 0.5, Crusher/Knight/Archer 0.3, new kinds 1, and Lurker 0 outside its home biome.
+- **Headcount**: Greed Knight and Archer use the boss category (rate 0.15, DECISIONS 12). DECISIONS 12 is about the vanilla count factor only, so the director may still append Knights and Archers as ordinary kinds. The director's stealer dial is 1.0 (DECISIONS 16).
+  - The sim keeps its own stealer dial of 2.0 and its credit-blended `cap_total`, for parity. Both are listed in DIFFICULTY-SIM §4.
+- **Greedmark re-plan by day** (§3.4): `Rhythm::plan` changes the rhythm state. The hook glue keeps a copy of the state from before the dawn plan, adds the forced Surge or the Toll to it, and plans again from that copy.
+- **Crate layout**: `crates/kmp-director` is the pure library. The game mod in ECOSYSTEM's layout (`kmp-mod-director`, D5) will depend on it and holds the hooks.
+- **Ported scope**: only the sim's calibrated (CAL) config. Its legacy DOC config, the values before calibration, was not ported. The sim keeps the Python's crude split of credits into bodies and elites; `plan_purchases` is tested on its own, outside the sim.

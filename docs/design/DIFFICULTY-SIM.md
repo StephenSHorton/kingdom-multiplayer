@@ -7,6 +7,8 @@ python -I tools/sim/director_sim.py            # full report (the "Generated" se
 python -I tools/sim/director_sim.py --check    # pass/fail for targets (a)-(d), both configs
 ```
 
+The Rust port is built: `crates/kmp-director`'s `director-sim` binary runs the CAL config on the library's own planning code (no flag: the DIFFICULTY §3.6 table; `--report`: this report without the DOC section; `--check`: the target lines). `tools/build.ps1 test --package kmp-director` checks it against this script night by night, through fixtures written by `python -I tools/sim/dump_fixture.py`. After changing this script, re-run that and commit the fixtures. See DIFFICULTY.md "Implementation notes (D2, D3)".
+
 **The crew model is invented, not telemetry.** It combines a plausible Kingdom economy with the AUGMENTS draft cadence (§4). The values here are a starting fit with the right shape. `E_ref`, `e_N` and `κ` must be refit from `director.jsonl` once real runs exist (DIFFICULTY §9). The sensitivity table at the end shows what happens when real crews grow 20% slower or 25% faster than the model.
 
 ---
