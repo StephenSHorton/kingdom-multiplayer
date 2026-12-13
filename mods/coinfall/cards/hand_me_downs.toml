@@ -6,14 +6,14 @@ name = "Hand-Me-Downs"
 tier = "gem"
 scope = "kingdom"
 banner = "camp"
-text = "Some recruits arrive already holding a tool."
+text = "Some recruits arrive holding a bow, a hammer or a scythe."
 set = "launch"
 seals = 2
 
 [effect_1]
 verb = "on_event"
 event = "beggar_recruited"
-chance = 0.25
+chance = 0.3
 action = "promote"
 tools = ["bow", "hammer", "scythe"]
 cap = 3

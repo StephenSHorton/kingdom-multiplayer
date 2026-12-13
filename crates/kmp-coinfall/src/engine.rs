@@ -2035,8 +2035,10 @@ mod tests {
         }
         assert!(!r.offerable(Owner::Crew, wager), "Wager pays a crew Crown screen: none left");
         assert!(!r.offerable(Owner::Crew, ledger), "on the crew screen Ledger's picker is the crew: no Crown left for it");
-        assert!(r.offerable(Owner::Player(0), ledger), "a player's Ledger can still show Royal Stable");
-        assert!(r.offerable(Owner::Player(0), toll), "Toll opens players' screens, and Royal Stable is still free");
+        // A personal Crown (Strongbox since pass 2) keeps players' Crown screens open.
+        let personal = crowns.iter().any(|c| r.cards[*c].scope == Scope::Personal && r.cards[*c].set == crate::card::SetKind::Launch);
+        assert_eq!(r.offerable(Owner::Player(0), ledger), personal, "a player's Ledger can still show a personal Crown");
+        assert_eq!(r.offerable(Owner::Player(0), toll), personal, "Toll opens players' screens while a personal Crown is free");
         for c in &crowns {
             r.held_ever.insert(*c);
         }
@@ -2354,7 +2356,7 @@ mod tests {
         let r = Reign::new(launch(), 1, Step::Dusk, 1, Rules::default());
         let f = |id: &str| r.face(r.index_of(id).unwrap(), Branch::Band);
         assert_eq!(f("fletchers_due"), Face::Pips(1));
-        assert_eq!(f("glancing_shafts"), Face::Pips(2));
+        assert_eq!(f("moonspoil"), Face::Pips(2));
         assert_eq!(f("bowyers_charter"), Face::Pips(3));
         assert_eq!(f("tithe_barn"), Face::Pips(5));
         assert_eq!(f("greeds_wager"), Face::Surge);

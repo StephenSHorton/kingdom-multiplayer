@@ -242,7 +242,7 @@ pub const CAP_GROUPS: &[CapGroup] = &[
     CapGroup { id: "knight_archers", class: "Knight", field: "_maxArchers", kind: CapKind::SumMax(2.0) },
     CapGroup { id: "knight_damage", class: "Knight", field: "_attackDamage", kind: CapKind::SumMax(3.0) },
     CapGroup { id: "field_yield", class: "Farmland", field: "coinYield", kind: CapKind::SumMax(2.0) },
-    CapGroup { id: "blessed_yield", class: "Farmland", field: "_empowerExtraCoins", kind: CapKind::SumMax(2.0) },
+    CapGroup { id: "blessed_yield", class: "Farmland", field: "_empowerExtraCoins", kind: CapKind::SumMax(6.0) },
     CapGroup { id: "steed_reserve_chance", class: "Steed", field: "reserveProbability", kind: CapKind::SumMax(0.5) },
     // Kingdom speeds, rates and ranges.
     CapGroup { id: "archer_flee_range", class: "Archer", field: "fleeRange", kind: CapKind::MulFloor(0.45) },

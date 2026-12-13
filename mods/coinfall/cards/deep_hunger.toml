@@ -5,7 +5,7 @@ number = 123
 name = "Deep Hunger"
 tier = "greedmark"
 scope = "kingdom"
-text = "Greed grows much hungrier for the rest of the island. Two gems for every monarch now."
+text = "Greed grows much hungrier for the rest of the island. Three gems for every monarch now."
 set = "launch"
 
 [effect_1]
@@ -19,7 +19,7 @@ verb = "on_event"
 event = "picked"
 action = "spawn_currency"
 currency = "gem"
-amount = 2
-cap = 2
+amount = 3
+cap = 3
 cap_per = "island"
 cap_per_player = true

@@ -102,11 +102,10 @@ pub const EVENTS: [Event; 6] = [Event::DayStart, Event::Dusk, Event::RedMoonStar
 pub const COUNTS: [&str; 1] = ["working_farmlands"];
 
 /// Writs that would do nothing, or the opposite, with the values the fields have in the game
-/// (read live, build 27314101).
-const KEPT_OUT: [(&str, &str); 2] = [
-    ("glancing_shafts", "the kingdom's arrows already bounce (Arrow.canBounce is true on every one)"),
-    ("slow_mend", "Portal.rebuildDays is 0 on every portal seen: adding days could bring portals back that stay down"),
-];
+/// (read live, build 27314101). Pass 2 cut the two that were here (Glancing Shafts: arrows
+/// already bounce; Slow Mend: `Portal.rebuildDays` is 0), so the list is empty until another
+/// live read rules one out.
+const KEPT_OUT: [(&str, &str); 0] = [];
 
 /// Whether the loader honours every effect of a writ, or why not.
 pub fn playable(c: &Card) -> Result<(), &'static str> {
@@ -383,6 +382,9 @@ mod tests {
     use crate::rng::Rng;
     use crate::rules::{Rules, Step};
 
+    /// Launch writs the loader honours (COINFALL-PASS-2 §5).
+    const LIVE_POOL: usize = 59;
+
     fn pool() -> Vec<Card> {
         crate::pack::builtin(&FieldTable::builtin()).cards.into_iter().filter(|c| c.set == SetKind::Launch && playable(c).is_ok()).collect()
     }
@@ -404,10 +406,10 @@ mod tests {
     #[test]
     fn the_in_game_pool_never_runs_dry() {
         let p = pool();
-        for out in ["greeds_wager", "hand_me_downs", "levy_of_bows", "oath_of_spear_and_shield", "glancing_shafts", "slow_mend"] {
+        for out in ["greeds_wager", "hand_me_downs", "oath_of_spear_and_shield"] {
             assert!(!p.iter().any(|c| c.id == out), "{out} must stay out");
         }
-        assert_eq!(p.len(), 91 - 12 - 5);
+        assert_eq!(p.len(), LIVE_POOL);
         assert!(crate::pack::standing_supply_issues(&p, None).is_empty());
         let mut r = Reign::new(p, 1, Step::Dusk, 21, Rules::default());
         let mut rng = Rng::new(4);
@@ -454,13 +456,12 @@ mod tests {
     fn windows_open_and_close() {
         let mut r = reign();
         give(&mut r, "red_sky_embers", 1);
-        give(&mut r, "moonlit_pace", 1);
-        give(&mut r, "sunlit_road", 1);
         let moon = Now { red_moon: true, night: true };
         assert_eq!(plan(&r, moon, "Arrow", "isFireArrow").unwrap().set, Some(1.0));
         assert!(plan(&r, Now { red_moon: false, night: true }, "Arrow", "isFireArrow").is_none());
-        let by = |night| plan(&r, Now { red_moon: false, night }, "Steed", "runStaminaRate").unwrap().from;
-        assert_eq!((by(true), by(false)), (vec!["moonlit_pace".to_string()], vec!["sunlit_road".to_string()]));
+        // Day and night windows (no writ uses them since pass 2 cut Moonlit Pace and Sunlit Road).
+        let night = Now { red_moon: false, night: true };
+        assert_eq!((window(Event::Dusk, Event::DayStart, night), window(Event::DayStart, Event::Dusk, night)), (Some(true), Some(false)));
     }
 
     #[test]
@@ -543,7 +544,7 @@ mod tests {
     #[test]
     fn payouts_are_shared_once() {
         let mut r = Reign::new(pool(), 3, Step::Dusk, 3, Rules::default());
-        for id in ["tithe_barn", "harvest_feast", "gem_hound", "breakers_share", "shard_finder"] {
+        for id in ["tithe_barn", "harvest_feast", "gem_hound", "breakers_share", "portal_breakers"] {
             let c = r.index_of(id).unwrap();
             r.grant(Owner::Player(1), c).unwrap();
         }

@@ -38,7 +38,8 @@ mod pack_tests {
     use crate::pack::{load_dir, summarize};
 
     /// Validates every file in mods/coinfall/cards and checks the pack's shape: the original
-    /// 24 launch writs of AUGMENTS §3.9 plus the content pass of 2026-12-12 (§3.10).
+    /// 24 launch writs of AUGMENTS §3.9, the content pass of 2026-12-12 (§3.10) and Coinfall
+    /// pass 2 (docs/design/COINFALL-PASS-2.md: 21 cut, new coin writs).
     #[test]
     fn launch_pack_validates() {
         let pack = load_dir(&crate::default_cards_dir(), &FieldTable::builtin()).expect("read mods/coinfall/cards");
@@ -46,18 +47,18 @@ mod pack_tests {
             eprintln!("error: {e}");
         }
         assert!(pack.is_ok(), "{} errors", pack.errors.len());
-        assert_eq!(pack.cards.len(), 100);
+        assert_eq!(pack.cards.len(), 79);
         let s = summarize(&pack.cards, SetKind::Launch);
-        assert_eq!(s.total, 91);
-        assert_eq!(summarize(&pack.cards, SetKind::Later).total, 9);
+        assert_eq!(s.total, 73);
+        assert_eq!(summarize(&pack.cards, SetKind::Later).total, 6);
         let b = |x: Banner| s.by_banner.get(&x).copied().unwrap_or(0);
         assert_eq!(
             (b(Banner::Yew), b(Banner::Sheaf), b(Banner::Bastion), b(Banner::Saddle), b(Banner::Camp), b(Banner::Bounty)),
-            (10, 13, 10, 24, 7, 12)
+            (9, 9, 9, 17, 6, 8)
         );
         assert_eq!(s.greedmarks, 12);
-        assert_eq!(s.crowns, 7);
-        assert_eq!(s.personal, 26);
+        assert_eq!(s.crowns, 6);
+        assert_eq!(s.personal, 19);
         let crowns: Vec<&str> = pack.cards.iter().filter(|c| c.tier == Tier::Crown).map(|c| c.id.as_str()).collect();
         assert_eq!(
             crowns,
@@ -66,15 +67,14 @@ mod pack_tests {
                 "bowyers_charter",
                 "oath_of_spear_and_shield",
                 "royal_muster",
-                "royal_stable",
                 "siegebreakers_charter",
                 "tithe_barn"
             ]
         );
         let w = |id: &str| pack.card(id).unwrap().power_weight;
-        assert_eq!((w("tithe_barn"), w("slow_mend"), w("royal_muster"), w("greeds_wager")), (15, 11, 5, 0));
+        assert_eq!((w("tithe_barn"), w("royal_muster"), w("greeds_wager")), (15, 5, 0));
         assert_eq!(w("ashen_vigil"), 15);
-        assert_eq!((w("fletchers_due"), w("glancing_shafts"), w("bowyers_charter")), (3, 6, 10));
+        assert_eq!((w("fletchers_due"), w("moonspoil"), w("bowyers_charter")), (3, 6, 10));
 
         // Seals pass (2026-12-12): 18 standing writs (8 for personal screens, 10 for the crew),
         // 33 capped sealed writs, 35 unique, in the launch set. Spill pass: Busy Hearths stands,
@@ -82,8 +82,8 @@ mod pack_tests {
         let launch: Vec<_> = pack.cards.iter().filter(|c| c.set == SetKind::Launch).collect();
         let standing = launch.iter().filter(|c| c.seals.is_endless()).count();
         let capped = launch.iter().filter(|c| matches!(c.seals, Seals::Max(_))).count();
-        assert_eq!((standing, capped, launch.len() - standing - capped), (24, 32, 35));
-        assert_eq!(crate::pack::standing_supply(&pack.cards, Some(SetKind::Launch)), (11, 13));
+        assert_eq!((standing, capped, launch.len() - standing - capped), (23, 24, 26));
+        assert_eq!(crate::pack::standing_supply(&pack.cards, Some(SetKind::Launch)), (10, 13));
         assert!(crate::pack::standing_supply_issues(&pack.cards, Some(SetKind::Launch)).is_empty());
         assert!(crate::pack::standing_supply_issues(&pack.cards, None).is_empty());
         let s = |id: &str| pack.card(id).unwrap().seals;

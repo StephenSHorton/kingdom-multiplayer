@@ -6,7 +6,7 @@ name = "Bowyer's Charter"
 tier = "crown"
 scope = "kingdom"
 banner = "yew"
-text = "Archers shoot further, and more of their arrows fly true."
+text = "Archers shoot further, hit harder, and more of their arrows fly true."
 set = "launch"
 gate = "yew>=3 or statue:archer"
 
@@ -25,3 +25,11 @@ field = "shootRange"
 value = 1.15
 reapply = ["OnEnable", "Character.Promote"]
 
+
+# Pass 2 (COINFALL-PASS-2 §3.4): a Crown must show on the first wave it shoots.
+[effect_3]
+verb = "field_add"
+class = "Arrow"
+field = "hitDamage"
+value = 1
+reapply = "Arrow.OnEnable"

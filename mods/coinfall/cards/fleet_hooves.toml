@@ -7,7 +7,7 @@ tier = "copper"
 scope = "personal"
 banner = "saddle"
 text = "Your steed runs a little faster."
-set = "later"
+set = "launch"
 
 [effect_1]
 verb = "field_mul"

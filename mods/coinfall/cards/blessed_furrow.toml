@@ -8,7 +8,6 @@ scope = "area"
 banner = "sheaf"
 text = "At dawn, the field nearest you is blessed."
 set = "launch"
-excludes = ["hearthkeepers_writ"]
 
 [effect_1]
 verb = "on_event"

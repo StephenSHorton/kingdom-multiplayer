@@ -6,7 +6,7 @@ name = "Herald's Spurs"
 tier = "gem"
 scope = "personal"
 banner = "saddle"
-text = "Your steed's power returns twice as fast and costs no stamina."
+text = "Your steed's gift returns twice as fast and costs nothing, and coin steeds drop two more."
 set = "launch"
 excludes = ["fresh_legs"]
 
@@ -29,8 +29,8 @@ reapply = "Player.Ride"
 verb = "field_add"
 class = "DropCoinsSteedAbility"
 field = "_numCoinsDropped"
-value = 0
-# A coin-dropping steed drops at most 3 coins per use.
-max = 3
+value = 2
+# Pass 2: was +0 (a no-op). A coin-dropping steed drops at most 5 coins per use.
+max = 5
 reapply = "Player.Ride"
 

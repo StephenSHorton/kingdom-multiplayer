@@ -5,7 +5,7 @@ number = 106
 name = "Greed's Loan"
 tier = "greedmark"
 scope = "kingdom"
-text = "A gem for every monarch now. Tonight Greed surges."
+text = "Two gems for every monarch now. Tonight Greed surges."
 set = "launch"
 
 [effect_1]
@@ -18,7 +18,7 @@ verb = "on_event"
 event = "picked"
 action = "spawn_currency"
 currency = "gem"
-amount = 1
-cap = 1
+amount = 2
+cap = 2
 cap_per = "island"
 cap_per_player = true
