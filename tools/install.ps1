@@ -74,7 +74,7 @@ if (-not $PacksDir -and (Test-Path -LiteralPath $verFile)) {
 $manifestPath = Join-Path $game $script:KmpManifestName
 $prev = $null
 if (Test-Path -LiteralPath $manifestPath) {
-    $prev = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
+    $prev = Get-Content -Raw -Encoding UTF8 -LiteralPath $manifestPath | ConvertFrom-Json
     Write-Step "Updating an install from $($prev.installed_at) (version $($prev.version))"
 }
 

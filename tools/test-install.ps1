@@ -16,7 +16,7 @@ $noProc = 'kmp-no-such-process-' + [guid]::NewGuid().ToString('N').Substring(0, 
 
 function Write-Bytes([string]$Path, [string]$Text) {
     New-Item -ItemType Directory -Force -Path (Split-Path $Path -Parent) | Out-Null
-    [System.IO.File]::WriteAllBytes($Path, [System.Text.Encoding]::ASCII.GetBytes($Text))
+    [System.IO.File]::WriteAllText($Path, $Text, (New-Object System.Text.UTF8Encoding($false)))
 }
 
 # A content pack folder as a release carries it.
@@ -210,6 +210,32 @@ try {
     $t = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($tomlPath))
     Check 'odd toml: LF kept, accent byte kept' ($r.code -eq 0 -and -not $t.Contains("`r") -and $t.StartsWith("# caf$([char]0xE9)`nenabled = true`n")) $r.out
     Check 'odd toml: coinfall joins the [mods] that is there' ($t -match '(?s)\[mods\]\ndirector = true\n#.*?\ncoinfall = false\n\n\[mine\]\nx = 1\n' -and [regex]::Matches($t, '(?m)^\[mods\]').Count -eq 1) $t
+
+    # 6d2. a byte order mark before a first [section], and keys written as section.key at the top
+    $w = New-World 'toml-bom'
+    $tomlPath = Join-Path $w.home 'kmp.toml'
+    $l1 = [System.Text.Encoding]::GetEncoding(28591)
+    $bom = $l1.GetString([byte[]](0xEF, 0xBB, 0xBF))
+    New-Item -ItemType Directory -Force -Path $w.home | Out-Null
+    [System.IO.File]::WriteAllText($tomlPath, $bom + "[rules]`r`nall_aboard = false`r`n", $l1)
+    $r = Install $w
+    $t = $l1.GetString([System.IO.File]::ReadAllBytes($tomlPath))
+    Check 'bom toml: the mark stays first, the section stays whole' ($r.code -eq 0 -and $t.StartsWith($bom) -and $t.LastIndexOf($bom) -eq 0 -and $t -match '(?m)^\[rules\]\r?\nall_aboard = false' -and [regex]::Matches($t, '(?m)^all_aboard').Count -eq 1) $t
+    $w = New-World 'toml-dotted'
+    $tomlPath = Join-Path $w.home 'kmp.toml'
+    Write-Bytes $tomlPath "mods.coinfall = true`r`nrules.all_aboard = false`r`n[rules]`r`nany_crown_loss = true`r`n"
+    $r = Install $w
+    $t = [System.IO.File]::ReadAllText($tomlPath)
+    Check 'dotted toml: no second line for a key that is set' ($r.code -eq 0 -and [regex]::Matches($t, '(?m)^(rules\.)?all_aboard').Count -eq 1 -and [regex]::Matches($t, '(?m)^(mods\.)?coinfall\s*=').Count -eq 1 -and $t -match '(?m)^\[mods\]' -and $t -match '(?m)^extras_host_only') $t
+
+    # 6d3. a Windows user name with accents: uninstall finds the same home folder again
+    $w = New-World "J$([char]0xE9)r$([char]0x142)"
+    $packs = Join-Path $w.root 'packs'
+    New-Pack (Join-Path $packs 'steeds-test')
+    $null = Install $w @('-PacksDir', $packs)
+    Check 'accents: installed' ((Test-Path (Join-Path $w.home 'kmp.toml')) -and (Test-Path (Join-Path $w.home 'packs\steeds-test\mod.toml')))
+    $r = Uninstall $w
+    Check 'accents: home gone after uninstall' ($r.code -eq 0 -and -not (Test-Path $w.home)) $r.out
 
     # 6e. content packs
     $w = New-World 'packs'

@@ -26,7 +26,7 @@
   powershell -NoProfile -ExecutionPolicy Bypass -File tools\release.ps1
   powershell -NoProfile -ExecutionPolicy Bypass -File tools\release.ps1 -Test 1
 #>
-param([switch]$SkipCargoTests, [ValidateRange(0, 999)][int]$Test = 0)
+param([switch]$SkipCargoTests, [ValidateRange(1, 999)][int]$Test = 0)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $build = Join-Path $PSScriptRoot 'build.ps1'
@@ -46,6 +46,11 @@ if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "version '$version' in crates\
 if ($Test -gt 0) { $version = "$version-test$Test" }
 $name = "kingdom-multiplayer-$version"
 Step "release $name"
+# A release that stops must not leave an older zip of the same name behind that looks like its result.
+foreach ($ext in 'zip', 'pdb') {
+    $f = Join-Path $root "dist\$name.$ext"
+    if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force }
+}
 
 $python = $null
 foreach ($c in @('python', 'py', 'python3')) { $cmd = Get-Command $c -ErrorAction SilentlyContinue; if ($cmd) { $python = $cmd.Source; break } }

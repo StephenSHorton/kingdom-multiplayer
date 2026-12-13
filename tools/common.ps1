@@ -39,7 +39,7 @@ function Get-SteamLibraries([string]$SteamDir = '') {
     $libs += $steam
     $vdf = Join-Path $steam 'steamapps\libraryfolders.vdf'
     if (Test-Path -LiteralPath $vdf) {
-        foreach ($line in Get-Content -LiteralPath $vdf) {
+        foreach ($line in Get-Content -Encoding UTF8 -LiteralPath $vdf) {
             if ($line -match '^\s*"path"\s*"(.+)"\s*$') {
                 $p = $Matches[1] -replace '\\\\', '\'
                 if ((Test-Path -LiteralPath $p) -and ($libs -notcontains $p)) { $libs += $p }
@@ -59,7 +59,7 @@ function Get-GameDir([string]$Override = '', [string]$SteamDir = '') {
         $manifest = Join-Path $lib "steamapps\appmanifest_$script:KmpAppId.acf"
         if (-not (Test-Path -LiteralPath $manifest)) { continue }
         $installdir = $script:KmpInstallDir
-        foreach ($line in Get-Content -LiteralPath $manifest) {
+        foreach ($line in Get-Content -Encoding UTF8 -LiteralPath $manifest) {
             if ($line -match '^\s*"installdir"\s*"(.+)"\s*$') { $installdir = $Matches[1] }
         }
         $dir = Join-Path $lib "steamapps\common\$installdir"
@@ -132,15 +132,16 @@ function Remove-EmptyFolders([string]$Dir) {
 function Read-Bytes1([string]$Path) { return [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($Path)) }
 function Write-Bytes1([string]$Path, [string]$Text) { [System.IO.File]::WriteAllBytes($Path, [System.Text.Encoding]::GetEncoding(28591).GetBytes($Text)) }
 
-# A kmp.toml as sections: name ('' = before the first [section]), raw lines, keys in order with the
-# comment lines above each, and the index after the last key line.
+# A kmp.toml as sections: name ('' = before the first [section]), raw lines, keys in order (full
+# name as the loader sees it, 'mods.coinfall') with the comment lines above each, and the index of
+# the last key line.
 function Split-KmpToml([string]$Text) {
     $sections = New-Object System.Collections.ArrayList
     $cur = @{ name = ''; lines = New-Object System.Collections.ArrayList; keys = New-Object System.Collections.ArrayList; last = -1 }
     [void]$sections.Add($cur)
     $comments = @()
     foreach ($line in ($Text -split "`r?`n")) {
-        if ($line -match '^(?:\u00EF\u00BB\u00BF)?\s*\[([^\]]+)\]\s*(#.*)?$') {
+        if ($line -match '^\s*\[([^\]]+)\]\s*(#.*)?$') {
             $cur = @{ name = $Matches[1].Trim(); lines = New-Object System.Collections.ArrayList; keys = New-Object System.Collections.ArrayList; last = 0 }
             [void]$sections.Add($cur)
             [void]$cur.lines.Add($line)
@@ -149,8 +150,8 @@ function Split-KmpToml([string]$Text) {
         }
         [void]$cur.lines.Add($line)
         if ($line -match '^\s*#') { $comments += $line }
-        elseif ($line -match '^(?:\u00EF\u00BB\u00BF)?\s*([A-Za-z0-9_-]+)\s*=') {
-            [void]$cur.keys.Add(@{ key = $Matches[1]; text = @($comments) + $line })
+        elseif ($line -match '^\s*([A-Za-z0-9_.-]+)\s*=') {
+            [void]$cur.keys.Add(@{ key = $Matches[1]; full = $(if ($cur.name) { "$($cur.name).$($Matches[1])" } else { $Matches[1] }); line = $line; text = @($comments) + $line })
             $cur.last = $cur.lines.Count - 1
             $comments = @()
         } else { $comments = @() }
@@ -162,20 +163,25 @@ function Split-KmpToml([string]$Text) {
 # value with the default file's comments. Every line the player has stays as it is, in its place.
 function Merge-KmpToml([string]$Old, [string]$Default, [string]$Note) {
     $nl = if ($Old.Contains("`r`n") -or -not $Old.Contains("`n")) { "`r`n" } else { "`n" }
-    $mine = Split-KmpToml $Old
+    # A byte order mark stays the first thing in the file, whatever is added before the first line.
+    $bom = [string][char]0xEF + [char]0xBB + [char]0xBF
+    $hadBom = $Old.StartsWith($bom, [System.StringComparison]::Ordinal)
+    $mine = Split-KmpToml $(if ($hadBom) { $Old.Substring(3) } else { $Old })
+    $keys = @($mine | ForEach-Object { $_.keys } | ForEach-Object { $_.full })
     $added = @()
     $append = @()
     foreach ($d in (Split-KmpToml $Default)) {
         $have = @($mine | Where-Object { $_.name -ceq $d.name })
         if ($have.Count -eq 0) {
-            $append += @('') + @((($d.lines -join "`n").TrimEnd()) -split "`n")
+            # A key the player set as `section.key = ...` further up must not be set again below it.
+            $set = @($d.keys | Where-Object { $keys -ccontains $_.full } | ForEach-Object { $_.line })
+            $append += @('') + @(((@($d.lines | Where-Object { $set -cnotcontains $_ }) -join "`n").TrimEnd()) -split "`n")
             $added += "[$($d.name)]"
             continue
         }
-        $keys = @($have | ForEach-Object { $_.keys } | ForEach-Object { $_.key })
         $new = @()
         foreach ($k in $d.keys) {
-            if ($keys -ccontains $k.key) { continue }
+            if ($keys -ccontains $k.full) { continue }
             $new += $k.text
             $added += $(if ($d.name) { "[$($d.name)] $($k.key)" } else { $k.key })
         }
@@ -184,6 +190,7 @@ function Merge-KmpToml([string]$Old, [string]$Default, [string]$Note) {
     if ($added.Count -eq 0) { return @{ text = $Old; added = @() } }
     $text = (@($mine | ForEach-Object { $_.lines }) -join $nl)
     if ($append.Count) { $text = $text.TrimEnd("`r", "`n") + $nl + $nl + "# $Note" + $nl + ($append -join $nl).TrimStart("`r", "`n") + $nl }
+    if ($hadBom) { $text = $bom + $text }
     return @{ text = $text; added = $added }
 }
 

@@ -27,7 +27,8 @@ $manifestPath = Join-Path $game $script:KmpManifestName
 if (-not (Test-Path -LiteralPath $manifestPath)) {
     throw "No kingdom-multiplayer install record at $manifestPath. If version.dll was copied by hand, delete it from the game folder yourself."
 }
-$m = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
+# Written as UTF-8 (a home folder may have an accent in it); 5.1 reads ANSI unless told.
+$m = Get-Content -Raw -Encoding UTF8 -LiteralPath $manifestPath | ConvertFrom-Json
 $kmpHome = $m.home_dir
 
 function Resolve-Entry($e) {

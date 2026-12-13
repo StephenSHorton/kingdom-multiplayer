@@ -1,6 +1,6 @@
 # kingdom-multiplayer config (kmp.toml)
-# Lives in %LOCALAPPDATA%\kingdom-multiplayer\kmp.toml. Install.bat writes this file
-# only if none exists; uninstall leaves it alone if you edited it.
+# Lives in %LOCALAPPDATA%\kingdom-multiplayer\kmp.toml. Install.bat writes this file.
+# Once you change it, installing again only adds settings it lacks, and uninstall leaves it alone.
 
 # enabled = false turns the mod into a plain version.dll proxy (game runs vanilla).
 enabled = true
