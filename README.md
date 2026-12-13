@@ -157,7 +157,7 @@ and `[difficulty]` matter in a session.
 | Key | Default | What it does |
 |---|---|---|
 | `enabled` | `true` | `false` turns the mod into a plain `version.dll` proxy; the game runs vanilla. |
-| `coop_hooks` | `true` | The co-op hooks. They do nothing until you host or join. `false` = vanilla game (and vanilla online co-op with vanilla players). |
+| `coop_hooks` | `true` | The co-op hooks. They do nothing until you host or join. `false` = vanilla game (and vanilla online co-op with vanilla players); the **Mods** entry in the menu stays. |
 | `max_players` | `8` | Most players a host accepts, host included. Hard limit 12; higher values are clamped. Also the Steam lobby's member limit. |
 | `log_max_kb` | `4096` | Rotate `logs\kmp.log` at this size (keeps 3). |
 | `mute_audio` | `false` | Mutes the game. For the test rig. |
