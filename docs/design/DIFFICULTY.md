@@ -662,3 +662,10 @@ Built in `crates/kmp-loader/src/director.rs` as the `director` mod, inside the l
   - State is written at opt-in, at every dawn plan, and with every game save (`GlobalSaveData.SaveAsync` hook in `sidecar.rs`).
   - A night already planned before a reload gets the product only, never a second plan.
 - **Roll seed**: a dawn dry run seeds the remainder roll with the night it prices (`dry_scope(side, n)`), so the dusk build of the same night rolls the same.
+
+## Implementation notes (the tie to Coinfall, 2026-12-12)
+- Coinfall brings the director (DECISIONS 12-12 item 11): `mods::wanted` turns the mod on, `director.rs` `opt_in_with_coinfall` opts the campaign in. A campaign the director ran before keeps its tier, rhythm and bank; one it never ran starts at `[director] tier`, or at Dusk while that tier is locked.
+- `[director] enabled = false` is not used in a campaign that plays Coinfall (logged once when the director becomes active there). It still holds in every other campaign.
+- The dawn plan waits until Coinfall has read the campaign (`coinfall::tie` = Unknown), so a night is never planned on the no-card `E_ref` table by accident after a load.
+- A new reign clears the lagged power `P_lag` as well as the night counter: the heir holds none of the lost reign's writs or army and is not billed for them.
+- In a session `P_card` is the host's reading over the players present: the kingdom's writs once, each personal hand under the carry guard, players who are away left out.

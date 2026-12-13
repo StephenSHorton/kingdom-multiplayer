@@ -168,9 +168,10 @@ The tier is rolled **per screen**, and the crew shares one tier roll per draft, 
   - Each monarch votes by holding pay on an offer. Voting costs 1 coin, which is lost.
   - Ties go to the **Crown Holder**, a slot that rotates one step each draft.
   - If nobody has voted by dusk, the Crown Holder's highlighted card wins. If there is none, the first card wins.
-  - A config switch can make the host decide alone (`coinfall.crew_pick = "vote" | "host" | "rotate"`).
+  - A config switch can make the host decide alone (`coinfall.crew_pick = "vote" | "host" | "rotate"`). Not built.
+  - What was built, and what happens when somebody does not vote, leaves or is away: §5.4. The "highlighted card" is not sent, so with no vote the first card wins.
 - **The host rolls every offer** with its own seeded RNG (never `UnityEngine.Random`), validates each pick and confirms it to all peers. Clients send only "slot X picked offer k".
-- **Late join**: a joining player gets the reign's pick list in join catch-up, and their owed personal picks at the next dawn.
+- **Late join**: a joining player gets the reign's pick list as they catch up, and personal screens from the next draft on. A returning player also gets back the hand and the unpicked screens they left with (§5.4).
 - **Solo**: one player makes both picks. Writs marked multiplayer-only are not offered in solo. Every other writ states its solo behaviour in the table.
 
 ### 2.7 Difficulty: the threat director owns it
@@ -253,7 +254,8 @@ Higher steps also print more Tithe pips per writ, because `k_up` rises.
 
 ### 2.8 Mode toggle
 - **Opt-in per campaign, not always on.**
-  - The choice is made when a campaign is created. Until a menu option exists, it comes from `[coinfall] enabled` and `[director] tier` (the difficulty step, 0 = Dusk to 5 = Last Light) in kmp.toml.
+  - The choice is made when a campaign is created. Until a menu option exists, it comes from `[coinfall] opt_in_new` and `[director] tier` (the difficulty step, 0 = Dusk to 5 = Last Light) in kmp.toml.
+  - **Coinfall brings the threat director** (Stephen, 2026-12-12 item 11; built). `[mods] coinfall = true` loads the director too, whatever `[mods] director` says, and a campaign that opts in to Coinfall, or did so before, is opted in to the director at the next poll. The director's tier is Coinfall's step; `[coinfall] step` is gone (read without a warning, and not used). In such a campaign `[director] enabled = false` is not used and opting out of the director alone is refused: writs without nights that answer them are not this mode. Opting out of Coinfall leaves the director on until it is opted out itself.
   - Both are then stored in the campaign's sidecars (Coinfall's and the director's) and are fixed for that campaign.
   - A step above Dusk must be unlocked first, by clearing island 3 on the step below (DIFFICULTY §6). Unlocks live in the mod's own profile file; a config key lifts the lock for testing.
 - **In co-op the host's campaign decides.** The setting is tagged `sim` (ECOSYSTEM §2.5.7), so clients take it from the host and it is locked during a session.
@@ -697,25 +699,44 @@ The validator (shared with the ecosystem pack validator) checks:
   - `standing_supply_issues` reports a drafted set with fewer than 4 Copper or 4 Gem standing writs for the personal screens, or 3 of either for the crew screen (the repo pack test and `coinfall-sim` run it).
 
 ### 5.4 Co-op sync
-The mod uses `MOD_RELIABLE` (ECOSYSTEM §2.5.6), which arrives with M7. Messages:
+Built 2026-12-12 (`crates/kmp-loader/src/coinfall/net.rs`, `mod.rs`; `kmp-coinfall` `vote.rs` and the seats in `engine.rs`).
+
+**Messages**, on `MOD_RELIABLE` with mod id `coinfall`. Body: `version u8 (1) | kind u8 | JSON`. Another version, a cut or an oversized body (128 KB for STATE and OFFER, 1 KB for the rest) is ignored whole.
 
 | Message | Direction | Carries |
 |---|---|---|
-| `OFFER` | host → slot | screen id, tier, card ids, reroll prices |
-| `ACT` | slot → host | pick k / reroll k / gamble / banish / skip / vote k |
-| `CONFIRM` | host → all | slot, card, scope, seals after the pick; peers apply P cards on the owner and All cards everywhere, at that seal's strength |
-| `STATE` | host → joiner | full pick list, banner counts, caps, RNG position (the director's own state and forecast go in its catch-up, DIFFICULTY §4.4); sent in join catch-up before world load |
+| `STATE` | host → every client | every present player's hand and the kingdom's writs, with seals; day, night and blood moon; whether screens may show; whether the campaign plays Coinfall. On a join and on every change. Never the RNG |
+| `OFFER` | host → one client | its own open screens and the crew's, reroll counts, the vote, the last ACT of that player the host answered |
+| `ACT` | client → host | a number, the screen, pick / reroll / gamble / banish / skip, the writ **by id**, and the coins or gems already taken for it |
+| `CONFIRM` | host → that client | the same number: done, or refused with the reason |
+| `PAY` | host → one client | the part of a reward that is too big to drop (over 12 coins), for that client's purse |
 
-Clients never roll and never apply a K card themselves.
+**Who does what**
+- The host runs the one engine; a client never rolls, never applies a kingdom writ, never writes a sidecar. It rebuilds the reign from STATE and OFFER and draws its screens with the solo code. Who sent an ACT is the session's word, not the body's.
+- **Buttons:** a screen the player has answered goes away at once and the next one shows; a rerolled card goes blank until the new one arrives. One ACT per screen may be under way.
+- **Costs:** the client takes the price out of its own purse *before* it sends the ACT. The host does the ACT only if what was paid is exactly the price by its own rules; otherwise nothing changes and the refusal pays back. (Charging on CONFIRM, the first plan, would let coins dropped or stolen in between turn into a free pick.) ACT numbers only count up, so one that arrives twice is answered twice and done once. If the link drops in between, the client keeps the ACT; back in the same reign, OFFER says what the host answered last, and the coins come back only if it never did it. A purse lost with the session is not refunded into the player's own campaign.
+- **Effects:** the host applies every host-side field: the kingdom's writs once, each present player's area writs, and everyone's Banner ranks. Each game applies the owner-side fields (steed, steed ability, purse, item of power) of its own monarch from the kingdom's writs and that player's own. All fields go back on leaving.
+- **Event rewards** are paid per present monarch at their feet, with the writs' own ÷N shares; what the realm gets once (every field blessed, coins at the castle) is paid once. Sheaf ranks of the kingdom are shared, a monarch's own pay that monarch.
+- **Power:** `P_card` counts the kingdom's writs once and clips each present player's personal weight at 1.5 × the mean of the players present (DIFFICULTY §3.3). Empty seats and players who are away count for nothing.
 
-**Build plan after the solo slice (C9).** The solo code already keeps the pieces apart, so this is what is missing, in order:
-1. Engine: `Reign::add_player` (a joiner's empty hand) and one `PlayerState` per slot; `snapshot` already carries any number.
-2. Host: run the engine for every slot, with `poll` unchanged; send `OFFER` per slot and `STATE` on join (the snapshot JSON fits `MOD_RELIABLE`).
-3. Client: `ui.rs` and `input.rs` draw the slot's own `OFFER`; a commit sends `ACT` instead of calling the engine; nothing else changes on screen.
-4. Costs: the client charges its own wallet when the host's `CONFIRM` arrives (the host cannot: a remote wallet is synced from its owner, TESTING "give").
-5. Effects: the host applies host-side field plans and pays rewards at each slot's monarch; each client applies only the owner-side plans (Steed, SteedAbility, Player, ItemOfPower) from `CONFIRM`/`STATE`. `FieldTable` already names the side of every field.
-6. Crew screen: the host decides first, the coin vote after.
-Until then the mod stands down in a session and keeps its state for solo play.
+**Seats and hands**
+- A seat is the session's slot. When a player leaves, their hand, banishes and unpicked screens go to the host's bench under their kmp name, and the seat is empty. A player of that name who joins again, at any slot, gets it all back; anyone else starts empty. A second player with the same name starts empty while the first is there, and a nameless peer's hand is not kept.
+- The unique writs a player took along stay taken, so nobody draws a second copy while they are away.
+- The host's sidecar (`v: 2`) always has the campaign as the host alone would go on with it: the host's own reign plus `away`, with the present players written as if they had just left. So a session that ends in any way loses nobody's writs. A joiner's own campaign and sidecar are never read or written while it is in a session.
+- A player who joins late sees every writ held and gets a personal screen from the next draft on.
+
+**The crew's vote** (§2.6): `vote.rs`. Built as designed, with these choices:
+- One coin per vote, taken once per screen; a player with an empty purse votes for free.
+- The vote ends when everyone present has voted, 90 seconds after the first vote, or at dusk. With no vote at dusk the first card is taken.
+- Ties go to the player whose turn it is if their own choice is among the tied, else to the tied card shown first; a tied skip loses to a card. The turn then moves to the next player present.
+- Skip is one of the choices. If it wins, its coins fall at the castle.
+- Only the player whose turn it is may reroll, gamble or banish on the crew's screen, with their own purse, and only before the first vote.
+- A player who leaves takes the vote along. If a voted card goes off the screen (another player's Crown pick took it), those votes are void and the players vote again for nothing.
+- With one player there is no vote: the screen is a direct, free pick, as in solo.
+
+**One idle player holds nobody up:** the next owed draft opens once the crew screen is done and at least one player has no personal screen open. Unpicked personal screens wait, at most 12 per player.
+
+**Lost crown:** the reign ends for everyone (DECISIONS 12-12 item 12): hands, screens, vote and the bench are gone, on every screen.
 
 ### 5.5 Saves
 - **The sidecar holds Coinfall's own state:**
@@ -727,7 +748,7 @@ Until then the mod stands down in a session and keeps its state for solo play.
   - RNG seed and position;
   - sequence position;
   - the mode toggle. (The difficulty step, bank and the rest of the director's state live in the director's sidecar, DIFFICULTY §5.5 and §10.)
-- **Key**: campaign index + `realStartDateTime` + `reign`.
+- **Key**: the campaign's id (core sidecar registry); the reign number is inside the file.
 - **When it is written**: after the game's own save succeeds (`Filer.OnFileSaved`). Writes are atomic, host only, and go through the safe-write path. The sidecar is deleted with the campaign.
 - **Nothing is written into vanilla-saved fields.** That covers `_stashedCoins`, `PortalData`, `deityStatuses`, `carryForward` and `ChestData`. Every effect is re-derived from the sidecar after load.
 - **Location conflict (§7 Q6; it applies to the director's sidecar too).** ECOSYSTEM §2.6 puts sidecars at `<save dir>/kmp/<mod>/`. AUG-HOOKS §11 warns that `Release/` is Steam Auto-Cloud synced, and suggests `%LOCALAPPDATA%/kingdom-multiplayer/` keyed as above.
