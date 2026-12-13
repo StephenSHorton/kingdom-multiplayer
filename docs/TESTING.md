@@ -55,6 +55,8 @@ Rig runs never start the game from the Steam folder. The supervisor keeps its ow
 
 `--stamp 1:stampb` sets `KMP_TEST_BUILD_STAMP=stampb` for instance 1, so it reports another loader build (`status.build.loader_full` = `<version>-stampb` instead of `<version>-<first 8 hex of the dll sha256>`) in its handshake and `kmp_ver` lobby tag. The host then refuses it as ModVersion ("Can't join: host runs Crownkit X, you run Y."), the exact-build rule, with the one mirror dll. The loader honours the env only with a test profile; stamps are 1..32 of `[A-Za-z0-9._]`. Instances without `--stamp` from one dll always match each other.
 
+`--seed-home <dir> --keep-seed-toml` keeps a `kmp.toml` from the seed as it is: no rig header, no `--mods-off`, no `--extra-toml` (test profiles mute the game whatever the file says). That is how a relaunch reads the file the last run's game wrote, e.g. the Mods screen's changes: copy the run's `i0/home/kmp.toml` into `<dir>`. Without the flag the rig writes its own kmp.toml over the seeded one.
+
 Agent note: a launch from a tool shell can hold that tool call open until the detached supervisor exits. Start `launch` as a background task, then use `status`, `cmd` and `kill` from other calls.
 
 ## What the supervisor guarantees
@@ -379,3 +381,13 @@ Launch with `--extra-toml` holding `[mods]` `coinfall = true` (the director come
 | `press` `{dir?, pay?, sprint?, ms?}` | keys held at `Player.UpdateActionState` / `UpdatePayState`, where the game hands the monarch any device's input. `pay` (the co-op driver's) works too |
 
 Relaunch check: copy the run's `i0/home/sidecar` to `<dir>/sidecar` and launch again with `--seed-home <dir>`. A fresh campaign never gets past the opening on the rig (it waits for a real key), so a draft stays closed there.
+
+## Mod manager (core, `manager.rs`)
+
+The **Mods** entry sits under Options in the game's own menu column (`Main Buttons/Buttons`, a clone of the Options button); the screen it opens is built from clones of the same stone button inside the menu's canvas. No real keys on the rig: drive it with ctl `manager`.
+
+| Command | What it does |
+|---|---|
+| `manager` `{open?, back?, toggle?: key, submit?: entry\|back\|key, cancel?, probe?}` | rows (`key` = `mods.<id>` or `packs.<id>`, name, about, on, held), `status` (the screen's line), `locked` + `lock_reason`, `pending` (rows that differ from this launch), the kmp.toml path and `writes`, `hooks` (3), `presses` (hook hits), the `entry` (active, sibling index, template, rect) and the `screen`. `submit` calls the game's `Button.OnSubmit` on our button (the press path through the hook; key, pad and click all end there), `cancel` the game's `Menu.OnCancel` (Back with the screen up). `toggle` writes without the screen. `probe` dumps the menu tree. |
+
+Recipe (solo, seeded): seed `profiles/<prefix>0/Release/global-v35`, put a `kmp.toml` in a seed folder and launch with `--seed-home <dir> --keep-seed-toml`. `call {"class":"Game","method":"ShowMenuIfInGame"}` shows the game's menu (at boot that is the title state; after `move` it is the pause menu), then `manager {"submit":"entry"}`, `{"submit":"mods.counter"}`, `kmp-rig shot 0`, `{"cancel":true}`. Hash or diff `i0/home/kmp.toml` against the seed: only the switched line may differ. Relaunch with that file as the seed and check `mods` (the mod shows `disabled`) and `mods.net.mine` (it is out of the handshake). `menu {"action":"save_quit"}` quits the game in this build (there is no separate title screen to return to). Co-op lock: two instances with `--mods-off 1:counter`, `host` on 0, `join` on 1 (refused with "Can't join: mods differ"), then `manager {"submit":"entry"}` on 0 shows `locked` with the status line.

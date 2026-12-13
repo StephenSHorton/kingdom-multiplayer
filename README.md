@@ -133,6 +133,21 @@ game through your copy, over 127.0.0.1 only: no ports are opened and Steam sees 
 member. Close its window to stop. Both copies share the keyboard focus. Not yet tried on two real
 PCs: see docs/design/TWO-COPIES-PER-PC.md for what is and isn't tested.
 
+## Turning mods on and off
+
+Press **Esc** (or **Start** on a pad) for the game's menu and pick **Mods**, under Options. Every mod
+is listed with On or Off, and so is every content pack you have installed. Press one to switch it;
+the line at the bottom says **Restart the game to apply**, because changes count from the next start.
+**Back** (or Esc) goes back to the game's menu. It works with the keyboard, the mouse and a pad, like
+the rest of the menu.
+
+- The screen writes the `[mods]` and `[packs]` lines of your `kmp.toml` for you. Every other line,
+  note and blank line in the file stays as it was.
+- The threat director comes on with Coinfall, so while Coinfall is on the director shows On and
+  cannot be switched alone.
+- While you host or have joined a co-op game the switches are locked: everyone in a session needs the
+  same mods on. Switch things off together, before you host or join.
+
 ## Configuration
 
 `%LOCALAPPDATA%\kingdom-multiplayer\kmp.toml` (plain `key = value` lines, `#` comments,
@@ -149,10 +164,11 @@ and `[difficulty]` matter in a session.
 | `tick_hooks` | `false` | Loader self-test: logs per-second Update counters. |
 | `ctl_port` | `0` | Localhost control channel for the test rig and debug commands (127.0.0.1 only, 0 = off). |
 | `local_port` | `47390` | Where a second copy on this PC joins the first (127.0.0.1 only, 0 = off). |
-| `[mods] coinfall` | `false` | Coinfall, the draft-a-writ mode. Turns the threat director on too. Also needs `[coinfall] opt_in_new = true`. |
+| `[mods] coinfall` | `true` | Coinfall, the draft-a-writ mode, in campaigns you start from now on (`[coinfall] opt_in_new`). Turns the threat director on too. |
 | `[mods] director` | not set (off) | `true`: the threat director without Coinfall. Also needs `[director] opt_in_new = true`. |
-| `[mods] <mod>` | on | `false` turns another mod off: `counter`, `offscreen`, `content` (pack steeds), `riders`. In co-op everyone needs the same mods on. |
-| `[coinfall] opt_in_new` | `false` | `true`: campaigns you start from now on play with Coinfall. Older ones stay as they are. |
+| `[mods] <mod>` | on | `false` turns another mod off: `counter`, `offscreen`, `content` (pack steeds), `riders`, `multiplayer`, `coop-rules`. In co-op everyone needs the same mods on. The **Mods** screen sets these. |
+| `[packs] <pack folder>` | on | `false` turns one installed content pack off. The **Mods** screen sets these. |
+| `[coinfall] opt_in_new` | `true` | Campaigns you start from now on play with Coinfall. Older ones stay as they are. |
 | `[director] opt_in_new` | `false` | `true`: campaigns you start from now on play with the director. |
 | `[director] tier` | `0` | 0 (Dusk) to 5 (Last Light): how hard; fixed for a campaign once it has started with the director. |
 | `[counter] enabled` | `true` | The villager counter: press **Tab** to show it in the middle of the view, Tab again to hide it. |

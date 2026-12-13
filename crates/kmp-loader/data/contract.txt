@@ -416,6 +416,13 @@ method opt UnityEngine.CoreModule.dll UnityEngine Material get_shader 0
 method opt UnityEngine.CoreModule.dll UnityEngine Object get_name 0
 method opt UnityEngine.CoreModule.dll UnityEngine Object set_name 1
 method opt UnityEngine.CoreModule.dll UnityEngine GameObject get_activeInHierarchy 0
+method opt UnityEngine.UI.dll UnityEngine.UI Selectable set_interactable 1
+method opt UnityEngine.CoreModule.dll UnityEngine RectTransform get_offsetMin 0
+method opt UnityEngine.CoreModule.dll UnityEngine RectTransform set_offsetMin 1
+method opt UnityEngine.UI.dll UnityEngine.UI Image get_sprite 0
+method opt UnityEngine.UI.dll UnityEngine.UI HorizontalOrVerticalLayoutGroup get_spacing 0
+method opt UnityEngine.UI.dll UnityEngine.UI LayoutElement get_preferredHeight 0
+method opt UnityEngine.UI.dll UnityEngine.UI LayoutElement get_minHeight 0
 method opt UnityEngine.CoreModule.dll UnityEngine Camera get_aspect 0
 class  opt UnityEngine.CoreModule.dll UnityEngine.Rendering CommandBuffer
 method opt UnityEngine.CoreModule.dll UnityEngine.Rendering CommandBuffer SetRenderTarget 1

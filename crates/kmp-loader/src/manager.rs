@@ -429,11 +429,32 @@ unsafe fn menu_parts(rt: &Runtime) -> Option<(Ptr, Ptr)> {
     alive(rt, mb).then_some((m, mb))
 }
 
-/// The game's button the Mods entry is made from and goes under: Options, else the last button.
-unsafe fn template(rt: &Runtime, main_buttons: Ptr) -> Option<Ptr> {
-    let kids = children(rt, tr_of(rt, main_buttons));
-    let buttons: Vec<Ptr> = kids.iter().map(|t| go_of(rt, *t)).filter(|g| !g.is_null() && comp(rt, *g, "Button", false).is_some()).collect();
-    buttons.iter().copied().find(|g| name(rt, *g).to_ascii_lowercase().contains("option")).or_else(|| buttons.iter().copied().filter(|g| val::<u8>(rt, *g, "get_activeSelf") == Some(1)).last())
+/// The game's button column under `mainButtons` (`Main Buttons/Buttons` in this build): the
+/// descendant with the most Button children.
+unsafe fn column(rt: &Runtime, main_buttons: Ptr) -> Option<Ptr> {
+    let mut best: Option<(usize, Ptr)> = None;
+    let mut todo = vec![(tr_of(rt, main_buttons), 0usize)];
+    while let Some((t, d)) = todo.pop() {
+        let kids = children(rt, t);
+        let n = kids.iter().filter(|k| comp(rt, go_of(rt, **k), "Button", false).is_some()).count();
+        if n >= 2 && best.is_none_or(|b| n > b.0) {
+            best = Some((n, t));
+        }
+        if d < 2 {
+            todo.extend(kids.into_iter().map(|k| (k, d + 1)));
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// The game's button the Mods entry is made from and goes under: Options, else the last active
+/// button of the column. Returns (template GameObject, column Transform).
+unsafe fn template(rt: &Runtime, main_buttons: Ptr) -> Option<(Ptr, Ptr)> {
+    let col = column(rt, main_buttons)?;
+    let buttons: Vec<Ptr> = children(rt, col).iter().map(|t| go_of(rt, *t)).filter(|g| !g.is_null() && comp(rt, *g, "Button", false).is_some()).collect();
+    let active = |g: &Ptr| val::<u8>(rt, *g, "get_activeSelf") == Some(1);
+    let t = buttons.iter().copied().find(|g| name(rt, *g).to_ascii_lowercase().contains("option")).or_else(|| buttons.iter().copied().filter(active).last())?;
+    Some((t, col))
 }
 
 /// Removes what would undo our label (a localisation component) from a fresh, inactive clone.
@@ -465,19 +486,23 @@ struct Row {
     key: String,
     go: usize,
     button: usize,
-    name_t: usize,
     state_t: usize,
-    about_t: usize,
 }
 
 struct Screen {
     root: usize,
     rows: Vec<Row>,
     back: usize,
+    /// The selected row's description, and the status line under it.
+    about_t: usize,
     status_t: usize,
+    /// The selected GameObject the description was last written for.
+    shown: usize,
     /// The game's main button column, hidden while the screen is up.
     main_buttons: usize,
     view: View,
+    /// The panel sprite's name (the menu's own frame, or the popup's as the fallback).
+    panel: String,
 }
 
 #[derive(Default)]
@@ -488,6 +513,10 @@ struct Ui {
     /// The template's own `selectOnDown` before we went under it.
     below: usize,
     menu: usize,
+    /// The game's button column, and the y we last gave it (it grows by our entry; we move it up
+    /// by half that, so its bottom stays above the difficulty line).
+    column: usize,
+    col_set: Option<f32>,
     screen: Option<Screen>,
     error: Option<String>,
     built: u32,
@@ -509,24 +538,25 @@ unsafe fn note_error(u: &mut Ui, e: String) {
     u.error = Some(e);
 }
 
-/// Makes the Mods entry under the template button.
+/// Makes the Mods entry under the template button, in the game's own column (its layout group
+/// places it; its stone sprite, font and animations are the game's).
 unsafe fn inject(rt: &Runtime, u: &mut Ui, main_buttons: Ptr) -> Result<(), String> {
-    let t = template(rt, main_buttons).ok_or("no button in the menu's main column")?;
-    let parent = tr_of(rt, main_buttons);
+    let (t, col) = template(rt, main_buttons).ok_or("no button column in the menu")?;
     // Cloned under an inactive holder, so nothing on it wakes before the label is ours.
-    let (holder, holder_tr) = new_go(rt, "kmp holder", parent, val::<i32>(rt, t, "get_layer").unwrap_or(5))?;
+    let (holder, holder_tr) = new_go(rt, "kmp holder", tr_of(rt, main_buttons), val::<i32>(rt, t, "get_layer").unwrap_or(5))?;
     set(rt, holder, "SetActive", 0u8)?;
     let made = (|| -> Result<Ptr, String> {
         let c = instantiate(rt, t, holder_tr)?;
         let _ = invoke_inst(rt, c, "set_name", &mut [rt.new_string("kmp Mods")]);
         u.stripped = strip(rt, c);
         let label = comp(rt, c, "Text", true).ok_or("the menu button has no Text label")?;
-        set_text(rt, label, "Mods");
+        set_text(rt, label, "MODS");
         let btn = comp(rt, c, "Button", false).ok_or("no Button on the clone")?;
         neutralise(rt, btn);
+        let _ = set(rt, c, "SetActive", 1u8);
         let ctr = tr_of(rt, c);
         let mut keep = 0u8;
-        invoke_inst(rt, ctr, "SetParent", &mut [parent, &mut keep as *mut u8 as *mut c_void])?;
+        invoke_inst(rt, ctr, "SetParent", &mut [col, &mut keep as *mut u8 as *mut c_void])?;
         let i = val::<i32>(rt, tr_of(rt, t), "GetSiblingIndex").unwrap_or(0) + 1;
         let _ = invoke_inst(rt, ctr, "SetSiblingIndex", &mut [&i as *const i32 as *mut c_void]);
         lock(&BUTTONS).push((btn as usize, Action::Open));
@@ -536,8 +566,11 @@ unsafe fn inject(rt: &Runtime, u: &mut Ui, main_buttons: Ptr) -> Result<(), Stri
     let c = made?;
     free(rt, u.entry);
     free(rt, u.template);
+    free(rt, u.column);
     u.entry = hold(rt, c);
     u.template = hold(rt, t);
+    u.column = hold(rt, col);
+    u.col_set = None;
     u.below = 0;
     u.built += 1;
     info!("manager: Mods entry added under '{}' in the game's menu{}", name(rt, t), if u.stripped.is_empty() { String::new() } else { format!(" (removed {})", u.stripped.join(", ")) });
@@ -555,6 +588,35 @@ unsafe fn neutralise(rt: &Runtime, btn: Ptr) {
             }
         }
         None => warn!("manager: no ButtonClickedEvent (the hooks still stop the old listener)"),
+    }
+}
+
+/// The column grows by our entry (its pivot is its middle, so it grows both ways): moved up by
+/// half the entry and the layout's spacing, its bottom stays where the game put it. A y the game
+/// sets again is taken as its new base.
+unsafe fn fix_column(rt: &Runtime, u: &mut Ui) {
+    let (col, e) = (get(rt, u.column), get(rt, u.entry));
+    if !alive(rt, col) || !active_in_hierarchy(rt, e) {
+        return;
+    }
+    let Some(pos) = val::<[f32; 2]>(rt, col, "get_anchoredPosition") else { return };
+    if u.col_set.is_some_and(|y| (y - pos[1]).abs() < 0.01) {
+        return;
+    }
+    // The entry's height from its LayoutElement (its rect is still animating in when the menu
+    // opens); the template's laid-out height when the element has none.
+    let le = comp(rt, e, "LayoutElement", false);
+    let eh = [le.and_then(|l| val::<f32>(rt, l, "get_preferredHeight")), le.and_then(|l| val::<f32>(rt, l, "get_minHeight"))]
+        .into_iter()
+        .flatten()
+        .find(|h| *h >= 8.0)
+        .or_else(|| rect_size(rt, tr_of(rt, get(rt, u.template))).map(|r| r.1 as f32).filter(|h| *h >= 8.0));
+    let Some(eh) = eh else { return };
+    let spacing = comp(rt, go_of(rt, col), "VerticalLayoutGroup", false).and_then(|g| val::<f32>(rt, g, "get_spacing")).unwrap_or(0.0);
+    let y = pos[1] + (eh + spacing) / 2.0;
+    if set(rt, col, "set_anchoredPosition", [pos[0], y]).is_ok() {
+        u.col_set = val::<[f32; 2]>(rt, col, "get_anchoredPosition").map(|p| p[1]).or(Some(y));
+        info!("manager: menu column moved up {} units for the Mods entry (y {} -> {y})", y - pos[1], pos[1]);
     }
 }
 
@@ -592,15 +654,49 @@ unsafe fn fix_nav(rt: &Runtime, u: &mut Ui) {
 
 // ------------------------------------------------------------------ the screen
 
-/// Rows on screen: name on the left, On/Off on the right, the line under it.
+/// Gaps and margins in canvas units (2 screen px each at 960x540; docs/design/ART.md).
 const GAP: i32 = 2;
+const MARGIN: i32 = 10;
+/// Rows per column before the list goes to a second column.
+const PER_COL: usize = 5;
 
-unsafe fn row_text(rt: &Runtime, e: &Entry, locked: bool) -> (String, [f32; 4]) {
-    let (glow, _) = crate::overlay::text_palette(rt);
-    let iron = [0x74 as f32 / 255.0, 0x7f as f32 / 255.0, 0x8c as f32 / 255.0, 1.0];
-    let s = if e.on { "On" } else { "Off" };
-    let dim = locked || e.held.is_some() || !e.on;
-    (s.to_string(), if dim { iron } else { glow })
+/// The menu's own text colour (the template label's), and the state word of a row.
+fn state_word(e: &Entry) -> &'static str {
+    if e.on {
+        "ON"
+    } else {
+        "OFF"
+    }
+}
+
+/// The line under the rows for the selected row: its description, or why it cannot be pressed.
+fn about_line(e: Option<&Entry>, locked: bool) -> String {
+    match e {
+        None => String::new(),
+        Some(e) => match (&e.held, locked) {
+            (Some(h), _) => h.to_uppercase(),
+            _ => e.about.to_uppercase(),
+        },
+    }
+}
+
+/// Up/down/left/right for a column-major grid of `n` rows with Back at the bottom (index `n`).
+pub fn grid_nav(n: usize, per_col: usize) -> Vec<[usize; 4]> {
+    let cols = n.div_ceil(per_col).max(1);
+    let len = |c: usize| if c + 1 < cols { per_col } else { n - c * per_col };
+    let mut out = Vec::new();
+    for i in 0..n {
+        let (c, r) = (i / per_col, i % per_col);
+        let up = if r == 0 { n } else { i - 1 };
+        let down = if r + 1 == len(c) { n } else { i + 1 };
+        let side = |c2: usize| c2 * per_col + r.min(len(c2) - 1);
+        let left = if cols > 1 { side((c + cols - 1) % cols) } else { i };
+        let right = if cols > 1 { side((c + 1) % cols) } else { i };
+        out.push([up, down, left, right]);
+    }
+    // Back: up to the end of the first column, down to its top.
+    out.push([len(0).saturating_sub(1).min(n.saturating_sub(1)), 0, n, n]);
+    out
 }
 
 /// A Text in the label's font.
@@ -621,12 +717,37 @@ unsafe fn label(rt: &Runtime, parent: Ptr, layer: i32, font: Ptr, size: i32, s: 
     Ok(t)
 }
 
-/// The popup's own panel sprite (the one the game draws its notification popup with).
-unsafe fn panel_sprite(rt: &Runtime) -> Option<(Ptr, f32)> {
+/// The menu's own panel sprite: the sliced frame under the cloud-save button
+/// (`menu_userpanel_bottom`), else the notification popup's panel.
+unsafe fn panel_sprite(rt: &Runtime, main_buttons: Ptr) -> Option<(Ptr, f32)> {
+    for c in components(rt, main_buttons, true) {
+        if class_full(rt, c) != "UnityEngine.UI.Image" {
+            continue;
+        }
+        let Ok(sp) = obj(rt, c, "get_sprite") else { continue };
+        if name(rt, sp) == "menu_userpanel_bottom" {
+            return Some((sp, val::<f32>(rt, c, "get_pixelsPerUnitMultiplier").unwrap_or(1.0)));
+        }
+    }
     let io = crate::coinfall::ui::overlay_object(rt).ok()?;
     let popup = rt.get_field::<Ptr>(io, "notificationPopup").filter(|p| !p.is_null())?;
     let img = comp(rt, go_of(rt, popup), "Image", false)?;
     Some((obj(rt, img, "get_sprite").ok()?, val::<f32>(rt, img, "get_pixelsPerUnitMultiplier").unwrap_or(1.0)))
+}
+
+/// A clone of the menu's stone button under `parent`, inert, at (x, y) with width `w`.
+#[allow(clippy::too_many_arguments)]
+unsafe fn stone(rt: &Runtime, t: Ptr, parent: Ptr, tag: &str, text: &str, x: i32, y: i32, w: i32, h: i32) -> Result<(Ptr, Ptr, Ptr), String> {
+    let c = instantiate(rt, t, parent)?;
+    let _ = invoke_inst(rt, c, "set_name", &mut [rt.new_string(&format!("kmp {tag}"))]);
+    strip(rt, c);
+    let _ = set(rt, c, "SetActive", 1u8);
+    let btn = comp(rt, c, "Button", false).ok_or("clone Button")?;
+    neutralise(rt, btn);
+    place(rt, tr_of(rt, c), x, y, w, h)?;
+    let lt = comp(rt, c, "Text", true).ok_or("clone label")?;
+    set_text(rt, lt, text);
+    Ok((c, btn, lt))
 }
 
 unsafe fn open(rt: &Runtime, u: &mut Ui) -> Result<(), String> {
@@ -643,85 +764,73 @@ unsafe fn open(rt: &Runtime, u: &mut Ui) -> Result<(), String> {
     let layer = val::<i32>(rt, t, "get_layer").unwrap_or(5);
     let tlabel = comp(rt, t, "Text", true).ok_or("template label")?;
     let font = obj(rt, tlabel, "get_font")?;
-    let big = val::<i32>(rt, tlabel, "get_fontSize").unwrap_or(14);
-    let small = crate::coinfall::ui::overlay_object(rt).ok().and_then(|io| rt.get_field::<Ptr>(io, "notificationPopup")).and_then(|p| rt.get_field::<Ptr>(p, "Text2")).and_then(|t2| val::<i32>(rt, t2, "get_fontSize")).unwrap_or(8);
-    let (bw, bh) = rect_size(rt, tr_of(rt, t)).unwrap_or((96, 16));
-    // The screen sits where the main column is, in the same parent (the menu's own canvas).
+    let size = val::<i32>(rt, tlabel, "get_fontSize").unwrap_or(8);
+    let ink = val::<[f32; 4]>(rt, tlabel, "get_color").unwrap_or([0.149, 0.141, 0.169, 1.0]);
+    let (glow, _) = crate::overlay::text_palette(rt);
+    // The button's laid-out size in the column (the inactive New Game is 100 x 22 in this build).
+    let (bw, bh) = rect_size(rt, tr_of(rt, t)).filter(|r| r.0 >= 40 && r.1 >= 12).unwrap_or((100, 22));
     let parent = obj(rt, tr_of(rt, mb), "get_parent").unwrap_or_else(|_| tr_of(rt, mb));
     let (root, root_tr) = new_go(rt, "kmp Mods screen", parent, layer)?;
     set(rt, root, "SetActive", 0u8)?;
-    let mut sc = Screen { root: hold(rt, root), rows: Vec::new(), back: 0, status_t: 0, main_buttons: hold(rt, mb), view: v.clone() };
+    let mut sc = Screen { root: hold(rt, root), rows: Vec::new(), back: 0, about_t: 0, status_t: 0, main_buttons: hold(rt, mb), view: v.clone(), shown: 0, panel: String::new() };
     let built = (|| -> Result<(), String> {
-        let n = v.rows.len() as i32 + 1;
-        let row_h = bh + small + 1 + GAP;
-        let name_w = v.rows.iter().map(|e| e.name.len() as i32).max().unwrap_or(8);
-        let w = (bw.max(name_w * big / 2 + 8 + 3 * big)).max(260) & !1;
-        let h = 10 + big + 4 + n * row_h + small + 10;
-        // Centred on the column's parent: whole units from its centre.
+        let n = v.rows.len();
+        let cols = n.div_ceil(PER_COL).max(1) as i32;
+        let per = n.min(PER_COL).max(1) as i32;
+        let longest = v.rows.iter().map(|e| e.name.chars().count() as i32).max().unwrap_or(8);
+        // About 6 units a letter at size 8, the state word on the right.
+        let col_w = ((longest + 5) * size * 3 / 4 + 16).max(bw) & !1;
+        let grid_w = cols * col_w + (cols - 1) * 2 * GAP;
+        let line = size + 2;
+        let w = (grid_w + 2 * MARGIN).max(bw + 2 * MARGIN) & !1;
+        let h = MARGIN + line + 2 * GAP + per * (bh + GAP) + GAP + bh + 2 * GAP + 2 * line + MARGIN;
         let a = [0.5f32, 0.5];
         set(rt, root_tr, "set_anchorMin", a)?;
         set(rt, root_tr, "set_anchorMax", a)?;
         set(rt, root_tr, "set_pivot", [0.5f32, 0.5])?;
-        set(rt, root_tr, "set_sizeDelta", [w as f32 + 24.0, h as f32])?;
+        set(rt, root_tr, "set_sizeDelta", [w as f32, (h & !1) as f32])?;
         set(rt, root_tr, "set_anchoredPosition", [0.0f32, 0.0])?;
         set(rt, root_tr, "set_localScale", [1.0f32, 1.0, 1.0])?;
-        if let Some((sprite, mult)) = panel_sprite(rt) {
+        if let Some((sprite, mult)) = panel_sprite(rt, mb) {
+            sc.panel = name(rt, sprite);
             let (pg, ptr) = new_go(rt, "kmp panel", root_tr, layer)?;
             let im = add(rt, pg, "Image")?;
             invoke_inst(rt, im, "set_sprite", &mut [sprite])?;
             set(rt, im, "set_type", 1i32)?;
             set(rt, im, "set_pixelsPerUnitMultiplier", mult)?;
             set(rt, im, "set_raycastTarget", 0u8)?;
-            place(rt, ptr, 0, 0, w + 24, h)?;
+            place(rt, ptr, 0, 0, w, h & !1)?;
         }
-        let (glow, _) = crate::overlay::text_palette(rt);
-        label(rt, root_tr, layer, font, big, "Mods", 4, glow, 0, 8, w, big + 2)?;
-        let mut y = 8 + big + 6;
-        let mut keys: Vec<(String, Ptr)> = Vec::new();
-        for e in &v.rows {
-            let c = instantiate(rt, t, root_tr)?;
-            let _ = invoke_inst(rt, c, "set_name", &mut [rt.new_string(&format!("kmp row {}", e.key))]);
-            strip(rt, c);
-            let btn = comp(rt, c, "Button", false).ok_or("row Button")?;
-            neutralise(rt, btn);
-            let ctr = tr_of(rt, c);
-            place(rt, ctr, 0, y, w, bh)?;
-            let nt = comp(rt, c, "Text", true).ok_or("row label")?;
-            set_text(rt, nt, &e.name);
-            let _ = set(rt, nt, "set_alignment", 3i32); // MiddleLeft
-            let (state, color) = row_text(rt, e, v.locked);
-            let st = label(rt, ctr, layer, font, big, &state, 5, color, 0, 0, w - 8, bh)?;
-            let at = label(rt, root_tr, layer, font, small, &e.about, 4, [0x74 as f32 / 255.0, 0x7f as f32 / 255.0, 0x8c as f32 / 255.0, 1.0], 0, y + bh, w, small + 1)?;
-            sc.rows.push(Row { key: e.key.clone(), go: hold(rt, c), button: btn as usize, name_t: hold(rt, nt), state_t: hold(rt, st), about_t: hold(rt, at) });
-            keys.push((e.key.clone(), btn));
-            y += row_h;
+        label(rt, root_tr, layer, font, size, "MODS", 4, glow, 0, MARGIN, w, line)?;
+        let top = MARGIN + line + 2 * GAP;
+        let mut sels: Vec<Ptr> = Vec::new();
+        let mut b = Vec::new();
+        for (i, e) in v.rows.iter().enumerate() {
+            let (c, r) = ((i / PER_COL) as i32, (i % PER_COL) as i32);
+            let x = -grid_w / 2 + col_w / 2 + c * (col_w + 2 * GAP);
+            let y = top + r * (bh + GAP);
+            let (go, btn, nt) = stone(rt, t, root_tr, &format!("row {}", e.key), &e.name.to_uppercase(), x, y, col_w, bh)?;
+            let _ = set(rt, nt, "set_alignment", 3i32); // MiddleLeft, inset like the game's labels
+            let ntr = tr_of(rt, nt);
+            let _ = set(rt, ntr, "set_offsetMin", [6.0f32, val::<[f32; 2]>(rt, ntr, "get_offsetMin").map_or(-24.0, |o| o[1])]);
+            let st = label(rt, tr_of(rt, go), layer, font, size, state_word(e), 5, ink, 0, 0, col_w - 12, bh)?;
+            let _ = set(rt, btn, "set_interactable", u8::from(!v.locked && e.held.is_none()));
+            sc.rows.push(Row { key: e.key.clone(), go: hold(rt, go), button: btn as usize, state_t: hold(rt, st) });
+            b.push((btn as usize, Action::Toggle(e.key.clone())));
+            sels.push(btn);
         }
-        let c = instantiate(rt, t, root_tr)?;
-        let _ = invoke_inst(rt, c, "set_name", &mut [rt.new_string("kmp row back")]);
-        strip(rt, c);
-        let back_btn = comp(rt, c, "Button", false).ok_or("back Button")?;
-        neutralise(rt, back_btn);
-        place(rt, tr_of(rt, c), 0, y, bw, bh)?;
-        if let Some(bt) = comp(rt, c, "Text", true) {
-            set_text(rt, bt, "Back");
-        }
-        sc.back = hold(rt, c);
-        y += bh + GAP;
-        let st = label(rt, root_tr, layer, font, small, &v.status, 4, glow, 0, y, w, small + 1)?;
-        sc.status_t = hold(rt, st);
-        // Explicit up/down through the rows and Back, wrapping like a menu column.
-        let mut sels: Vec<Ptr> = keys.iter().map(|k| k.1).collect();
-        sels.push(back_btn);
-        for (i, s) in sels.iter().enumerate() {
-            let up = sels[(i + sels.len() - 1) % sels.len()];
-            let down = sels[(i + 1) % sels.len()];
-            set_nav(rt, *s, Nav { mode: NAV_EXPLICIT, up: up as usize, down: down as usize, ..Nav::default() });
-        }
-        let mut b = lock(&BUTTONS);
-        for (k, p) in keys {
-            b.push((p as usize, Action::Toggle(k)));
-        }
+        let y = top + per * (bh + GAP) + GAP;
+        let (back_go, back_btn, _) = stone(rt, t, root_tr, "row back", "BACK", 0, y, bw, bh)?;
+        sc.back = hold(rt, back_go);
         b.push((back_btn as usize, Action::Back));
+        sels.push(back_btn);
+        let y = y + bh + 2 * GAP;
+        sc.about_t = hold(rt, label(rt, root_tr, layer, font, size, "", 4, glow, 0, y, w - 2 * MARGIN, line)?);
+        sc.status_t = hold(rt, label(rt, root_tr, layer, font, size, &v.status.to_uppercase(), 4, glow, 0, y + line, w - 2 * MARGIN, line)?);
+        for (i, l) in grid_nav(n, PER_COL).iter().enumerate() {
+            set_nav(rt, sels[i], Nav { mode: NAV_EXPLICIT, up: sels[l[0]] as usize, down: sels[l[1]] as usize, left: sels[l[2]] as usize, right: sels[l[3]] as usize, ..Nav::default() });
+        }
+        lock(&BUTTONS).extend(b);
         Ok(())
     })();
     if let Err(e) = built {
@@ -730,13 +839,27 @@ unsafe fn open(rt: &Runtime, u: &mut Ui) -> Result<(), String> {
     }
     set(rt, mb, "SetActive", 0u8)?;
     set(rt, root, "SetActive", 1u8)?;
-    if let Some(first) = sc.rows.first() {
-        select(rt, get(rt, first.go));
-    }
-    info!("manager: Mods screen open ({} rows, {}{})", sc.rows.len(), if v.locked { "locked: " } else { "" }, if v.status.is_empty() { "no status" } else { v.status.as_str() });
+    select(rt, get(rt, sc.rows.first().map_or(sc.back, |r| r.go)));
+    info!("manager: Mods screen open ({} rows, panel '{}', {}{})", sc.rows.len(), sc.panel, if v.locked { "locked: " } else { "" }, if v.status.is_empty() { "no status" } else { v.status.as_str() });
     u.screen = Some(sc);
     SCREEN_OPEN.store(true, Ordering::Release);
+    describe(rt, u);
     Ok(())
+}
+
+/// The line under the rows follows the selected row (keyboard, pad or mouse hover).
+unsafe fn describe(rt: &Runtime, u: &mut Ui) {
+    let Some(sc) = u.screen.as_mut() else { return };
+    let sel = selected(rt);
+    if sel as usize == sc.shown {
+        return;
+    }
+    sc.shown = sel as usize;
+    let row = sc.rows.iter().find(|r| get(rt, r.go) == sel).and_then(|r| sc.view.rows.iter().find(|e| e.key == r.key));
+    let at = get(rt, sc.about_t);
+    if alive(rt, at) {
+        set_text(rt, at, &about_line(row, sc.view.locked));
+    }
 }
 
 unsafe fn close_screen(rt: &Runtime, sc: Screen, restore: bool) {
@@ -753,11 +876,11 @@ unsafe fn close_screen(rt: &Runtime, sc: Screen, restore: bool) {
         let _ = set(rt, mb, "SetActive", 1u8);
     }
     for r in &sc.rows {
-        for h in [r.go, r.name_t, r.state_t, r.about_t] {
+        for h in [r.go, r.state_t] {
             free(rt, h);
         }
     }
-    for h in [sc.root, sc.back, sc.status_t, sc.main_buttons] {
+    for h in [sc.root, sc.back, sc.about_t, sc.status_t, sc.main_buttons] {
         free(rt, h);
     }
     SCREEN_OPEN.store(false, Ordering::Release);
@@ -775,7 +898,7 @@ unsafe fn close(rt: &Runtime, u: &mut Ui) {
     *lock(&LAST_ERR) = None;
 }
 
-/// Shows the model again after a toggle (texts and colours only).
+/// Shows the model again after a toggle (texts and which rows can be pressed).
 unsafe fn refresh(rt: &Runtime, u: &mut Ui) {
     let locked = session_lock(rt).is_some();
     let v = view(locked);
@@ -785,19 +908,20 @@ unsafe fn refresh(rt: &Runtime, u: &mut Ui) {
     }
     for r in &sc.rows {
         if let Some(e) = v.rows.iter().find(|e| e.key == r.key) {
-            let (s, c) = row_text(rt, e, v.locked);
             let st = get(rt, r.state_t);
             if alive(rt, st) {
-                set_text(rt, st, &s);
-                let _ = set(rt, st, "set_color", c);
+                set_text(rt, st, state_word(e));
             }
+            let _ = set(rt, r.button as Ptr, "set_interactable", u8::from(!v.locked && e.held.is_none()));
         }
     }
     let st = get(rt, sc.status_t);
     if alive(rt, st) {
-        set_text(rt, st, &v.status);
+        set_text(rt, st, &v.status.to_uppercase());
     }
     sc.view = v;
+    sc.shown = 0;
+    describe(rt, u);
 }
 
 // ------------------------------------------------------------------ tick and hooks
@@ -851,9 +975,12 @@ unsafe fn tick_inner(rt: &Runtime) {
                 }
             } else if crate::total_ticks() % 30 == 0 {
                 refresh(rt, u);
+            } else {
+                describe(rt, u);
             }
         } else {
             fix_nav(rt, u);
+            fix_column(rt, u);
         }
     });
 }
@@ -937,7 +1064,7 @@ pub unsafe fn install(rt: &Runtime) -> usize {
 // ------------------------------------------------------------------ ctl
 
 pub fn register_commands() {
-    ctl::register(Command { name: "manager", main_thread: true, handler: cmd_manager, help: "{open?, back?, toggle?: key, probe?}: the mod manager (core): rows with key, name, about, on, held; status line, locked, pending, kmp.toml path and writes, the Mods entry and screen; open/back/toggle act as a press on the screen's buttons would (toggle: mods.<id> or packs.<id>); probe: the game's menu tree (names, rects, components, texts, navigation)" });
+    ctl::register(Command { name: "manager", main_thread: true, handler: cmd_manager, help: "{open?, back?, toggle?: key, submit?: entry|back|key, cancel?, probe?}: the mod manager (core): rows with key, name, about, on, held; status line, locked, pending, kmp.toml path and writes, the Mods entry and screen; open/back/toggle act as a press on the screen's buttons would (toggle: mods.<id> or packs.<id>); submit calls the game's Button.OnSubmit on our button and cancel the game's Menu.OnCancel (the press path through the hooks); probe: the game's menu tree (names, rects, components, texts, navigation)" });
 }
 
 fn fail(code: &str, e: impl Into<String>) -> Json {
@@ -948,6 +1075,16 @@ fn cmd_manager(req: &Json) -> Json {
     let Some(sh) = crate::shared() else { return fail("not_ready", "runtime not ready") };
     let rt = &sh.rt;
     unsafe {
+        let mut submitted = Json::Null;
+        if let Some(target) = req.str("submit") {
+            submitted = submit(rt, target);
+            tick_inner(rt);
+        }
+        if req.bool("cancel") == Some(true) {
+            let r = singleton(rt, "Menu").ok_or("no Menu".to_string()).and_then(|m| invoke_inst(rt, m, "OnCancel", &mut []));
+            submitted = Json::obj().with("cancel", r.is_ok()).with("error", r.err());
+            tick_inner(rt);
+        }
         if req.bool("open") == Some(true) {
             lock(&QUEUE).push(Action::Open);
             tick_inner(rt);
@@ -967,11 +1104,33 @@ fn cmd_manager(req: &Json) -> Json {
         }
         let mut j = state_json(rt);
         j.set("toggled", toggled);
+        j.set("submitted", submitted);
         if req.bool("probe") == Some(true) {
             j.set("probe", probe_json(rt));
         }
         j
     }
+}
+
+/// Calls the game's `Button.OnSubmit` on one of our buttons (`entry`, `back` or a row key): the
+/// path a key, pad or click press takes once the EventSystem picked the button (our hook).
+unsafe fn submit(rt: &Runtime, target: &str) -> Json {
+    let btn = with_ui(|u| -> Option<Ptr> {
+        let go = match target {
+            "entry" => get(rt, u.entry),
+            "back" => u.screen.as_ref().map_or(std::ptr::null_mut(), |s| get(rt, s.back)),
+            k => u.screen.as_ref().and_then(|s| s.rows.iter().find(|r| r.key == k)).map_or(std::ptr::null_mut(), |r| get(rt, r.go)),
+        };
+        alive(rt, go).then(|| comp(rt, go, "Button", false)).flatten()
+    });
+    let Some(btn) = btn else { return Json::obj().with("target", target).with("error", "no such button on screen") };
+    let before = HITS.load(Ordering::Relaxed);
+    let m = ui_class(rt, "Button").and_then(|k| rt.method(k, "OnSubmit", 1));
+    let r = match m {
+        Some(m) => rt.invoke(m, btn, &mut [std::ptr::null_mut()]).map(|_| ()),
+        None => Err("Button.OnSubmit".into()),
+    };
+    Json::obj().with("target", target).with("hooked", HITS.load(Ordering::Relaxed) > before).with("error", r.err())
 }
 
 unsafe fn state_json(rt: &Runtime) -> Json {
@@ -989,7 +1148,7 @@ unsafe fn state_json(rt: &Runtime) -> Json {
                 .with("template", name(rt, get(rt, u.template)))
                 .with("rect", val::<[f32; 4]>(rt, tr, "get_rect").map(|r| Json::from(r.iter().map(|x| Json::from(*x as f64)).collect::<Vec<_>>())))
         });
-        let screen = u.screen.as_ref().map(|s| Json::obj().with("rows", s.rows.len()).with("status", s.view.status.as_str()).with("active", active_in_hierarchy(rt, get(rt, s.root))));
+        let screen = u.screen.as_ref().map(|s| Json::obj().with("rows", s.rows.len()).with("panel", s.panel.as_str()).with("status", s.view.status.as_str()).with("active", active_in_hierarchy(rt, get(rt, s.root))));
         let s = selected(rt);
         (entry, screen, u.error.clone(), u.built, u.nav_fixes, u.stripped.clone(), (!s.is_null()).then(|| name(rt, s)))
     });
@@ -1174,6 +1333,32 @@ mod tests {
         assert_eq!(status_line(None, false, 2), "Restart the game to apply");
         assert_eq!(status_line(None, true, 2), "Locked in co-op: everyone needs the same mods");
         assert_eq!(status_line(Some("Can't read kmp.toml: x"), true, 0), "Can't read kmp.toml: x");
+    }
+
+    #[test]
+    fn the_grid_wraps_through_back_and_crosses_columns() {
+        // 9 rows: column one 0..4, column two 5..8, Back = 9.
+        let g = grid_nav(9, 5);
+        assert_eq!(g.len(), 10);
+        assert_eq!(g[0], [9, 1, 5, 5]);
+        assert_eq!(g[4], [3, 9, 8, 8], "the short column's last row is the nearest across");
+        assert_eq!(g[8], [7, 9, 3, 3]);
+        assert_eq!(g[9], [4, 0, 9, 9]);
+        // One column: left and right stay put.
+        let g = grid_nav(3, 5);
+        assert_eq!(g[1], [0, 2, 1, 1]);
+        assert_eq!(g[3], [2, 0, 3, 3]);
+        assert_eq!(grid_nav(0, 5), vec![[0, 0, 0, 0]]);
+    }
+
+    #[test]
+    fn the_line_under_the_rows_says_why_a_row_is_held() {
+        let rows = entries(&|_| None, &|_| None, &[]);
+        let d = rows.iter().find(|e| e.key == "mods.director").unwrap();
+        assert_eq!(about_line(Some(d), false), "ON WITH COINFALL");
+        let c = rows.iter().find(|e| e.key == "mods.counter").unwrap();
+        assert_eq!(about_line(Some(c), false), c.about.to_uppercase());
+        assert_eq!(about_line(None, false), "");
     }
 
     #[test]

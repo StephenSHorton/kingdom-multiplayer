@@ -26,6 +26,12 @@ Press **Win + R**, paste `%LOCALAPPDATA%\kingdom-multiplayer\kmp.toml`, press En
 Notepad. Save, then start the game again: changes count from the next start. A line that starts with
 `#` is a note.
 
+You can also switch mods without the file: open the game's menu (**Esc**, or **Start** on a pad) and
+pick **Mods**, under Options. Press a mod to switch it On or Off, then restart the game. Installed
+content packs are listed there too. While you host or have joined a co-op game the switches are
+locked. If you had an earlier test version, your file may still say `coinfall = false`: switch
+Coinfall on there.
+
 ## What is new
 
 ### On from the start
@@ -38,15 +44,15 @@ Notepad. Save, then start the game again: changes count from the next start. A l
 
 In co-op, a mod that one of you has turned off counts as missing, so switch things off together.
 
-### Coinfall (off until you turn it on)
+### Coinfall (on for new campaigns)
 
 You draft **writs**, upgrades that last until the run ends: after a landing, a blood moon, a fallen
 portal, the first day of winter, or five days without a draft. The harder waves of the **threat
 director** come on with it.
 
-1. Under `[mods]`, set `coinfall = true`.
-2. Under `[coinfall]`, set `opt_in_new = true`.
-3. Start the game and start a **new campaign**. Campaigns you already have stay as they are.
+Start a **new campaign** and it plays with Coinfall. Campaigns you already have stay as they are.
+To play without it, switch **Coinfall** off in the **Mods** screen (or set `coinfall = false` under
+`[mods]`).
 
 A draft opens in daylight, inside your walls. **Left and right** pick a card, **hold the pay button**
 takes it, and **sprint** puts the draft away until later. When a crown is lost, the run and its writs
