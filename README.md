@@ -3,6 +3,8 @@
 **Crownkit** is a mod kit for Kingdom Two Crowns; its first and main mod is N-player online co-op.
 The repository, the crates (`kmp-*`) and the install folder keep the name `kingdom-multiplayer`.
 
+**Website:** <https://stephenshorton.github.io/kingdom-multiplayer/> (what it is, screenshots, install).
+
 Online co-op for **Kingdom Two Crowns** with more than two players. The game's own online co-op is
 built for exactly two monarchs; this mod lets one host run a kingdom with N players, each with their
 own crown.
