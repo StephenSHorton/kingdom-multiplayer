@@ -171,6 +171,8 @@ and `[difficulty]` matter in a session.
 | `[mods] <mod>` | on | `false` turns another mod off: `counter`, `offscreen`, `content` (pack steeds), `riders`, `multiplayer`, `coop-rules`. In co-op everyone needs the same mods on. The **Mods** screen sets these. |
 | `[packs] <pack folder>` | on | `false` turns one installed content pack off. The **Mods** screen sets these. |
 | `[coinfall] opt_in_new` | `true` | Campaigns you start from now on play with Coinfall. Older ones stay as they are. |
+| `[coinfall] reopen_key` | `"e"` | The game never pauses for a draft. **Sprint** puts an open draft away at once (it also goes away by itself when greed come close, when you lose coins, and at dusk), and a small badge in the top-left corner shows how many drafts wait. This key brings the draft back anywhere in daylight, with the same cards and choice. One letter or digit, or `"f1"` to `"f11"`, not a key the game uses; `"none"` for no key. |
+| `[coinfall] reopen_pad` | `"r3"` | The controller button that does the same: `"r3"` (right stick click), `"l3"`, `"view"` or `"none"`. If it is the counter's button, the counter keeps it. With no key and no button, walking back inside your walls brings the draft back. |
 | `[director] opt_in_new` | `false` | `true`: campaigns you start from now on play with the director. |
 | `[director] tier` | `0` | 0 (Dusk) to 5 (Last Light): how hard; fixed for a campaign once it has started with the director. |
 | `[counter] enabled` | `true` | The villager counter: press **Tab** (on a controller **View/Back**, Share on PlayStation) to show it in the middle of the view, again to hide it. |

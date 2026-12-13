@@ -590,7 +590,7 @@ The loader drafts only writs it can honour in full (`effects::playable`). Bonuse
   - **left / right** moves along a row: card 1, card 2, card 3, an optional Greedmark, Reroll, Gem gamble, Banish, Skip;
   - **hold pay** commits, with a coin-fill indicator that reuses a `Payable`'s own coin sprites, filling coin by coin (no smooth bar);
   - the selected card is marked by a palette-colour pixel outline or a whole-pixel nudge, never a glow, a tween or a smooth scale;
-  - **run / sprint** closes the overlay and keeps the draft open until dusk.
+  - **run / sprint** minimizes it: the overlay closes, the monarch has the keys at once, and the draft waits. **Reopen** (`[coinfall] reopen_key`, default E; `reopen_pad`, default R3) brings it back anywhere in daylight with the same cards, selection and mode (2026-12-13). Greed within the builders' flee range (`Worker.fleeRange` inside the borders, `fleeRangeOutsideKingdom` outside, read live: 5 and 8.5 on the seeded Greece campaign), coins or gems leaving the purse while it is open, and dusk minimize it by themselves. A badge in the top-left corner (crown, number waiting, the controls) shows while a minimized draft could be brought back. An automatic opening waits while greed are close.
 - After the personal pick, the crew screen follows. In co-op the crew screen shows each player's vote as a small crown pip on a card, cut from the game's own crown sprite and recoloured to that player's colour from the game palette.
 - The overlay appears and closes in whole frames (no fades, slides or blur behind it).
 - The game is **never paused**. In co-op a pause would hit everyone, and dawn is already the safe moment.

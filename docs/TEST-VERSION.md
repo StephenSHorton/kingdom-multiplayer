@@ -55,7 +55,10 @@ To play without it, switch **Coinfall** off in the **Mods** screen (or set `coin
 `[mods]`).
 
 A draft opens in daylight, inside your walls. **Left and right** pick a card, **hold the pay button**
-takes it, and **sprint** puts the draft away until later. When a crown is lost, the run and its writs
+takes it. The game does not pause: **sprint** puts the draft away at once, and **E** (or **R3**, the
+right stick click, on a pad) brings it back anywhere in daylight with the same cards. It also goes
+away by itself when greed come close or knock coins out of your bag, and at dusk. A small badge in
+the top-left corner shows how many drafts wait. When a crown is lost, the run and its writs
 end for everyone.
 
 **Playing together:** everyone needs Coinfall on, or the join is refused. The host's campaign is the
@@ -90,7 +93,8 @@ four seconds it overheats and has to cool down. Its rounds stop at your own wall
 - Does the game start, and does your old campaign load and look right?
 - Tab counter (View/Back on a controller): are the numbers right? Does it get in the way? Does the controller button work on your pad?
 - Coinfall: does the first draft of a new campaign show up? Do the buttons work, also on a gamepad?
-  Do the writs do what they say?
+  Do the writs do what they say? Does **E** / **R3** bring a draft back after sprint put it away, and
+  does it go away by itself when greed come close?
 - Chain gun: does it fire from your real key, and how does it sound?
 - Co-op: coins, steeds and loading screens on every screen; anything one of you sees and others don't.
 

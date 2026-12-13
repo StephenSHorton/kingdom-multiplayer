@@ -1047,3 +1047,46 @@ INSTALL STATE: game folder `version.dll` = sha256 97004c3c82feddec1961e5ddf5b9d9
   - The pad bindings (View/L3/R3 = Debug) come from kingdom-rogue's read, not from this build's scene data.
   - Defender flagged one build of version.dll as Bearfoos.B!ml (and earlier a rig-game dll as Contebrew.A!ml): the release zip may hit the same.
   - The Defender quarantine record of the first copy stays.
+## Coinfall: minimize a draft, reopen it, put it away in danger (12-13; branch worktree-wf_334f2418-f73-1 from master f61e9b9, loader 0.2.2, build 27314101)
+- Stephen: the game does not pause while a player picks a card; let them minimize it and bring it back when they are in trouble. Co-op makes a pause impossible, and an open draft freezes the monarch.
+- **Minimize:** sprint (as before), the reopen control while the draft is open, or danger closes the screen and gives the monarch its keys at once. The selection, the mode (reroll/banish row) and the cards stay; prices already paid stay paid, and nothing is drawn again (the screen is the engine's, untouched).
+  - `close()` no longer resets the mode, and an open no longer resets the selection: both reset only when the front screen changes (now the mode too) or at a new campaign.
+  - Each open resets the key pad (deaf until every key is up), so the sprint or reopen press never acts on the screen.
+- **Badge** (`ui::badge`): top-left, 4 units in, on the draft's twin canvas. It shows the game's popup panel, `crown_loading_0`, the number of screens waiting (own screens plus the crew's until this player voted: `Table::waiting`, the same filter as `front()`) and the controls (`E/R3`). Shown only while a minimized draft could be brought back now (daylight, playable, Coinfall active). ART.md "Draft badge".
+- **Reopen** (`coinfall/reopen.rs`): `[coinfall] reopen_key` (default `"e"`) and `reopen_pad` (default `"r3"`; `"none"` turns either off). It works anywhere in daylight, also for a dawn draft that never opened because the monarch was outside the borders. The same control minimizes an open draft.
+  - Why E: the game's keyboard maps use A/D/W/S, the arrows, Shift, Esc, Enter, Space and Tab (P1) and H/J/K/G/U, right Shift and the backtick (couch P2). Its only other key read in the dump is Ctrl+F12 (BugReportGenerator). E is in none of them and sits next to the P1 keys. Those keys and F12 are refused as `reopen_key`.
+  - Why R3: the pad map binds View, L3 and R3 only to the unread Debug action (STATUS "Controller button for the villager counter"). View is the counter's. The right stick only duplicates the left stick's movement, so it is rarely held while riding, and R3 is the harder click to hit by accident.
+  - It is read through the game's Rewired gamepad template (`counter::pad_held`, now `pub(crate)`), only while a draft is open or could be. A `reopen_pad` equal to `[counter] pad_button` is left to the counter (one warning; the badge leaves the button out).
+  - Gate: the focused window, in play, not on the Mods screen. The key also needs no Ctrl/Alt held; Shift (gallop) is fine.
+- **Walk-back rule, decided:** dropped while a reopen control is set. It reopened a draft as the monarch rode back inside the walls, which freezes a player who is running home from greed. With both controls `"none"` the old rule stays, so a minimized draft can still come back.
+- **Danger** (auto-minimize while open):
+  - Greed within the builders' flee range of the monarch: `Worker.fleeRange` inside the borders, `fleeRangeOutsideKingdom` outside. The code says 5 and 10, but the live builder prefab reads **5 and 8.5**, so the range is read from a live builder (code values until one is seen).
+    - That is the distance at which the game sends its own builders running from greed. It leaves a monarch a few seconds to act; the archers' 4 is too late for a frozen rider.
+    - All active `Enemy` objects not despawning count, looked at four times a second while the draft is open.
+  - Coins or gems leaving the purse while it is open. A greed hit always knocks them out of the bag; the draft's own prices are taken off first (`Guard::rebase`). The steed is hit through its rider, so this covers both.
+    - There is no hook: it works the same on a host, a solo game and a client. The dump does not say which side runs `Player.OnReceiveDamageHandler` for a client's monarch.
+  - Dusk puts it away as before.
+  - Edges only: greed already close when the player opens it on purpose do not shut it again; greed coming close afterwards do.
+  - An automatic opening (dawn, coming inside) waits while greed are close.
+- **Co-op:** all of it is the local view. The host's table, the votes and the vote clocks (90 s, "nobody voted by dusk") do not see a minimize; `net.rs` is unchanged. A crew vote screen minimizes and reopens like a personal one. Not run in a session (no multiplayer run: net.rs untouched).
+- ctl: `press {reopen: true, any_focus?}` (one press through the same edge and gate; `any_focus` skips only the focus check). `coinfall` adds `draft.can_open`, `waiting`, `minimized` (per cause), `last_minimize`, `badge`, and `reopen` (settings, presses, ignored and why, `ranges` with `live`, `last_look`). data/commands.json and TESTING.md are updated.
+- Contract 781 ok, 7 warnings, 0 required missing. New: `Worker.fleeRange`, `Worker.fleeRangeOutsideKingdom`, `Text.get_preferredWidth`. Overlap PASSED.
+- Tests: kmp-loader lib 304 (one run). New: `the_reopen_key_is_e_unless_kmp_toml_names_another_free_key`, `greed_count_as_close_by_the_builders_flee_range`, `danger_minimizes_on_its_edge_only`, `the_reopen_controls_are_e_and_r3_unless_kmp_toml_says_otherwise`, `the_badge_counts_the_screens_waiting_for_this_player`; `config_keys` and `the_installers_default_file_matches_the_loader` cover the new default lines.
+- LIVE, solo, seeded, prefix `minim`:
+  - run-1797202584 (dll e1b97ff6): minimize by sprint, badge, monarch walks. The test press never counted: with the rig window unfocused the pad edge was always "held". Fixed: the test press has its own one-shot edge.
+  - run-1797202933 (final dll 6f96fd21):
+    - `set_time` 8 h, opt in: the landing draft opened (2 waiting). `press dir 1` twice: sel 2.
+    - A reopen press without `any_focus` was ignored ("window not focused").
+    - Sprint: minimized, badge `2 E/R3` (64x26 units), `input.taking` false. `move -4`: x 13.31 to 9.35.
+    - Reopen press: open, sel 2, the same offers (short_rein, moonlit_pace, open_hand), shown with the third card raised.
+    - The reopen press while open minimized it. Teleport to x -40 (outer wall at -17.5), reopen there: open.
+    - `debug.spawn GreedKnight dx 7`: minimized "greed came close" within one look (nearest 6.97, outside range 8.5).
+    - Back at x 12, reopened (nearest 49, no minimize). `debug.give -2`: minimized "coins lost".
+    - Shots: `art-review/coinfall-minimize/` (minimized, reopened, greed-minimized, minimized-badge-4x).
+  - Both kills: 0 save changes, registry restored, audio peak 0, no game process left, Steam version.dll a647d4d7 unchanged.
+- Open:
+  - No real key or pad was pressed (Stephen is using the PC): E through GetAsyncKeyState and R3 through the template are unrun live, as with the counter's pad.
+  - A client's view of greed and of coins knocked out: no session run.
+  - A real greed hit with the draft open (only the purse drop through `give` was run).
+  - The keyboard and pad bindings come from kingdom-rogue's read of 2.4.3's Input Manager, not re-read for 27314101.
+  - AUGMENTS §4.1 still describes a sigil over the monarch; the badge in the corner is what is built.

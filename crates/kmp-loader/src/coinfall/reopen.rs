@@ -194,6 +194,8 @@ const PAD_POLL_MS: u64 = 20;
 /// and checks; `any_focus` skips only the focus check (a rig window is never in front).
 static FAKE_UNTIL: AtomicU64 = AtomicU64::new(0);
 static FAKE_ANY_FOCUS: AtomicBool = AtomicBool::new(false);
+/// The test press was already taken (one press per `fake`).
+static FAKE_TAKEN: AtomicBool = AtomicBool::new(false);
 static PRESSES: AtomicU64 = AtomicU64::new(0);
 static IGNORED: AtomicU64 = AtomicU64::new(0);
 static LAST_IGNORED: Mutex<Option<String>> = Mutex::new(None);
@@ -204,6 +206,7 @@ const VK_MENU: i32 = 0x12;
 
 pub fn fake(ms: u64, any_focus: bool) {
     FAKE_ANY_FOCUS.store(any_focus, Ordering::Relaxed);
+    FAKE_TAKEN.store(false, Ordering::Relaxed);
     FAKE_UNTIL.store(tick_ms() + ms, Ordering::Relaxed);
 }
 
@@ -226,20 +229,25 @@ pub unsafe fn pressed(rt: &Runtime, key: Option<i32>, pad: PadButton) -> Option<
     if SAME_AS_COUNTER.swap(same, Ordering::Relaxed) != same && same {
         warn!("coinfall: reopen_pad is the villager counter's button too; the counter keeps it");
     }
+    // The test press has its own edge: one press each, whatever the pad and the focus do.
+    let fake_fresh = fake && !FAKE_TAKEN.swap(true, Ordering::Relaxed);
     let mut pad_fresh = false;
     if now.saturating_sub(PAD_READ_MS.load(Ordering::Relaxed)) >= PAD_POLL_MS {
         PAD_READ_MS.store(now, Ordering::Relaxed);
-        if fake || focus {
-            let p = fake || (!same && pad.element_id().is_some_and(|id| counter::pad_held(rt, id, false).held));
+        if focus {
+            let p = !same && pad.element_id().is_some_and(|id| counter::pad_held(rt, id, false).held);
             pad_fresh = counter::fresh_press(p, PAD_HELD.swap(p, Ordering::Relaxed), false, true);
         } else {
+            // Another window has the focus: no read, and a button still down when it comes back
+            // is no press.
             PAD_HELD.store(true, Ordering::Relaxed);
         }
     }
+    let pad_fresh = pad_fresh || fake_fresh;
     if !key_fresh && !pad_fresh {
         return None;
     }
-    let any_focus = !key_fresh && fake && FAKE_ANY_FOCUS.load(Ordering::Relaxed);
+    let any_focus = !key_fresh && fake_fresh && FAKE_ANY_FOCUS.load(Ordering::Relaxed);
     let why = if !(focus || any_focus) {
         Some("window not focused".to_string())
     } else if crate::manager::screen_open() {
@@ -253,7 +261,7 @@ pub unsafe fn pressed(rt: &Runtime, key: Option<i32>, pad: PadButton) -> Option<
         return None;
     }
     PRESSES.fetch_add(1, Ordering::Relaxed);
-    Some(if key_fresh { "reopen key" } else if fake { "reopen (test press)" } else { "reopen button" })
+    Some(if key_fresh { "reopen key" } else if fake_fresh { "reopen (test press)" } else { "reopen button" })
 }
 
 pub fn json(key: Option<i32>, pad: PadButton) -> Json {
