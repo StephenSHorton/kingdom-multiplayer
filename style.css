@@ -153,18 +153,41 @@ main {
   justify-content: center;
   gap: 10px;
 }
-.badges li {
+.badges li { display: flex; }
+.badge {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 6px 14px 6px 8px;
+  margin: 0;
+  padding: 6px 10px 6px 8px;
+  color: var(--cream);
   background: var(--panel);
   border: 3px solid var(--ink);
-  box-shadow: inset 0 0 0 2px var(--edge);
+  box-shadow: inset 0 0 0 2px var(--edge), 0 4px 0 #0f203666;
+  font: inherit;
   font-size: 18px;
   line-height: 1.2;
+  text-align: left;
+  cursor: pointer;
 }
-.badges svg { width: 36px; height: 36px; flex: none; shape-rendering: crispEdges; }
+.badge svg { width: 36px; height: 36px; flex: none; shape-rendering: crispEdges; }
+.badge .more {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px; height: 20px;
+  margin-left: 2px;
+  font: 400 10px/1 "Press Start 2P", monospace;
+  color: var(--brown);
+  background: var(--gold);
+  border: 2px solid var(--brown);
+}
+.badge:hover, .badge:focus-visible {
+  background: #1d3a5ff0;
+  box-shadow: inset 0 0 0 2px var(--gold), 0 4px 0 #0f203666;
+}
+.badge:hover .more, .badge:focus-visible .more { background: #fff2a8; }
+.badge:active { transform: translateY(2px); box-shadow: inset 0 0 0 2px var(--gold), 0 2px 0 #0f203666; }
 
 .gallery {
   display: grid;
@@ -261,6 +284,27 @@ dialog p { font: 400 12px/1.6 "Press Start 2P", monospace; color: var(--gold); m
 dialog form { margin: 0; }
 dialog .btn { font-size: 12px; padding: 12px 18px 10px; }
 
+/* ---- Mod panels ---- */
+dialog.mod-panel { width: min(640px, calc(100vw - 16px)); padding: 20px 22px 18px; text-align: left; box-shadow: inset 0 0 0 3px var(--ink), 0 0 0 3px var(--ink); }
+.mod-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 14px;
+  font: 400 18px/1.4 "Press Start 2P", monospace;
+  color: var(--gold);
+}
+.mod-head svg { width: 48px; height: 48px; flex: none; shape-rendering: crispEdges; }
+.mod-body p, .mod-body li { font: 400 19px/1.4 "Pixelify Sans", ui-monospace, monospace; color: var(--cream); }
+.mod-body p { margin: 0 0 10px; }
+.mod-body ul { margin: 0 0 10px; padding-left: 22px; }
+.mod-body li { margin: 0 0 4px; }
+.mod-body code, .mod-body kbd { font: inherit; color: var(--gold); }
+.mod-body kbd { padding: 0 6px; border: 2px solid var(--edge); background: #0b1829; }
+dialog.mod-panel img { image-rendering: auto; margin: 14px auto 14px; border: 3px solid var(--edge); max-width: 100%; height: auto; }
+dialog.mod-panel img[hidden] { display: none; }
+dialog.mod-panel form { text-align: center; }
+
 @media (min-width: 1800px) {
   .tag { font-size: 36px; }
   .btn { font-size: 24px; padding: 22px 34px 20px; }
@@ -273,8 +317,12 @@ dialog .btn { font-size: 12px; padding: 12px 18px 10px; }
   .tag { font-size: 20px; }
   .btn { font-size: 14px; padding: 14px 20px 12px; }
   .gallery { grid-template-columns: minmax(0, 1fr); gap: 20px; }
-  .badges li { font-size: 16px; padding-right: 10px; }
-  .badges svg { width: 24px; height: 24px; }
+  .badge { font-size: 16px; padding-right: 8px; }
+  .badge svg { width: 24px; height: 24px; }
+  dialog.mod-panel { padding: 16px 14px 14px; }
+  .mod-head { font-size: 13px; }
+  .mod-head svg { width: 36px; height: 36px; }
+  .mod-body p, .mod-body li { font-size: 17px; }
   .steps { grid-template-columns: minmax(0, 1fr); }
   .steps li { flex-direction: row; justify-content: center; }
   figcaption { font-size: 10px; }
