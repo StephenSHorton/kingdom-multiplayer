@@ -754,3 +754,10 @@ Two ways an object never reached a joiner, both closed in `nplayer.rs`:
    - Now, while that gap is open (`GAP_OPEN`), the spawn, the despawn and the object's own state messages are sent in a world scope (`WorldSend`). `NpNet::gap_take` keeps them in order for the joiner and the others get them at once. At the catch-up edge the joiner gets them first, each spawn behind a despawn of its id (the snapshot may hold it).
    - State messages about objects the snapshot already holds are not kept (`counters.join_gap_passed` counts them): the host is paused and repeats them every frame.
 2. **Behind a message that threw (both sides).** `SteamNetworkConnection.Receive` runs a whole packet in one call, so one managed exception cost every message after it. `dispatch_all` reads the game's reader position after an exception and runs Receive again on the rest. Counters: `packets_resumed`, `messages_lost` (an unknown message code hides where the next message starts).
+
+## 12. When the host takes players (12-13, `joinable.rs`)
+
+- `NetworkBigBoss.joinAvailable` is written only by `EnterUnjoinableSegment` / `ExitUnjoinableSegment`. The loader logs each call with its caller (`status.coop.joinable.log`).
+- `Game._Run` closes the game on its first step (level load and opening) and opens it where Playing starts. `ProgramDirector` reports RunningGame about 1.2 s before that step, so a host started in between was closed again until the player moved. The host now opens the game itself in that one case, once the level is loaded and while nobody is in the session.
+- No joiner is let in while the level loads, whatever the flag says.
+- A joiner that waits 20 s for a closed host is refused with `NotAccepting` and a word (`loading`, `cave`, `sailing`, `lost`, `leaving`); kmp-net turns the word into the sentence shown in the game's dialog.
