@@ -326,6 +326,8 @@ pub struct NpNet {
     /// Client in a slot >= 2: its own horse has its own id now ([`own_horse`], once a session),
     /// and the id it had, which is player 2's horse's, until that puppet takes it.
     pub own_horse_done: bool,
+    /// Client: the host has counted this game caught up (its second HELLO), skin select included.
+    pub in_play: bool,
     pub p2_horse: Option<i16>,
     /// Client: (slot, MonarchType) skins to apply to puppets.
     pub skin_queue: VecDeque<(u8, i32)>,
@@ -1534,6 +1536,7 @@ pub(crate) fn on_ctrl(n: &mut coop::Net, from: u16, b: &[u8]) {
         }
         (Sess::Client(_), Some(&OP_HELLO)) if b.len() >= 2 => {
             let first = n.np.my_slot.is_none();
+            n.np.in_play |= !first;
             n.np.my_slot = Some(b[1]);
             if let Some(&c) = b.get(2) {
                 n.np.cap = c as u16;
@@ -1956,6 +1959,12 @@ pub unsafe fn tick_client(rt: &Runtime) {
 /// bought later keeps the world's id, also when the first puppet comes after that.
 unsafe fn own_horse(rt: &Runtime) {
     if client_slot().is_none_or(|s| s < 2) || lock(&NET).as_ref().is_none_or(|n| n.np.own_horse_done) {
+        return;
+    }
+    // The slot comes before the host's world loads, and the skin select after the game's own
+    // catch-up makes the monarch a new horse: only once the host has counted this game in (live
+    // run-1797146898: renamed at the game's catch-up, the skin select's new horse had 988 again).
+    if lock(&NET).as_ref().is_none_or(|n| !n.np.in_play) {
         return;
     }
     let Some(st) = player(rt, true).and_then(|me| rt.get_field::<Ptr>(me, "_steed")).filter(|s| !s.is_null()) else { return };
