@@ -1047,6 +1047,7 @@ INSTALL STATE: game folder `version.dll` = sha256 97004c3c82feddec1961e5ddf5b9d9
   - The pad bindings (View/L3/R3 = Debug) come from kingdom-rogue's read, not from this build's scene data.
   - Defender flagged one build of version.dll as Bearfoos.B!ml (and earlier a rig-game dll as Contebrew.A!ml): the release zip may hit the same.
   - The Defender quarantine record of the first copy stays.
+
 ## Coinfall: minimize a draft, reopen it, put it away in danger (12-13; branch worktree-wf_334f2418-f73-1 from master f61e9b9, loader 0.2.2, build 27314101)
 - Stephen: the game does not pause while a player picks a card; let them minimize it and bring it back when they are in trouble. Co-op makes a pause impossible, and an open draft freezes the monarch.
 - **Minimize:** sprint (as before), the reopen control while the draft is open, or danger closes the screen and gives the monarch its keys at once. The selection, the mode (reroll/banish row) and the cards stay; prices already paid stay paid, and nothing is drawn again (the screen is the engine's, untouched).
