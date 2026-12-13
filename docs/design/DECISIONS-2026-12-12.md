@@ -18,5 +18,9 @@ These answer the open questions in ECOSYSTEM.md §5 and settle a few rules for s
 ## Name
 8. **The ecosystem is "Crownkit".** User-facing text (dialogs, README, docs, status) says Crownkit. The repo keeps its name `kingdom-multiplayer`, and so do the crates (`kmp-*`), the Steam lobby tag value `kmp_mod = kingdom-multiplayer`, the `%LOCALAPPDATA%/kingdom-multiplayer` folder and the release zip name. ECOSYSTEM §5 q1.
 
-## Still open
-- **Do presentation-only mods count toward the join check?** `counter` and `offscreen` only draw on this screen; today they count (a player who turned the markers off cannot join a host who has them on). Each mod says so itself (`Mod::in_handshake`), so excluding them is one line per mod. Stephen is being asked; until he answers they stay included. Recommendation: exclude them, because a refusal over a local display choice helps nobody and a peer without them is safe (modnet drops their messages).
+## After wave 6 (Stephen, 12-12)
+9. **Display-only mods count toward the join check too** ("Refuse them too").
+10. **Chain-gun rounds stop at our own intact walls.** That is the gun's weakness; keep it.
+11. **Coinfall and the threat director are tied together.** Turning Coinfall on turns the director on as well, in the same campaigns. The director can still run without Coinfall. Not built yet.
+12. **A lost crown ends the run for everyone, so the writs end with it.** "Kept for the rest of the playthrough" (item 7) means this run. The next reign starts with no writs and the director's night counter at the start, as built.
+13. **The chain-gun weapon and bullet art is approved.**
