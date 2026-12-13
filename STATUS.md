@@ -852,3 +852,20 @@ INSTALL STATE: game folder `version.dll` = sha256 97004c3c82feddec1961e5ddf5b9d9
 - `P_card` in a session: kingdom writs once, each present player's hand under the 1.5x guard.
 - ctl: `coinfall` shows the table on clients too (`slot`, `hands`, `vote`, `table`), `draft {slot?, crew?}`, `grant {slot?}`, `act` on a client; `drive.py coinfall N` compares the instances.
 - Draft screen: a steed picture taller than the old slot ran into the writ's name (also in solo); the row now makes room, and one taller than 46 px or wider than the card is shown by the crown.
+- LIVE, loader 46697f8a (before the picture fix), run-1797130121 (3 instances, seeded campaign, `coinfall = true`, i1 with `director = false`):
+  - The director is on everywhere, the join is not refused; the campaign's opt-in brings the director's, which plans on the long `E_ref` table; opting it out alone is refused.
+  - Client 1: free reroll 0 coins, second reroll 2 coins once (4 to 2, the host sees the same), then Long Stride: its steed's run stamina -0.08 to -0.056, the host's steed untouched. Client 2 joined late, saw every writ held and the open vote.
+  - A vote of three: two against one wins; purses 22/2/0 to 21/1/0. At dusk: one vote cast decides; no vote cast takes the first card (a natural dusk).
+  - Both clients left and came back in the other order, so at swapped slots: each with its own hand, purse and (client 1) open screen; Long Stride is on its steed again.
+  - Lost crown (`wavespawn`, `crownloss` drop and steal): reign 1, every hand and the kingdom empty on all three at once, card power 0, the director's night counter and lagged power cleared.
+  - `counts 3` before the wave: exc 0, inpool 0, kmpERR 0 on all. After it the host had one `Boss.SendLevelChange`, the known vanilla error.
+- LIVE, final loader a3bd0931:
+  - run-1797133827 (3 instances): joined before the host opted in (clients stand down), then the landing draft opened by itself on all three at dawn, not forced. A client's paid reroll on a screen that had just changed was refused and its 2 coins came back. Three votes, three choices: the tie went to slot 0's. Client 1 dropped a coin and client 2 took it (3/0 to 2/1 on all three); `counts 3`: exc 0, kmpERR 0 on all, host inpool 0 (client 2 inpool 1, the known item). Client 1 had an opted-in Coinfall campaign of its own: its sidecar is byte for byte the same after the session.
+  - run-1797134904 (2 instances): that host's save and the sidecar it had written with both clients in, relaunched: own hand, kingdom, director and both benched hands are back; client 1 joined and got its hand.
+  - run-1797133658 (solo): tie, landing draft, steed pictures clear of the names.
+  - run-1797135543 (Coinfall off, the default; 3 instances, fresh campaigns): `join 3`; client 1 took the 12 camp coins, dropped one, client 2 took it (12/0 to 11/1 on all three); `counts 3`: exc 0, kmpERR 0 on all, host inpool 0 (client 2 inpool 1).
+- Shots at 1:1: `%LOCALAPPDATA%/kingdom-multiplayer/art-review/coinfall-coop/`. Every kill: 0 save changes, no game of ours left, Steam version.dll a647d4d7 unchanged.
+- Tests: kmp-coinfall 89, kmp-loader 259, kmp-director 43 + 8. Contract 717 ok, overlap PASSED.
+- Seen: coins dropped at a player's feet (a skip's, a writ's) go to whoever stands there; in the first try slot 1 stood on slot 2 and took its 3.
+- **Not run live:** a real keyboard or pad; a link that drops between paying and the answer (unit tests only); PAY (a reward over 12 coins); the 90 s clock of a vote; gems; island travel and the Steam transport with Coinfall on; a second copy behind a mux; a remote player's area writ or ranks on a host-side field (only their hand was checked, and unit tests).
+- Open: the director's bank carries over a lost crown (376 to 1354 in run-1797130121 over a day and the loss), as before this work. A client shows walls without the writs' extra hit points (the host's are the real ones). Two players with one name: the second starts empty while the first is there.
