@@ -24,3 +24,9 @@ These answer the open questions in ECOSYSTEM.md §5 and settle a few rules for s
 11. **Coinfall and the threat director are tied together.** Turning Coinfall on turns the director on as well, in the same campaigns. The director can still run without Coinfall. Built (AUGMENTS §2.8).
 12. **A lost crown ends the run for everyone, so the writs end with it.** "Kept for the rest of the playthrough" (item 7) means this run. The next reign starts with no writs and the director's night counter at the start, as built, for every player in a session (AUGMENTS §5.4).
 13. **The chain-gun weapon and bullet art is approved.**
+
+## After wave 7 (Stephen, 12-13)
+14. **Nobody votes by dusk: the first card is taken.** Kept as built.
+15. **A lost crown resets the director's bank too.** The run is over, so its saved-up threat goes with it: bank, Surge clock, owed Surges and Toll start fresh in the new reign, with the night counter and the lagged power measure (item 12).
+16. **Test zips include `Give test steed.bat`**; public zips do not.
+17. **A joiner gets 20 s while the host loads a campaign**, then the "loading" message; kept as built.

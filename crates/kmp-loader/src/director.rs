@@ -1986,6 +1986,9 @@ unsafe fn poll(rt: &Runtime) {
             // The lagged power measure still holds the lost reign's writs and army: the heir starts
             // with none of them, and must not be billed for them.
             c.ema = Ema::default();
+            // A lost crown ends the run (DECISIONS 12-12 item 12, 12-13 item 15): the bank, Surge
+            // clock, owed Surges and Toll go with it, as the writs do.
+            c.rhythm = Rhythm::new(&cfg_for(&s, c.tier, c.seed), kmp_director::config::tier(c.tier));
             c.dirty = true;
             st.plan = None;
         }
