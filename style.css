@@ -189,7 +189,7 @@ figure {
 }
 .shot img { display: block; width: 100%; height: auto; }
 .gallery figure:not(.wide) .shot img { aspect-ratio: 16 / 9; object-fit: contain; background: var(--ink); }
-.wide .shot img { image-rendering: pixelated; }
+@media (min-width: 1000px) { .wide .shot img { image-rendering: pixelated; } }
 .shot:hover img { filter: brightness(1.08); }
 figcaption {
   padding: 8px 12px 6px;
@@ -260,6 +260,12 @@ dialog img { display: block; margin: 0 auto 12px; image-rendering: pixelated; ma
 dialog p { font: 400 12px/1.6 "Press Start 2P", monospace; color: var(--gold); margin: 0 0 12px; }
 dialog form { margin: 0; }
 dialog .btn { font-size: 12px; padding: 12px 18px 10px; }
+
+@media (min-width: 1800px) {
+  .tag { font-size: 36px; }
+  .btn { font-size: 24px; padding: 22px 34px 20px; }
+  .gh { font-size: 26px; }
+}
 
 @media (max-width: 720px) {
   body { font-size: 18px; }

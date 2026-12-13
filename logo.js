@@ -121,7 +121,8 @@
   // Whole device pixels per logo pixel, as large as fits.
   function size() {
     const dpr = window.devicePixelRatio || 1;
-    const avail = Math.min(document.documentElement.clientWidth - 24, 900) * dpr;
+    const vw = document.documentElement.clientWidth;
+    const avail = Math.min(vw - 24, Math.max(900, vw * 0.5)) * dpr;
     const k = Math.max(1, Math.floor(avail / LW));
     cv.style.width = (LW * k) / dpr + "px";
     cv.style.height = (LH * k) / dpr + "px";

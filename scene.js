@@ -237,7 +237,7 @@
 
   function buildSky() {
     sky = layer(W, HZ);
-    const sx = Math.round(W * 0.76), sy = Math.round(HZ * 0.2), sr = 7 * S;
+    const sx = Math.round(W * 0.86), sy = Math.round(HZ * 0.2), sr = 7 * S;
     for (let y = 0; y < HZ; y++) {
       const base = Math.pow(y / HZ, 0.9);
       for (let x = 0; x < W; x++) {
@@ -570,7 +570,7 @@
     const tall = H > W * 1.2;
     HZ = Math.round(H * (tall ? 0.6 : 0.64));
     S = Math.max(0.8, Math.min(1.6, HZ / 200));
-    TW = Math.max(1024, Math.ceil((W * 1.5) / 64) * 64);
+    TW = Math.max(1024, Math.ceil((W * 1.5) / 256) * 256);
     up = document.createElement("canvas");
     up.width = W; up.height = HZ;
     upx = up.getContext("2d");
@@ -653,7 +653,7 @@
       ctx.fillRect(Math.round(x), HZ + y, Math.round(r.len * (0.6 + depth)), 1);
     }
     // Sun sparkles on the water below the sun.
-    const sx = Math.round(W * 0.76);
+    const sx = Math.round(W * 0.86);
     for (let i = 0; i < 18; i++) {
       const ph = (t * 1.5 + hash(i * 13) * 10) % 3;
       if (ph > 1) continue;
