@@ -59,7 +59,7 @@ version. In a co-op session drafts wait, and everyone can ride the new steeds bu
 
 Night waves that answer to how strong you are.
 
-1. Under `[mods]`, take the `# ` away in front of `director = true`.
+1. Under `[mods]`, add the line `director = true` (or take the `# ` away in front of it).
 2. Under `[director]`, set `opt_in_new = true`. `tier` picks how hard it is, from 0 to 5.
 3. Start a new campaign.
 
