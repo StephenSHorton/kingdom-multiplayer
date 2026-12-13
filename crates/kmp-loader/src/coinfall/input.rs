@@ -95,6 +95,11 @@ pub fn take(monarch: Option<Ptr>) {
     }
 }
 
+/// Whether a draft screen holds the local monarch's input now.
+pub fn held_by_draft() -> bool {
+    TAKE_FROM.load(Ordering::Acquire) != 0
+}
+
 /// Whether the game is handing `monarch` its input now.
 pub fn fed(monarch: Option<Ptr>) -> bool {
     let m = monarch.map_or(0, |p| p as usize);

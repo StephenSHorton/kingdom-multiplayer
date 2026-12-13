@@ -38,7 +38,7 @@ Coinfall on there.
 
 | What | How it works | To turn it off |
 |---|---|---|
-| **Villager counter** | Press **Tab** to see how many of each villager you have. Tab again hides it. | under `[counter]`: `enabled = false` |
+| **Villager counter** | Press **Tab** (on a controller **View/Back**, Share on PlayStation) to see how many of each villager you have. Press it again to hide it. | under `[counter]`: `enabled = false` |
 | **Off-screen markers** (co-op) | A small portrait at the screen edge shows where a player is who is off your screen. | under `[offscreen]`: `enabled = false` |
 | **New steeds** | A chain-gun warhorse and a grey warhorse. See below for how to get them. | under `[mods]`, add a line `content = false` |
 
@@ -88,7 +88,7 @@ four seconds it overheats and has to cool down. Its rounds stop at your own wall
 ## What to look for
 
 - Does the game start, and does your old campaign load and look right?
-- Tab counter: are the numbers right? Does it get in the way?
+- Tab counter (View/Back on a controller): are the numbers right? Does it get in the way? Does the controller button work on your pad?
 - Coinfall: does the first draft of a new campaign show up? Do the buttons work, also on a gamepad?
   Do the writs do what they say?
 - Chain gun: does it fire from your real key, and how does it sound?

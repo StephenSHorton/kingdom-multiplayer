@@ -523,6 +523,12 @@ pub fn tie(key: &str) -> Tie {
     if crate::mods::is_on(ID) { tie_of(&lock(&TIE), key) } else { Tie::Off }
 }
 
+/// A draft screen is up and holds the local monarch's input (the villager counter ignores its
+/// keys then).
+pub fn draft_up() -> bool {
+    input::held_by_draft()
+}
+
 /// The campaign being played is tied.
 pub fn tied_now() -> bool {
     matches!(&*lock(&TIE), Some((_, true)))

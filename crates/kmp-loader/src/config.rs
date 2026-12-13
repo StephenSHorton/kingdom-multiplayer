@@ -388,9 +388,14 @@ mod tests {
         assert_eq!(c.counter, crate::counter::CounterConfig::default());
         assert!(c.counter.enabled);
         assert_eq!(c.rules, Config::from_text(&format!("{DEFAULT_TEXT}{}", crate::rules::DEFAULT_TEXT)).rules, "the [counter] text does not change [rules]");
-        let c = Config::from_text("[counter]\nenabled = false\n");
+        assert_eq!(c.counter.pad_button, crate::counter::PadButton::View);
+        let c = Config::from_text("[counter]\nenabled = false\npad_button = \"none\"\n");
         assert!(c.warnings.is_empty(), "{:?}", c.warnings);
         assert!(!c.counter.enabled);
+        assert_eq!(c.counter.pad_button, crate::counter::PadButton::None);
+        let c = Config::from_text("[counter]\npad_button = \"guide\"\n");
+        assert_eq!(c.warnings.len(), 1, "{:?}", c.warnings);
+        assert_eq!(c.counter.pad_button, crate::counter::PadButton::View, "an unknown name keeps the default");
         let c = Config::from_text("[counter]\nposition = \"middle\"\nsize = 3\n");
         assert_eq!(c.warnings.len(), 2, "{:?}", c.warnings);
     }

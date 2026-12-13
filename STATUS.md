@@ -1001,3 +1001,32 @@ INSTALL STATE: game folder `version.dll` = sha256 97004c3c82feddec1961e5ddf5b9d9
   - More than 10 rows (many packs) makes a third column wider than the menu canvas; not handled.
   - Coinfall and the director are now on in every rig instance unless a test turns them off.
   - More launches than the one-batch budget: two layout discovery launches before the batch, one relaunch after the column fix, and one short solo launch of the HEAD dll to read the panel sprite.
+
+## Controller button for the villager counter (12-13; branch worktree-wf_bf2da913-806-1 from master 55d5fe9, loader 0.2.0, build 27314101)
+- Stephen: mods that add keybinds need controller variants. The only keyboard-only input in the mods was the counter's Tab (`win::key_held`, GetAsyncKeyState). A grep for GetAsyncKeyState, `VK_`, `key_held` and XInput found nothing else: Coinfall's draft reads the monarch's own input path (`UpdateActionState` / `UpdatePayState`), the chain gun reads Rewired action 2 (sprint), and the Mods screen uses the game's menu navigation.
+- The new `[counter] pad_button = "view"` (also `l3`, `r3` and `none`; aliases `back`, `select`, `share`) is in `DEFAULT_TEXT`, tools/kmp.default.toml, README and TEST-VERSION.
+- Why View/Back: the game's pad map binds View, L3 and R3 to Rewired action 10 "Debug", the same action as Tab. Every other button has a job in play: A/B/d-pad down pay, X/Y/LB/RB/d-pad up the ruler ability, LT/RT gallop, Start the menu, the sticks move. Guide belongs to Steam and Game Bar.
+  - The dump confirms that no game code reads action 10: no `GetButton*` call passes 10, and `DebugTools` stores its Rewired player but never reads it.
+  - L3 and R3 are clicks of the movement sticks and easy to press by accident, so they are options only.
+  - Source of the bindings: the kingdom-rogue mod's read of the level0 Rewired Input Manager (research/PRIOR-ART.md). Our dump has no scene data, so this is not re-read for build 27314101.
+- Read (`counter.rs` `pad_held`): `ReInput.players.GetPlayer(0 and 1)`, then `.controllers`, then `get_Joysticks`. On each joystick, `Controller.GetTemplate(typeof(Rewired.GamepadTemplate))`, then `ControllerTemplate.GetElement(14)`, then the explicit `Rewired.IControllerTemplateButton.get_value`.
+  - The template gives one element id on every pad Rewired knows: Xbox, PlayStation, Switch and Steam Input virtual pads.
+  - Only pads Rewired gave the game's two local input players count: a couch game's two monarchs, or the one person in a session. A pad nobody joined with does not.
+  - Read at most every 10 ms, with the same fresh-press edge as Tab.
+- Gate, for Tab and the pad alike (`may_toggle`): the press counts only in the focused window, in play, and not on the Mods screen (`manager::screen_open`) or during a Coinfall draft (`coinfall::draft_up`). Play means no loading screen and no menu; the game's text fields are all in menus.
+  - Change for Tab: before, it flipped the hidden on/off state in menus too.
+  - Rewired itself reads no pad in an unfocused window (`ignoreInputWhenAppNotInFocus`), so the focus check matches it.
+  - A blocked press is counted (`ignored_presses`, `last_ignored`), not queued.
+- ctl:
+  - `counter.pad {press?, any_focus?}`: the names the read needs, resolved from the classes; each local player's joysticks with hardware name, template and value; counters; `would_ignore_now`.
+  - `press` fakes 150 ms of a held button through the same edge and gate. `any_focus` skips only the focus check, for rig windows.
+  - `counter.state` gains `pad_button`, `pad_toggles`, `tab_toggles` and `ignored_presses`.
+  - The help text of `counter.toggle` now says it bypasses the checks. data/commands.json and TESTING.md are updated.
+- Contract 776 ok, 7 warnings, 0 required missing. New entries: `Controller.GetTemplate/1`, which warns as ambiguous and is resolved in code by its `System.Type` parameter; `Controller.get_hardwareName/0`; `ControllerTemplate.GetElement/1`; class `Rewired.GamepadTemplate`. Nested and obfuscated names are listed in a comment. Overlap PASSED.
+- Tests: kmp-loader lib 299. New: `the_pad_button_is_view_unless_kmp_toml_names_another`, `a_press_counts_only_in_play_in_our_window`; also `counter_section_defaults_and_parses`, `the_installers_default_file_matches_the_loader` and `catalogue_matches_the_registered_commands`.
+- LIVE: none. The one solo rig launch (run-1797199181, prefix padctl, dll 458529e4) stopped before the game started: Windows Defender refused to open the new version.dll ("contains a virus or potentially unwanted software", os error 225) when the supervisor installed it into the mirror. The rig was killed with the registry restored; no game ran, and the mirror and the Steam version.dll were not touched. The Defender settings were left alone.
+- Open:
+  - Nothing of the read path has run in the game: the Rewired names, the `IList<Joystick>` type, the template element's explicit `get_value`, and the button reading false at rest.
+  - First check: `counter.pad` on a rig instance (`names` all true; `players` with 0 joysticks and `held_now` false without a pad), then `counter.pad {"press":true,"any_focus":true}` in play (`pad_toggles` 1, `counter.state.visible`).
+  - A real pad press: Xbox, PlayStation, Steam Input. Whether View in a menu or on the Mods screen does anything of the game's own.
+  - Defender flagging this build of version.dll (the release zip could hit it too).

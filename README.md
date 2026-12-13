@@ -173,7 +173,8 @@ and `[difficulty]` matter in a session.
 | `[coinfall] opt_in_new` | `true` | Campaigns you start from now on play with Coinfall. Older ones stay as they are. |
 | `[director] opt_in_new` | `false` | `true`: campaigns you start from now on play with the director. |
 | `[director] tier` | `0` | 0 (Dusk) to 5 (Last Light): how hard; fixed for a campaign once it has started with the director. |
-| `[counter] enabled` | `true` | The villager counter: press **Tab** to show it in the middle of the view, Tab again to hide it. |
+| `[counter] enabled` | `true` | The villager counter: press **Tab** (on a controller **View/Back**, Share on PlayStation) to show it in the middle of the view, again to hide it. |
+| `[counter] pad_button` | `"view"` | The controller button for the counter: `"view"`, `"l3"` (left stick click), `"r3"` (right stick click) or `"none"`. The game gives these buttons no job in play. |
 | `[offscreen] enabled` | `true` | Co-op: a small portrait at the screen edge for every player who is off screen. |
 | `[offscreen] distance` | `"digits"` | The distance under it: `"digits"`, `"arrow"` or `"off"`; nothing within `near` (24) world units. |
 | `[offscreen] dim` | `"palette"` | The portrait's look: `"palette"`, `"dither"` or `"none"`. |

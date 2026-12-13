@@ -655,6 +655,14 @@ method opt UnityEngine.Physics2DModule.dll UnityEngine Rigidbody2D get_mass 0
 method opt UnityEngine.Physics2DModule.dll UnityEngine Collider2D get_bounds 0
 method opt Rewired_Core.dll Rewired ReInput get_players 0
 method opt Rewired_Core.dll Rewired Player GetButton 1
+# villager counter's controller button (counter.rs pad_held): player -> its joysticks -> gamepad
+# template -> element. Not listable here (nested or obfuscated classes): ReInput+PlayerHelper.GetPlayer,
+# Player+ControllerHelper.get_Joysticks, the template button's Rewired.IControllerTemplateButton.get_value;
+# the field Player.controllers (the offline checker reads fields of the game's own assemblies only).
+method opt Rewired_Core.dll Rewired Controller GetTemplate 1
+method opt Rewired_Core.dll Rewired Controller get_hardwareName 0
+method opt Rewired_Core.dll Rewired ControllerTemplate GetElement 1
+class  opt Assembly-CSharp.dll Rewired GamepadTemplate
 # Coinfall in the game (coinfall/, AUGMENTS C3-C8): fields its writs and Banners change, events, draft screen
 field  opt Assembly-CSharp.dll - Archer _cooldownReduction
 field  opt Assembly-CSharp.dll - Archer towerShootRange

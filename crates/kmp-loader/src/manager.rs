@@ -521,6 +521,11 @@ unsafe fn drop_buttons(rt: &Runtime, gone: impl Fn(&Action) -> bool) {
 static QUEUE: Mutex<Vec<Action>> = Mutex::new(Vec::new());
 static SCREEN_OPEN: AtomicBool = AtomicBool::new(false);
 
+/// Whether the Mods screen is up now (the villager counter ignores its keys then).
+pub fn screen_open() -> bool {
+    SCREEN_OPEN.load(Ordering::Acquire)
+}
+
 struct Row {
     key: String,
     go: usize,

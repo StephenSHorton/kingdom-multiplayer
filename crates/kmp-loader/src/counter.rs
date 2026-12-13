@@ -14,6 +14,15 @@
 //! - On screen only when asked (Stephen, 2026-12-12): Tab switches the counter on and off, in the
 //!   middle of the view on a soft dark backdrop. The game binds Tab to a developer "Debug" action (Rewired
 //!   action 10) that no code in this build reads, so the key is free.
+//! - On a controller (Stephen, 2026-12-13) the View/Back button does the same (`[counter]
+//!   pad_button`). The game's pad map binds View, L3 and R3 to that same unread Debug action, so
+//!   View is Tab's own twin and does nothing else in play; L3 and R3 are the movement sticks'
+//!   clicks, easy to press by accident, so they are only options. The pad is read through the
+//!   game's Rewired: the joysticks Rewired gave the game's two local input players, each through
+//!   its `GamepadTemplate` (one element id for Xbox, PlayStation, Switch and Steam Input pads).
+//! - A press of either counts only in this game's focused window, in play: not on the loading
+//!   screen, in a menu (text fields exist only there), on the Mods screen or while a Coinfall
+//!   draft holds the monarch's input.
 //!
 //! Reads only: no hooks, no game object of the game's is created, moved or changed.
 
@@ -78,21 +87,67 @@ const KINDS: &[Kind] = &[
     Kind { key: "cats", src: Src::Getter("get_cats"), icon: None },
 ];
 
+/// The controller button that shows and hides the counter (`[counter] pad_button`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PadButton {
+    None,
+    /// View / Back / Select (Xbox), Share / Create (PlayStation), - (Switch).
+    View,
+    /// Left stick click.
+    L3,
+    /// Right stick click.
+    R3,
+}
+
+impl PadButton {
+    /// A kmp.toml name, any case; None = not a name we know.
+    pub fn parse(s: &str) -> Option<PadButton> {
+        Some(match s.trim().to_ascii_lowercase().replace([' ', '-'], "_").as_str() {
+            "none" | "off" => PadButton::None,
+            "view" | "back" | "select" | "share" | "create" | "minus" => PadButton::View,
+            "l3" | "left_stick" | "left_stick_click" => PadButton::L3,
+            "r3" | "right_stick" | "right_stick_click" => PadButton::R3,
+            _ => return None,
+        })
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            PadButton::None => "none",
+            PadButton::View => "view",
+            PadButton::L3 => "l3",
+            PadButton::R3 => "r3",
+        }
+    }
+    /// Rewired `GamepadTemplate` element id (`elementId_center1`, `_leftStickButton`,
+    /// `_rightStickButton`).
+    fn element_id(self) -> Option<i32> {
+        match self {
+            PadButton::None => None,
+            PadButton::View => Some(14),
+            PadButton::L3 => Some(17),
+            PadButton::R3 => Some(18),
+        }
+    }
+}
+
 /// Settings from kmp.toml `[counter]`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CounterConfig {
     pub enabled: bool,
+    pub pad_button: PadButton,
 }
 
 impl Default for CounterConfig {
     fn default() -> Self {
-        CounterConfig { enabled: true }
+        CounterConfig { enabled: true, pad_button: PadButton::View }
     }
 }
 
 pub const DEFAULT_TEXT: &str = "\n[counter]\n\
-# Villager counter: unit icons with their numbers. Tab shows and hides it.\n\
-enabled = true\n";
+# Villager counter: unit icons with their numbers. Tab, or View/Back on a controller, shows and hides it.\n\
+enabled = true\n\
+# Controller button for it: \"view\" (View/Back, Share on PlayStation), \"l3\", \"r3\" or \"none\".\n\
+pad_button = \"view\"\n";
 
 impl CounterConfig {
     pub fn is_key(k: &str) -> bool {
@@ -103,27 +158,70 @@ impl CounterConfig {
         use crate::config::Value;
         match (k, v) {
             ("counter.enabled", Value::Bool(b)) => self.enabled = *b,
+            ("counter.pad_button", Value::Str(n)) => match PadButton::parse(n) {
+                Some(b) => self.pad_button = b,
+                None => return false,
+            },
             _ => return false,
         }
         true
     }
 }
 
-// ------------------------------------------------------------------ Tab
+// ------------------------------------------------------------------ Tab and the pad button
 
 const VK_TAB: i32 = 0x09;
 const VK_SHIFT: i32 = 0x10;
 const VK_CONTROL: i32 = 0x11;
 const VK_MENU: i32 = 0x12;
 
-/// Switched on by Tab (or `counter.toggle`), and whether Tab was held at the last look.
+/// Switched on by Tab, the pad button (or `counter.toggle`), and whether Tab / the pad button was
+/// held at the last look.
 static SHOWN: AtomicBool = AtomicBool::new(false);
 static TAB_HELD: AtomicBool = AtomicBool::new(false);
+static PAD_HELD: AtomicBool = AtomicBool::new(false);
+/// Presses that switched the counter, and presses ignored (menu, Mods screen, draft, focus).
+static PAD_TOGGLES: AtomicU64 = AtomicU64::new(0);
+static TAB_TOGGLES: AtomicU64 = AtomicU64::new(0);
+static IGNORED: AtomicU64 = AtomicU64::new(0);
+/// Last pad read (ms): at most one per `PAD_POLL_MS`, not one per pump call.
+static PAD_READ_MS: AtomicU64 = AtomicU64::new(0);
+const PAD_POLL_MS: u64 = 10;
+/// Test rig (`counter.pad {press}`): the pad button reads as held until this time (ms).
+static PAD_FAKE_UNTIL: AtomicU64 = AtomicU64::new(0);
+/// Test rig: that faked press skips the focus check (a rig window is never in front).
+static PAD_FAKE_ANY_FOCUS: AtomicBool = AtomicBool::new(false);
 
 /// A fresh press of Tab alone in this game's window. Shift+Tab (Steam overlay), Alt+Tab and
 /// Ctrl+Tab are not ours, and neither is a Tab still held while the focus comes back.
 fn fresh_press(held: bool, was_held: bool, modifier: bool, focused: bool) -> bool {
     held && !was_held && !modifier && focused
+}
+
+/// Whether a fresh press (Tab or the pad button) may switch the counter now: in this game's
+/// focused window, in play (no loading screen or menu; the game's text fields are all in menus),
+/// with neither the Mods screen nor a Coinfall draft up. A press that comes while it may not is
+/// dropped, not kept for later.
+fn may_toggle(focused: bool, playable: bool, mods_screen: bool, draft: bool) -> bool {
+    focused && playable && !mods_screen && !draft
+}
+
+/// Why a press now would be ignored (None = it would count).
+unsafe fn blocked_why(rt: &Runtime, any_focus: bool) -> Option<String> {
+    let (focused, mods, draft) = (any_focus || crate::win::focused(), crate::manager::screen_open(), crate::coinfall::draft_up());
+    let not_playable = overlay::not_playable_reason(rt);
+    if may_toggle(focused, not_playable.is_none(), mods, draft) {
+        return None;
+    }
+    Some(if !focused {
+        "window not focused".into()
+    } else if mods {
+        "Mods screen".into()
+    } else if draft {
+        "Coinfall draft".into()
+    } else {
+        not_playable.unwrap_or_default()
+    })
 }
 
 /// Switches the counter on or off (None = the other way round) and draws it without waiting for
@@ -135,13 +233,160 @@ fn toggle(on: Option<bool>) -> bool {
     on
 }
 
-fn poll_tab() {
+/// One look at Tab and the pad button; a fresh press of either switches the counter if it may.
+unsafe fn poll_keys(rt: &Runtime) {
     use crate::win::{focused, key_held};
-    let held = key_held(VK_TAB);
-    let was = TAB_HELD.swap(held, Ordering::Relaxed);
-    if held && !was && fresh_press(held, was, [VK_SHIFT, VK_CONTROL, VK_MENU].iter().any(|k| key_held(*k)), focused()) {
-        toggle(None);
+    let tab = key_held(VK_TAB);
+    let tab_was = TAB_HELD.swap(tab, Ordering::Relaxed);
+    // Focus first: the same check as before for Tab, and Rewired itself reads no pad then.
+    let tab_fresh = fresh_press(tab, tab_was, [VK_SHIFT, VK_CONTROL, VK_MENU].iter().any(|k| key_held(*k)), focused());
+    let now = crate::win::tick_ms();
+    let (mut pad_fresh, mut fake) = (false, false);
+    if now.saturating_sub(PAD_READ_MS.load(Ordering::Relaxed)) >= PAD_POLL_MS {
+        PAD_READ_MS.store(now, Ordering::Relaxed);
+        fake = now < PAD_FAKE_UNTIL.load(Ordering::Relaxed);
+        let pad = fake || cfg().pad_button.element_id().is_some_and(|id| pad_held(rt, id).held);
+        let pad_was = PAD_HELD.swap(pad, Ordering::Relaxed);
+        pad_fresh = fresh_press(pad, pad_was, false, true);
     }
+    if !tab_fresh && !pad_fresh {
+        return;
+    }
+    match blocked_why(rt, !tab_fresh && fake && PAD_FAKE_ANY_FOCUS.load(Ordering::Relaxed)) {
+        None => {
+            toggle(None);
+            let c = if pad_fresh { &PAD_TOGGLES } else { &TAB_TOGGLES };
+            c.fetch_add(1, Ordering::Relaxed);
+        }
+        Some(why) => {
+            IGNORED.fetch_add(1, Ordering::Relaxed);
+            *lock(&LAST_IGNORED) = Some(why);
+        }
+    }
+}
+
+static LAST_IGNORED: Mutex<Option<String>> = Mutex::new(None);
+
+/// What the pad read found: the button held on any pad, and how far the read got.
+#[derive(Default)]
+struct PadRead {
+    held: bool,
+    /// (Rewired player, joysticks it owns, (class, hardware name, has a gamepad template, button value) per joystick).
+    players: Vec<(i32, Option<usize>, Vec<(String, Option<String>, bool, Option<bool>)>)>,
+    error: Option<String>,
+}
+
+/// Method `name` with `argc` parameters on `class` or a parent, with a filter for overloads.
+unsafe fn find_method(rt: &Runtime, mut class: Ptr, name: &str, argc: u32, ok: impl Fn(Ptr) -> bool) -> Option<Ptr> {
+    while !class.is_null() {
+        if let Some(m) = rt.methods_named(class, name, argc).into_iter().find(|m| !(rt.api.il2cpp_method_is_generic)(*m) && ok(*m)) {
+            return Some(m);
+        }
+        class = (rt.api.il2cpp_class_get_parent)(class);
+    }
+    None
+}
+
+unsafe fn call(rt: &Runtime, obj: Ptr, name: &str, args: &mut [*mut c_void], ok: impl Fn(Ptr) -> bool) -> Option<Ptr> {
+    if obj.is_null() {
+        return None;
+    }
+    let m = find_method(rt, (rt.api.il2cpp_object_get_class)(obj), name, args.len() as u32, ok)?;
+    rt.invoke(m, obj, args).ok()
+}
+
+/// The items of a `List<T>`, a `ReadOnlyCollection<T>` or any list with `Count` / `Item`.
+unsafe fn list_of(rt: &Runtime, list: Ptr, max: usize) -> Option<Vec<Ptr>> {
+    if list.is_null() {
+        return None;
+    }
+    if let (Some(items), Some(n)) = (rt.get_field::<Ptr>(list, "_items"), rt.get_field::<i32>(list, "_size")) {
+        return Some(crate::rules::array_items(rt, items, (n.max(0) as usize).min(max)));
+    }
+    if let Some(inner) = rt.get_field::<Ptr>(list, "list").filter(|p| !p.is_null()) {
+        return list_of(rt, inner, max);
+    }
+    let n = rt.unbox::<i32>(call(rt, list, "get_Count", &mut [], |_| true)?)?;
+    let mut out = Vec::new();
+    for mut i in 0..n.clamp(0, max as i32) {
+        out.push(call(rt, list, "get_Item", &mut [&mut i as *mut i32 as *mut c_void], |_| true).unwrap_or(std::ptr::null_mut()));
+    }
+    Some(out)
+}
+
+/// Whether gamepad element `element` (a `GamepadTemplate` id) is held on a joystick that Rewired
+/// gave one of the game's two local input players (0 and 1: a couch game's two monarchs; one
+/// person in an online session). Pads no player owns (a second pad nobody joined with) never
+/// count. Each pad is read through its gamepad template, so the id means the same button on
+/// every pad Rewired knows; a joystick without that template (a wheel, an unknown device) is
+/// skipped.
+unsafe fn pad_held(rt: &Runtime, element: i32) -> PadRead {
+    let mut r = PadRead::default();
+    let Some(players) = rt.call_static("Rewired_Core.dll", "Rewired", "ReInput", "get_players", &mut []).ok().filter(|p| !p.is_null()) else {
+        r.error = Some("ReInput.players unreadable (Rewired not up)".into());
+        return r;
+    };
+    let Some(tmpl) = rt.class("Assembly-CSharp.dll", "Rewired", "GamepadTemplate").and_then(|k| rt.type_object(k)) else {
+        r.error = Some("Rewired.GamepadTemplate not found".into());
+        return r;
+    };
+    let int_arg = |m: Ptr| rt.param_type_name(m, 0) == "System.Int32";
+    for mut n in 0..2i32 {
+        let player = call(rt, players, "GetPlayer", &mut [&mut n as *mut i32 as *mut c_void], int_arg).filter(|p| !p.is_null());
+        let helper = player.and_then(|p| rt.get_field::<Ptr>(p, "controllers")).filter(|p| !p.is_null());
+        let pads = helper.and_then(|h| call(rt, h, "get_Joysticks", &mut [], |_| true)).and_then(|l| list_of(rt, l, 8));
+        let mut seen = Vec::new();
+        for pad in pads.iter().flatten().copied().filter(|p| !p.is_null()) {
+            let hw = call(rt, pad, "get_hardwareName", &mut [], |_| true).and_then(|s| rt.read_string(s));
+            let t = call(rt, pad, "GetTemplate", &mut [tmpl], |m| rt.param_type_name(m, 0) == "System.Type").filter(|p| !p.is_null());
+            let mut id = element;
+            let el = t.and_then(|t| call(rt, t, "GetElement", &mut [&mut id as *mut i32 as *mut c_void], int_arg)).filter(|p| !p.is_null());
+            // The button element implements IControllerTemplateButton explicitly; the same class
+            // has an axis `get_value` (a float), so the full name it is.
+            let v = el.and_then(|e| call(rt, e, "Rewired.IControllerTemplateButton.get_value", &mut [], |_| true)).and_then(|b| rt.unbox::<u8>(b)).map(|b| b != 0);
+            r.held |= v == Some(true);
+            seen.push((rt.class_name_of(pad), hw, t.is_some(), v));
+        }
+        r.players.push((n, pads.as_ref().map(|p| p.len()), seen));
+    }
+    r
+}
+
+unsafe fn pad_json(rt: &Runtime) -> Json {
+    let b = cfg().pad_button;
+    let mut j = Json::obj()
+        .with("button", b.name())
+        .with("held", PAD_HELD.load(Ordering::Relaxed))
+        .with("pad_toggles", PAD_TOGGLES.load(Ordering::Relaxed))
+        .with("tab_toggles", TAB_TOGGLES.load(Ordering::Relaxed))
+        .with("ignored", IGNORED.load(Ordering::Relaxed))
+        .with("last_ignored", lock(&LAST_IGNORED).clone())
+        .with("would_ignore_now", blocked_why(rt, false));
+    // The names the read needs, resolved from the classes alone (no pad needed).
+    let core = |c: &str| rt.class("Rewired_Core.dll", "Rewired", c);
+    let names = Json::obj()
+        .with("ReInput.get_players", core("ReInput").and_then(|k| rt.method(k, "get_players", 0)).is_some())
+        .with("Player.controllers", core("Player").and_then(|k| rt.field(k, "controllers")).is_some())
+        .with("Controller.GetTemplate(Type)", core("Controller").and_then(|k| find_method(rt, k, "GetTemplate", 1, |m| rt.param_type_name(m, 0) == "System.Type")).is_some())
+        .with("ControllerTemplate.GetElement(Int32)", core("ControllerTemplate").and_then(|k| find_method(rt, k, "GetElement", 1, |m| rt.param_type_name(m, 0) == "System.Int32")).is_some())
+        .with("GamepadTemplate", rt.class("Assembly-CSharp.dll", "Rewired", "GamepadTemplate").is_some());
+    j.set("names", names);
+    if let Some(id) = b.element_id() {
+        let r = pad_held(rt, id);
+        let players: Vec<Json> = r
+            .players
+            .iter()
+            .map(|(n, count, pads)| {
+                let pads: Vec<Json> = pads.iter().map(|(c, hw, t, v)| Json::obj().with("class", c.clone()).with("hardware", hw.clone()).with("gamepad_template", *t).with("value", *v)).collect();
+                Json::obj().with("player", *n).with("joysticks", count.map(|c| c as i64)).with("pads", pads)
+            })
+            .collect();
+        j.set("element", id);
+        j.set("held_now", r.held);
+        j.set("players", players);
+        j.set("error", r.error);
+    }
+    j
 }
 
 // ------------------------------------------------------------------ state
@@ -731,7 +976,7 @@ unsafe fn view_tick(rt: &Runtime) {
         let want: Vec<&'static str> = shown(s).into_iter().map(|(k, _)| k).collect();
         ensure_icons(rt, &want);
     }
-    let why = why.or_else(|| (!SHOWN.load(Ordering::Relaxed)).then(|| "waiting for Tab".to_string()));
+    let why = why.or_else(|| (!SHOWN.load(Ordering::Relaxed)).then(|| "waiting for Tab or the pad button".to_string()));
     match (&why, &snap) {
         (None, Some(s)) => {
             if overlay::ready(rt) {
@@ -772,7 +1017,7 @@ impl crate::mods::Mod for CounterMod {
     }
     unsafe fn on_tick(&self, rt: &Runtime) {
         let now = crate::win::tick_ms();
-        poll_tab();
+        poll_keys(rt);
         // Twice per frame (two pump hooks): the view at most every 100 ms, counts once a second.
         // 2c: a peer joined since the last send -> read and send now, not at the next second.
         let gen = crate::modnet::join_gen();
@@ -805,12 +1050,22 @@ impl crate::mods::Mod for CounterMod {
     }
     fn register_commands(&self) {
         crate::ctl::register(crate::ctl::Command { name: "state", main_thread: true, handler: cmd_state, help: "villager counter: counts per unit type (host / single player: read from the Kingdom sets now; co-op client: the host's latest counts, with their age), role, whether it is on screen and why not, icon sources, counts sent (host)" });
-        crate::ctl::register(crate::ctl::Command { name: "toggle", main_thread: false, handler: cmd_toggle, help: "{on?}: what pressing Tab does: shows or hides the villager counter" });
+        crate::ctl::register(crate::ctl::Command { name: "toggle", main_thread: false, handler: cmd_toggle, help: "{on?}: shows or hides the villager counter at once (no focus, menu or draft check)" });
+        crate::ctl::register(crate::ctl::Command { name: "pad", main_thread: true, handler: cmd_pad, help: "{press?: true, any_focus?: true}: the controller button for the counter: the button set, the Rewired names it needs, each local player's pads and the button's value now, toggles and ignored presses; press = the button reads as held for 150 ms, through the same fresh-press and menu/Mods screen/draft/focus checks as a real one (any_focus: all but the focus check, for rig windows that are never in front)" });
     }
 }
 
 fn cmd_toggle(req: &Json) -> Json {
     Json::obj().with("ok", true).with("on", toggle(req.bool("on")))
+}
+
+fn cmd_pad(req: &Json) -> Json {
+    let Some(s) = crate::shared() else { return Json::obj().with("ok", false).with("error", "runtime not up") };
+    if req.bool("press") == Some(true) {
+        PAD_FAKE_ANY_FOCUS.store(req.bool("any_focus") == Some(true), Ordering::Relaxed);
+        PAD_FAKE_UNTIL.store(crate::win::tick_ms() + 150, Ordering::Relaxed);
+    }
+    unsafe { pad_json(&s.rt).with("ok", true).with("shown", SHOWN.load(Ordering::Relaxed)) }
 }
 
 fn cmd_state(req: &Json) -> Json {
@@ -834,6 +1089,10 @@ fn cmd_state(req: &Json) -> Json {
             .with("sends", SENDS.load(Ordering::Relaxed))
             .with("visible", lock(&HIDDEN_WHY).is_none() && ON.load(Ordering::Acquire))
             .with("hidden_why", lock(&HIDDEN_WHY).clone())
+            .with("pad_button", cfg().pad_button.name())
+            .with("pad_toggles", PAD_TOGGLES.load(Ordering::Relaxed))
+            .with("tab_toggles", TAB_TOGGLES.load(Ordering::Relaxed))
+            .with("ignored_presses", IGNORED.load(Ordering::Relaxed))
             .with("icons", icons);
         // What is on screen comes from the last once-a-second read.
         if let Some(d) = lock(&SNAP).clone() {
@@ -957,6 +1216,36 @@ mod tests {
         assert!(!c.enabled);
         assert!(!c.apply("counter.enabled", &Value::Int(1)));
         assert!(!c.apply("counter.size", &Value::Int(1)));
+    }
+
+    #[test]
+    fn the_pad_button_is_view_unless_kmp_toml_names_another() {
+        use crate::config::Value;
+        let mut c = CounterConfig::default();
+        assert_eq!(c.pad_button, PadButton::View);
+        assert_eq!(c.pad_button.element_id(), Some(14), "GamepadTemplate.elementId_center1");
+        for (name, b, id) in [("none", PadButton::None, None), ("R3", PadButton::R3, Some(18)), ("left stick", PadButton::L3, Some(17)), ("Back", PadButton::View, Some(14)), ("share", PadButton::View, Some(14))] {
+            assert!(c.apply("counter.pad_button", &Value::Str(name.into())), "{name}");
+            assert_eq!((c.pad_button, c.pad_button.element_id()), (b, id), "{name}");
+            assert_eq!(PadButton::parse(b.name()), Some(b), "names round-trip");
+        }
+        // An unknown name or a wrong type is refused and the button stays as it was.
+        assert!(!c.apply("counter.pad_button", &Value::Str("start".into())), "Start opens the game's menu");
+        assert!(!c.apply("counter.pad_button", &Value::Str("a".into())), "A pays");
+        assert!(!c.apply("counter.pad_button", &Value::Bool(false)));
+        assert_eq!(c.pad_button, PadButton::View);
+    }
+
+    #[test]
+    fn a_press_counts_only_in_play_in_our_window() {
+        assert!(may_toggle(true, true, false, false));
+        assert!(!may_toggle(false, true, false, false), "another window has the focus");
+        assert!(!may_toggle(true, false, false, false), "loading screen or a menu");
+        assert!(!may_toggle(true, true, true, false), "the Mods screen");
+        assert!(!may_toggle(true, true, false, true), "a Coinfall draft holds the input");
+        // The pad uses the same fresh-press edge as Tab: a held button switches once.
+        assert!(fresh_press(true, false, false, true));
+        assert!(!fresh_press(true, true, false, true));
     }
 
     #[test]

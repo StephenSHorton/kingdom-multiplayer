@@ -45,8 +45,11 @@ stealer_per_extra_player = 0.0
 max_multiplier = 2.0
 
 [counter]
-# Villager counter: unit icons with their numbers. Tab shows it, Tab again hides it.
+# Villager counter: unit icons with their numbers. Tab shows it, Tab again hides it. On a
+# controller the View/Back button (Share on PlayStation) does the same.
 enabled = true
+# Controller button for the counter: "view", "l3" (left stick click), "r3" or "none".
+pad_button = "view"
 
 [offscreen]
 # Co-op: a small portrait at the screen edge for every player who is off screen.
