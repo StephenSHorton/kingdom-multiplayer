@@ -27,6 +27,16 @@ pub fn default_on(id: &str) -> bool {
     id != DIRECTOR && id != crate::coinfall::ID
 }
 
+/// Whether `[mods]` (`listed`) leaves mod `id` on. Coinfall brings the threat director with it
+/// (Stephen, 2026-12-12 item 11), also where the director is listed as off: its writs are paid for
+/// by the director's nights. Decided here and not by a required [`Dep`], which would skip Coinfall
+/// when the director is off; so the director loads as any mod that is on and counts in the
+/// handshake, and two players who both run Coinfall match whatever they wrote for the director.
+pub fn wanted(id: &str, listed: impl Fn(&str) -> Option<bool>) -> bool {
+    let on = |id: &str| listed(id).unwrap_or_else(|| default_on(id));
+    on(id) || (id == DIRECTOR && on(crate::coinfall::ID))
+}
+
 /// A dependency on another mod by id. A required one that is not loaded skips the mod.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dep {
@@ -238,6 +248,9 @@ pub unsafe fn load_all(cx: &LoadCx) {
         if !mods.iter().any(|m| m.id() == id) {
             warn!("kmp.toml [mods]: unknown mod id '{id}' (known: {})", mods.iter().map(|m| m.id()).collect::<Vec<_>>().join(", "));
         }
+    }
+    if cx.cfg.mod_enabled(crate::coinfall::ID) && cx.cfg.mods.get(DIRECTOR) != Some(&true) {
+        info!("mods: director turned on with coinfall (kmp.toml [mods] director: {})", cx.cfg.mods.get(DIRECTOR).map_or("not set".to_string(), |b| b.to_string()));
     }
     let r = load_in_order(mods, |id| cx.cfg.mod_enabled(id), |m| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.on_load(cx))).unwrap_or_else(|_| Err("panicked in on_load".into())));
     match r {
@@ -529,7 +542,15 @@ mod tests {
         let enabled: Vec<bool> = specs.iter().map(|s| c.mod_enabled(s.id)).collect();
         assert_eq!(enabled, [true, true, false, true, true, true, false, true, false], "the director and Coinfall are off unless listed");
         let c = Config::from_text("[mods]\ndirector = true\n");
-        assert!(c.mod_enabled(DIRECTOR));
+        assert!(c.mod_enabled(DIRECTOR) && !c.mod_enabled(crate::coinfall::ID), "the director alone stays possible");
+        // Coinfall brings the director, whatever is written for it: every such setup has the same
+        // mods on, so the join check sees one list.
+        let on = |text: &str| list().iter().map(|m| m.id()).filter(|id| Config::from_text(text).mod_enabled(id)).collect::<Vec<_>>();
+        let tied = on("[mods]\ncoinfall = true\n");
+        assert!(tied.contains(&DIRECTOR) && tied.contains(&crate::coinfall::ID));
+        assert_eq!(on("[mods]\ncoinfall = true\ndirector = false\n"), tied);
+        assert_eq!(on("[mods]\ncoinfall = true\ndirector = true\n"), tied);
+        assert!(!on("[mods]\ncoinfall = false\n").contains(&DIRECTOR));
         let c = Config::from_text("[mods]\nmultiplayer = false\n");
         let mp_disabled = |id: &str| (id == MULTIPLAYER && !c.mod_enabled(id)).then(|| "disabled".to_string());
         assert_eq!(skip_reason(&specs[1], c.mod_enabled(COOP_RULES), mp_disabled).as_deref(), Some("needs multiplayer (disabled)"));

@@ -38,7 +38,10 @@ pub struct PendingSnap {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
+    /// Seats, empty ones included.
     pub players: usize,
+    /// Seats with no player now.
+    pub absent: Vec<usize>,
     pub step: u8,
     pub rng: u64,
     pub island: u32,
@@ -55,6 +58,26 @@ pub struct Snapshot {
     pub screens: Vec<ScreenSnap>,
     pub pending: Vec<PendingSnap>,
     pub portal_destroyed: bool,
+}
+
+/// What one player takes along when they leave the session and gets back when they return
+/// ([`crate::engine::Reign::unseat`]): writs by id, so it can wait in the sidecar.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlayerSave {
+    /// (writ, seals), in pick order.
+    pub held: Vec<(String, u32)>,
+    pub banished: Vec<String>,
+    pub rerolls: u32,
+    /// Their unpicked personal screens (the owner named in them is the old seat).
+    pub screens: Vec<ScreenSnap>,
+    pub pending: Vec<PendingSnap>,
+}
+
+impl PlayerSave {
+    /// Nothing worth keeping.
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty() && self.banished.is_empty() && self.screens.is_empty() && self.pending.is_empty()
+    }
 }
 
 /// `crew` or `p<k>`.

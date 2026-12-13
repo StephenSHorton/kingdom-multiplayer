@@ -6,6 +6,12 @@
 //! unchanged and `coop-rules` stays the one applier of the player-count factor. Host or solo only:
 //! a co-op client never plans.
 //!
+//! **Tied to Coinfall** (Stephen, 2026-12-12 item 11): `[mods] coinfall = true` loads this mod too
+//! (`mods::wanted`), and a campaign that opted in to Coinfall is opted in here at the next poll,
+//! new or already running. Its tier is then Coinfall's step. In such a campaign `[director]
+//! enabled = false` is not used, opting out is refused, and the first plan waits until Coinfall has
+//! read the campaign, so no night is planned without its writs. Without Coinfall nothing changes.
+//!
 //! - D4 power readers: `P_army` from the counter mod's reader of the `Kingdom` sets (one reader),
 //!   `P_def` from `Kingdom._walls` / `_towers` levels and live ballistas and catapults. `P_card`
 //!   is Coinfall's (`coinfall::card_power`, 0 while it does not act); `P_steed` is 0 until
@@ -82,9 +88,11 @@ pub const DEFAULT_TEXT: &str = "\n[mods]\n\
 # The threat director (docs/design/DIFFICULTY.md). Off unless turned on here, and then it acts\n\
 # only in a campaign that opted in (opt_in_new below, or the ctl command director {set:{opt_in:true}}).\n\
 director = false\n\
-# Coinfall, the draft-a-writ mode (docs/design/AUGMENTS.md); settings under [coinfall].\n\
+# Coinfall, the draft-a-writ mode (docs/design/AUGMENTS.md); settings under [coinfall]. It turns the\n\
+# director on as well, in the same campaigns, whatever is written above.\n\
 coinfall = false\n\
 \n[director]\n\
+# Not used in a campaign that plays Coinfall: the director always runs there.\n\
 enabled = true\n\
 opt_in_new = false\n\
 # 0 Dusk .. 5 Last Light; locked for a campaign once it opted in.\n\
@@ -1868,7 +1876,7 @@ unsafe fn poll(rt: &Runtime) {
     }
     NEXT_POLL.store(now + 500, Ordering::Release);
     let s = settings();
-    if !s.enabled {
+    if !s.enabled && !crate::coinfall::tied_now() {
         undo_very_hard(Some(rt), "director disabled");
         return set_inactive("[director] enabled = false");
     }
@@ -1949,7 +1957,9 @@ unsafe fn poll(rt: &Runtime) {
                     Some(Campaign { opted_in: false, ..new_campaign(&key, &s, s.tier) })
                 }
                 Err(e) => {
-                    error!("director: campaign {key}: sidecar unreadable: {e}; staying off for this campaign");
+                    // Coinfall may opt the campaign in again and write a new file: keep what is there.
+                    let kept = crate::sidecar::path(ID, &key).ok().and_then(|p| std::fs::copy(&p, p.with_extension("json.bad")).ok()).is_some();
+                    error!("director: campaign {key}: sidecar unreadable: {e}; staying off for this campaign unless Coinfall plays in it (a copy kept as .json.bad: {kept})");
                     Some(Campaign { opted_in: false, ..new_campaign(&key, &s, s.tier) })
                 }
             };
@@ -1968,17 +1978,28 @@ unsafe fn poll(rt: &Runtime) {
             c.reign = reign_no;
             c.last_n = 0;
             c.snap = None;
+            // The lagged power measure still holds the lost reign's writs and army: the heir starts
+            // with none of them, and must not be billed for them.
+            c.ema = Ema::default();
             c.dirty = true;
             st.plan = None;
         }
     });
+    let tie = crate::coinfall::tie(&key);
+    if tie == crate::coinfall::Tie::On {
+        with_state(|st| opt_in_with_coinfall(st, &s, reign_no));
+    }
     let opted = with_state(|st| st.camp.as_ref().map(|c| c.opted_in).unwrap_or(false));
+    if !s.enabled && tie != crate::coinfall::Tie::On {
+        undo_very_hard(Some(rt), "director disabled");
+        return set_inactive("[director] enabled = false");
+    }
     if !opted {
         undo_very_hard(Some(rt), "campaign not opted in");
         return set_inactive("campaign not opted in");
     }
     if !ACTIVE.swap(true, Ordering::AcqRel) {
-        info!("director: active for campaign {key}");
+        info!("director: active for campaign {key}{}", if s.enabled { "" } else { " ([director] enabled = false is not used: Coinfall is on in this campaign)" });
     }
     with_state(|st| st.why.clear());
     if s.very_hard {
@@ -2007,7 +2028,7 @@ unsafe fn poll(rt: &Runtime) {
     });
     // Dawn: a new reign day with the clock running.
     let due = with_state(|st| st.camp.as_ref().map(|c| reign > c.last_n && reign >= 1).unwrap_or(false) && st.plan.as_ref().map(|p| p.n != reign).unwrap_or(true));
-    if due && call_bool(rt, d, "get_playing") == Some(true) {
+    if due && tie != crate::coinfall::Tie::Unknown && call_bool(rt, d, "get_playing") == Some(true) {
         match plan_now(rt, reign, "dawn") {
             Ok(()) => {}
             Err(e) => {
@@ -2020,6 +2041,24 @@ unsafe fn poll(rt: &Runtime) {
             }
         }
     }
+}
+
+/// Decision 11: the campaign plays Coinfall, so it plays with the director. A campaign the director
+/// ran before keeps its tier, rhythm and bank; one it never ran starts at `[director] tier`, or at
+/// Dusk if that tier is locked.
+fn tied_campaign(c: &Campaign, st: &State, s: &Settings, reign_no: i32) -> Campaign {
+    if c.last_n > 0 {
+        return Campaign { opted_in: true, ..c.clone() };
+    }
+    let tier = pick_tier(st, s, s.tier).unwrap_or(TierId::Dusk);
+    Campaign { reign: reign_no, land: c.land, ..new_campaign(&c.key, s, tier) }
+}
+
+fn opt_in_with_coinfall(st: &mut State, s: &Settings, reign_no: i32) {
+    let Some(mut c) = st.camp.as_ref().filter(|c| !c.opted_in).map(|c| tied_campaign(c, st, s, reign_no)) else { return };
+    flush_now(&mut c, "opt-in with Coinfall");
+    info!("director: campaign {} opted in at {} because it plays Coinfall", c.key, c.tier.name());
+    st.camp = Some(c);
 }
 
 #[allow(non_snake_case)]
@@ -2128,6 +2167,8 @@ fn plan_json(p: &Frozen) -> Json {
         .with("wave_name", p.wave_name.clone())
 }
 
+const TIED: &str = "this campaign plays Coinfall, and the director comes with it: opt out of Coinfall first (coinfall {set:{opt_in:false}})";
+
 fn cmd_director(req: &Json) -> Json {
     let Some(sh) = crate::shared() else { return fail("failed", "runtime not up") };
     let rt = &sh.rt;
@@ -2138,6 +2179,9 @@ fn cmd_director(req: &Json) -> Json {
             match k.as_str() {
                 "opt_in" => {
                     let want = matches!(v, Json::Bool(true));
+                    if !want && crate::coinfall::tied_now() {
+                        return fail("not_supported", TIED);
+                    }
                     let r = with_state(|st| -> Result<(), String> {
                         if !unsafe { has_authority(rt) } {
                             return Err("not_host: only the host or a solo game opts a campaign in".into());
@@ -2187,6 +2231,9 @@ fn cmd_director(req: &Json) -> Json {
                     changed.push("tier".into());
                 }
                 key => {
+                    if key == "enabled" && matches!(v, Json::Bool(false)) && crate::coinfall::tied_now() {
+                        return fail("not_supported", TIED);
+                    }
                     let Some(val) = to_value(v) else { return fail("bad_args", format!("bad value for {key}")) };
                     if !s.apply(key, &val) {
                         return fail("bad_args", format!("unknown or bad key {key}"));
@@ -2461,6 +2508,22 @@ mod tests {
         for m in [crate::mods::MULTIPLAYER, crate::mods::COOP_RULES, crate::mods::RIDERS, crate::mods::COUNTER] {
             assert!(c.mod_enabled(m), "{m} stays on");
         }
+    }
+
+    #[test]
+    fn a_coinfall_campaign_opts_the_director_in() {
+        let st = State::default();
+        let off = Campaign { opted_in: false, land: Some(2), ..new_campaign("kx", &Settings::default(), TierId::Dusk) };
+        // Never ran: `[director] tier`, or Dusk while that tier is locked.
+        let s = Settings { tier: TierId::Blackwater, ..Settings::default() };
+        let c = tied_campaign(&off, &st, &s, 3);
+        assert_eq!((c.opted_in, c.tier, c.reign, c.land, c.last_n), (true, TierId::Dusk, 3, Some(2), 0));
+        let c = tied_campaign(&off, &st, &Settings { force_tier: true, ..s.clone() }, 3);
+        assert_eq!(c.tier, TierId::Blackwater);
+        // Ran before and was opted out: it goes on where it stopped, tier included.
+        let ran = Campaign { last_n: 12, tier: TierId::Gloam, seed: 77, ..off };
+        let c = tied_campaign(&ran, &st, &s, 3);
+        assert_eq!((c.opted_in, c.tier, c.last_n, c.seed), (true, TierId::Gloam, 12, 77));
     }
 
     #[test]

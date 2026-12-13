@@ -41,12 +41,19 @@
 //! - A crew banish takes a kingdom or all-scope writ out of the kingdom pool for every screen
 //!   (players' Crown screens included); a player's banish covers only that player's screens.
 //! - No Greedmark on an opening screen, from a gamble either.
+//! - Co-op seats: `Owner::Player(k)` is seat k (the session's slot). A seat whose player left is
+//!   empty ([`Reign::unseat`] hands out everything that was theirs) and counts for nothing: no
+//!   screens, no share of a payout, no place in the carry guard's mean. The unique writs a player
+//!   took along stay taken, so nobody finds a second copy and a return never makes two.
+//! - A new draft waits while the crew screen is unpicked, or while every player still has a
+//!   personal screen to pick ([`Reign::draft_waits`]): one idle player never stops the others'
+//!   drafts. An idle player's screens pile up to [`MAX_WAITING`], then no more are added.
 
 use crate::card::{Action, Card, Effect, Event, GateCond, Scope, Tag, Tier, Who};
 pub use crate::card::{Condition, Deity, DirectorEvent};
 use crate::rng::Rng;
 use crate::rules::{self, Branch, Rules, Seq, Step};
-use crate::snapshot::{HeldSnap, PendingSnap, ScreenSnap, Snapshot};
+use crate::snapshot::{HeldSnap, PendingSnap, PlayerSave, ScreenSnap, Snapshot};
 use std::collections::BTreeSet;
 
 pub type CardIx = usize;
@@ -176,8 +183,13 @@ pub struct PickResult {
     pub redrawn: Vec<(u32, usize)>,
 }
 
+/// Unpicked personal screens one player may have waiting.
+pub const MAX_WAITING: usize = 12;
+
 #[derive(Clone, Debug, Default)]
 struct PlayerState {
+    /// Nobody plays this seat now.
+    absent: bool,
     /// Distinct writs held, in pick order.
     hand: Vec<CardIx>,
     /// Seals per held writ.
@@ -274,6 +286,7 @@ impl Reign {
         held.extend(self.parked.iter().cloned());
         Snapshot {
             players: self.players.len(),
+            absent: (0..self.players.len()).filter(|p| self.players[*p].absent).collect(),
             step: self.step as u8,
             rng: self.rng.state(),
             island: self.island,
@@ -318,6 +331,9 @@ impl Reign {
         let players = s.players.clamp(1, 64);
         let mut r = Reign::new(cards, players, Step::from_index(s.step).unwrap_or(Step::Dusk), 0, rules);
         let known = |o: Owner| !matches!(o, Owner::Player(p) if p >= players);
+        for p in s.absent.iter().filter(|p| **p < players) {
+            r.players[*p].absent = true;
+        }
         r.rng = Rng::from_state(s.rng);
         r.island = s.island;
         r.island_draft = s.island_draft;
@@ -362,29 +378,127 @@ impl Reign {
             r.pending.push(Pending { event: p.event, condition: p.condition, who: p.who, waive_gates: p.waive_gates, owner: p.owner });
         }
         for x in s.screens.iter().filter(|x| known(x.owner)) {
-            let mut sc = Screen {
-                id: x.id,
-                owner: x.owner,
-                tier: x.tier,
-                offers: x.offers.iter().filter_map(|(id, k)| r.index_of(id).map(|card| Offer { card, kind: *k })).collect(),
-                greedmark: x.greedmark.as_ref().and_then(|g| r.index_of(g)),
-                opening: x.opening,
-                bonus: x.bonus,
-                waive_gates: x.waive_gates,
-                draft: x.draft,
-                size: x.size.clamp(1, 8),
-                seen: x.seen.iter().filter_map(|i| r.index_of(i)).collect(),
-            };
-            while sc.offers.len() < x.offers.len().min(sc.size) {
-                let on: Vec<CardIx> = sc.offers.iter().map(|o| o.card).collect();
-                let Some(o) = r.draw_slot(&sc, SlotKind::Pulled, &on) else { break };
-                sc.seen.insert(o.card);
-                sc.offers.push(o);
-            }
-            r.next_id = r.next_id.max(x.id + 1);
-            r.screens.push(sc);
+            r.restore_screen(x);
         }
         r
+    }
+
+    /// An open screen back from its snapshot; slots whose writ this pack lacks are drawn again.
+    fn restore_screen(&mut self, x: &ScreenSnap) {
+        let mut sc = Screen {
+            id: x.id,
+            owner: x.owner,
+            tier: x.tier,
+            offers: x.offers.iter().filter_map(|(id, k)| self.index_of(id).map(|card| Offer { card, kind: *k })).collect(),
+            greedmark: x.greedmark.as_ref().and_then(|g| self.index_of(g)),
+            opening: x.opening,
+            bonus: x.bonus,
+            waive_gates: x.waive_gates,
+            draft: x.draft,
+            size: x.size.clamp(1, 8),
+            seen: x.seen.iter().filter_map(|i| self.index_of(i)).collect(),
+        };
+        while sc.offers.len() < x.offers.len().min(sc.size) {
+            let on: Vec<CardIx> = sc.offers.iter().map(|o| o.card).collect();
+            let Some(o) = self.draw_slot(&sc, SlotKind::Pulled, &on) else { break };
+            sc.seen.insert(o.card);
+            sc.offers.push(o);
+        }
+        self.next_id = self.next_id.max(x.id.saturating_add(1));
+        self.screens.push(sc);
+    }
+
+    // ------------------------------------------------------------ seats
+
+    /// Seats, empty ones included.
+    pub fn seats(&self) -> usize {
+        self.players.len()
+    }
+    pub fn is_present(&self, p: usize) -> bool {
+        self.players.get(p).is_some_and(|x| !x.absent)
+    }
+    /// The seats somebody plays, in order.
+    pub fn present(&self) -> Vec<usize> {
+        (0..self.players.len()).filter(|p| self.is_present(*p)).collect()
+    }
+
+    /// A player sits down at seat `p` (empty now), with what they left with, or with nothing.
+    pub fn seat(&mut self, p: usize, saved: Option<&PlayerSave>) {
+        while self.players.len() <= p {
+            self.players.push(PlayerState { absent: true, ..PlayerState::default() });
+        }
+        self.players[p] = PlayerState::default();
+        let owner = Owner::Player(p);
+        self.parked.retain(|h| h.owner != owner);
+        self.screens.retain(|s| s.owner != owner);
+        self.pending.retain(|x| x.owner != owner);
+        let Some(s) = saved else { return };
+        for (id, seals) in s.held.iter().filter(|h| h.1 > 0) {
+            let Some(c) = self.index_of(id) else {
+                self.parked.push(HeldSnap { owner, id: id.clone(), seals: *seals });
+                continue;
+            };
+            let n = (*seals).min(self.cards[c].seals.max().unwrap_or(u32::MAX));
+            if self.players[p].seals.insert(c, n).is_none() {
+                self.players[p].hand.push(c);
+            }
+            self.held_ever.insert(c);
+        }
+        self.players[p].banished = s.banished.iter().filter_map(|i| self.index_of(i)).collect();
+        self.players[p].rerolls_used = s.rerolls;
+        for x in s.pending.iter() {
+            self.pending.push(Pending { event: x.event, condition: x.condition, who: x.who, waive_gates: x.waive_gates, owner });
+        }
+        for x in &s.screens {
+            self.restore_screen(&ScreenSnap { owner, ..x.clone() });
+        }
+        // While they were away another player may have taken what their screens still show.
+        self.redraw_unofferable();
+    }
+
+    /// The player at seat `p` leaves: everything that is theirs comes out, the seat stays empty.
+    pub fn unseat(&mut self, p: usize) -> PlayerSave {
+        if !self.is_present(p) {
+            return PlayerSave::default();
+        }
+        let owner = Owner::Player(p);
+        let s = self.snapshot();
+        let mine = |v: Vec<HeldSnap>| v.into_iter().filter(|h| h.owner == owner).map(|h| (h.id, h.seals)).collect();
+        let out = PlayerSave {
+            held: mine(s.held),
+            banished: s.banished.into_iter().filter(|b| b.0 == owner).map(|b| b.1).collect(),
+            rerolls: self.players[p].rerolls_used,
+            screens: s.screens.into_iter().filter(|x| x.owner == owner).collect(),
+            pending: s.pending.into_iter().filter(|x| x.owner == owner).collect(),
+        };
+        self.players[p] = PlayerState { absent: true, ..PlayerState::default() };
+        self.parked.retain(|h| h.owner != owner);
+        self.screens.retain(|x| x.owner != owner);
+        self.pending.retain(|x| x.owner != owner);
+        out
+    }
+
+    /// Drops empty seats past the last player (the solo form the sidecar keeps).
+    pub fn trim_seats(&mut self) {
+        while self.players.len() > 1 && self.players.last().is_some_and(|p| p.absent) {
+            self.players.pop();
+        }
+    }
+
+    /// Marks writs as taken: players who are away hold them.
+    pub fn reserve<'a>(&mut self, ids: impl IntoIterator<Item = &'a str>) {
+        for id in ids {
+            if let Some(c) = self.index_of(id) {
+                self.held_ever.insert(c);
+            }
+        }
+    }
+
+    /// Whether an owed draft must wait: the crew screen is unpicked, or every player still has a
+    /// personal screen. With one player that is any open screen.
+    pub fn draft_waits(&self) -> bool {
+        let open = |o: Owner| self.screens.iter().any(|s| s.owner == o);
+        open(Owner::Crew) || self.present().into_iter().all(|p| open(Owner::Player(p)))
     }
 
     /// A holder's writs (pick order) and their seals.
@@ -432,11 +546,12 @@ impl Reign {
     pub fn index_of(&self, id: &str) -> Option<CardIx> {
         self.cards.iter().position(|c| c.id == id)
     }
+    /// Players here now (empty seats left out).
     pub fn players(&self) -> usize {
-        self.players.len()
+        self.players.iter().filter(|p| !p.absent).count()
     }
     pub fn solo(&self) -> bool {
-        self.players.len() == 1
+        self.players() == 1
     }
     pub fn island(&self) -> u32 {
         self.island
@@ -557,11 +672,11 @@ impl Reign {
         cards + self.threshold_weight(self.threshold(self.player_count(p, crate::card::Banner::Saddle)))
     }
     /// The draft's share of the director's power measure, `P_card`: kingdom weight in full
-    /// plus each player's personal weight clipped at `carry_guard` × the crew mean.
+    /// (once, whatever the crew's size) plus each present player's personal weight clipped at
+    /// `carry_guard` × the crew mean.
     pub fn p_card(&self) -> f64 {
-        let n = self.players.len() as f64;
-        let personal: Vec<f64> = (0..self.players.len()).map(|p| self.personal_weight(p) as f64).collect();
-        let mean = personal.iter().sum::<f64>() / n;
+        let personal: Vec<f64> = self.present().into_iter().map(|p| self.personal_weight(p) as f64).collect();
+        let mean = personal.iter().sum::<f64>() / personal.len().max(1) as f64;
         let clip = self.rules.carry_guard * mean;
         self.kingdom_weight() as f64 + personal.iter().map(|w| w.min(clip)).sum::<f64>()
     }
@@ -645,7 +760,8 @@ impl Reign {
         let crown_u = self.rng.f64();
         let crown_p = rules::crown_chance(self.island);
         let draft = self.draft_no;
-        let mut owners: Vec<Owner> = (0..self.players.len()).map(Owner::Player).collect();
+        let waiting = |p: &usize| self.screens.iter().filter(|s| s.owner == Owner::Player(*p)).count();
+        let mut owners: Vec<Owner> = self.present().into_iter().filter(|p| waiting(p) < MAX_WAITING).map(Owner::Player).collect();
         owners.push(Owner::Crew);
         let mut ids = Vec::new();
         let mut any_crown = false;
@@ -672,7 +788,7 @@ impl Reign {
     /// without it a screen with no eligible Crown fills with Gems (then Coppers).
     fn open_bonus(&mut self, who: Who, owner: Owner, waive: bool) -> Vec<u32> {
         let owners: Vec<Owner> = match who {
-            Who::Everyone => (0..self.players.len()).map(Owner::Player).collect(),
+            Who::Everyone => self.present().into_iter().map(Owner::Player).collect(),
             Who::Crew => vec![Owner::Crew],
             Who::Picker => vec![owner],
         };
@@ -858,7 +974,7 @@ impl Reign {
             // A kingdom or all-scope writ reaches every monarch: an all-scope writ on a steed
             // group (Smooth Roads) shares that group with each player's own writs. Its seal is
             // live while any one player's view of a group still has room.
-            Owner::Crew => (0..self.players.len()).any(|p| self.seal_room(c, &writes, Some(p))),
+            Owner::Crew => self.present().into_iter().any(|p| self.seal_room(c, &writes, Some(p))),
         }
     }
 
@@ -949,7 +1065,7 @@ impl Reign {
         }
         let views: Vec<Option<usize>> = match holder {
             Owner::Player(p) => vec![Some(p)],
-            Owner::Crew => (0..self.players.len()).map(Some).collect(),
+            Owner::Crew => self.present().into_iter().map(Some).collect(),
         };
         let writes = card.all_writes();
         let mut share = 0.0;
@@ -1029,7 +1145,7 @@ impl Reign {
             if let Effect::OnEvent(o) = e {
                 if let Action::OpenScreen { tier: Tier::Crown, who, waive_gates } = &o.action {
                     let targets: Vec<Owner> = match who {
-                        Who::Everyone => (0..self.players.len()).map(Owner::Player).collect(),
+                        Who::Everyone => self.present().into_iter().map(Owner::Player).collect(),
                         Who::Crew => vec![Owner::Crew],
                         Who::Picker => vec![owner],
                     };
@@ -2134,6 +2250,79 @@ mod tests {
             assert_eq!(r.skip(id).unwrap(), coins);
             assert_eq!(r.skip(id), Err(ActError::NoScreen));
         }
+    }
+
+    /// A player leaves with their hand and open screens, someone else takes the seat with
+    /// nothing, and the first player gets it all back at another seat.
+    #[test]
+    fn a_seat_changes_hands_but_a_hand_does_not() {
+        let mut r = Reign::new(launch(), 2, Step::Dusk, 5, Rules::default());
+        r.start_island();
+        r.open_draft();
+        let unique = r.cards().iter().position(|c| c.seals.is_unique() && c.scope == Scope::Personal && c.tier == Tier::Copper).unwrap();
+        r.grant(Owner::Player(1), unique).unwrap();
+        let open: Vec<u32> = r.screens().iter().filter(|s| s.owner == Owner::Player(1)).map(|s| s.id).collect();
+        let before = (r.p_card(), r.kingdom_weight());
+        let s = r.unseat(1);
+        assert_eq!((s.held.len(), s.screens.len(), r.players(), r.seats()), (1, open.len(), 1, 2));
+        assert!(r.solo() && r.hand(1).is_empty() && !r.screens().iter().any(|s| s.owner == Owner::Player(1)));
+        assert_eq!(r.p_card(), before.1 as f64, "nobody's hand is left to weigh");
+        assert!(!r.offerable(Owner::Player(0), unique), "a writ taken along stays taken");
+        assert_eq!(r.unseat(1), PlayerSave::default(), "an empty seat gives nothing twice");
+        // A stranger at the same seat starts empty, the owner comes back at seat 2.
+        r.seat(1, None);
+        assert!(r.hand(1).is_empty() && r.personal_weight(1) == 0);
+        r.seat(2, Some(&s));
+        assert_eq!((r.players(), r.hand(2), r.seals(Owner::Player(2), unique)), (3, &[unique][..], 1));
+        let back: Vec<u32> = r.screens().iter().filter(|s| s.owner == Owner::Player(2)).map(|s| s.id).collect();
+        assert_eq!(back, open);
+        // Snapshots keep empty seats; the solo form drops them.
+        r.unseat(1);
+        let again = Reign::restore(r.cards().to_vec(), r.rules.clone(), &r.snapshot());
+        assert_eq!((again.snapshot(), again.present()), (r.snapshot(), vec![0, 2]));
+        r.unseat(2);
+        r.trim_seats();
+        assert_eq!((r.seats(), r.snapshot().absent.len()), (1, 0));
+        // A pack that lost a writ parks it for its holder and gives it back.
+        let fewer: Vec<Card> = r.cards().iter().filter(|c| c.id != s.held[0].0).cloned().collect();
+        let mut f = Reign::new(fewer, 1, Step::Dusk, 1, Rules::default());
+        f.seat(1, Some(&s));
+        assert_eq!((f.parked().len(), f.unseat(1).held), (1, s.held.clone()));
+        assert!(f.parked().is_empty());
+    }
+
+    /// An empty seat draws no screens and takes no share, and an idle player stops nobody.
+    #[test]
+    fn empty_seats_and_idle_players_hold_nothing_up() {
+        let mut r = Reign::new(launch(), 3, Step::Dusk, 8, Rules::default());
+        r.start_island();
+        r.unseat(1);
+        let owners = |r: &Reign| r.screens().iter().map(|s| s.owner).collect::<Vec<_>>();
+        r.open_draft();
+        assert_eq!(owners(&r), [Owner::Player(0), Owner::Player(2), Owner::Crew]);
+        let take = |r: &mut Reign, o: Owner| {
+            let id = r.screens().iter().find(|s| s.owner == o).unwrap().id;
+            r.pick(id, Choice::Offer(0)).unwrap();
+        };
+        take(&mut r, Owner::Player(0));
+        assert!(r.draft_waits(), "the crew screen is open");
+        take(&mut r, Owner::Crew);
+        assert!(!r.draft_waits(), "player 2 is idle, player 0 is not");
+        for _ in 0..20 {
+            r.open_draft();
+            take(&mut r, Owner::Player(0));
+            take(&mut r, Owner::Crew);
+        }
+        assert_eq!(owners(&r), vec![Owner::Player(2); MAX_WAITING]);
+        // One player: any open screen waits, as it always did.
+        let mut r = Reign::new(launch(), 1, Step::Dusk, 8, Rules::default());
+        r.start_island();
+        assert!(!r.draft_waits());
+        r.open_draft();
+        take(&mut r, Owner::Crew);
+        assert!(r.draft_waits());
+        take(&mut r, Owner::Player(0));
+        assert!(!r.draft_waits());
     }
 
     #[test]

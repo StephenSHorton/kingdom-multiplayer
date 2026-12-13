@@ -21,6 +21,6 @@ These answer the open questions in ECOSYSTEM.md §5 and settle a few rules for s
 ## After wave 6 (Stephen, 12-12)
 9. **Display-only mods count toward the join check too** ("Refuse them too").
 10. **Chain-gun rounds stop at our own intact walls.** That is the gun's weakness; keep it.
-11. **Coinfall and the threat director are tied together.** Turning Coinfall on turns the director on as well, in the same campaigns. The director can still run without Coinfall. Not built yet.
-12. **A lost crown ends the run for everyone, so the writs end with it.** "Kept for the rest of the playthrough" (item 7) means this run. The next reign starts with no writs and the director's night counter at the start, as built.
+11. **Coinfall and the threat director are tied together.** Turning Coinfall on turns the director on as well, in the same campaigns. The director can still run without Coinfall. Built (AUGMENTS §2.8).
+12. **A lost crown ends the run for everyone, so the writs end with it.** "Kept for the rest of the playthrough" (item 7) means this run. The next reign starts with no writs and the director's night counter at the start, as built, for every player in a session (AUGMENTS §5.4).
 13. **The chain-gun weapon and bullet art is approved.**

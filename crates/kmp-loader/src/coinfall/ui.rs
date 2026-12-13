@@ -28,6 +28,10 @@ const CARD_H: i32 = 130;
 /// An action's panel: the panel sprite's own borders (10 + 8) around one line of text.
 const ACTION_H: i32 = 24;
 const GAP: i32 = 4;
+/// The room for a card's picture: the tallest one on the row, between these. A steed taller than
+/// that (or wider than the card) is shown by the crown instead, never scaled.
+const ICON_H: i32 = 34;
+const ICON_MAX_H: i32 = 46;
 /// Coins that fill while the pay key is held on a choice.
 pub const HOLD_COINS: usize = 3;
 
@@ -49,6 +53,8 @@ pub struct CardView {
     pub name: String,
     pub text: String,
     pub foot: String,
+    /// A line of its own above the foot (the crew's votes); empty = none.
+    pub votes: String,
     pub tint: Tint,
     pub banner: Option<Banner>,
 }
@@ -376,19 +382,25 @@ unsafe fn fill(rt: &Runtime, k: &Kit, v: &View, root: Ptr, b: &mut Built) -> Res
     // The row's top: a third of the way down the upper half, clear of the riders below.
     let top = -k.canvas.1 / 2 + 28;
     text(rt, k, "title", root, &v.title, k.big, v.title_tint, -k.canvas.0 / 2, top - 21, k.canvas.0, 18)?;
+    let fits = |i: &(Ptr, i32, i32)| i.1 <= w - 16 && i.2 <= ICON_MAX_H;
+    let icons: Vec<_> = v.cards.iter().map(|c| icon(rt, c.banner).filter(fits).or_else(|| icon(rt, None))).collect();
+    // One height for the whole row, so the names stay on one line and no picture reaches into them.
+    let icon_h = icons.iter().flatten().map(|i| i.2).max().unwrap_or(0).max(ICON_H);
     for (i, c) in v.cards.iter().enumerate() {
         let x = -row / 2 + i as i32 * (w + GAP);
         let (_, tr, _) = node(rt, k, &format!("card {i}"), root, None, x, top, w, CARD_H)?;
         b.spots.push((hold(rt, tr), x, top, w));
         image(rt, k, "panel", tr, k.panel, true, 0, 0, w, CARD_H)?;
         let mut y = 8;
-        if let Some((s, iw, ih)) = icon(rt, c.banner) {
-            let h = 34;
-            image(rt, k, "banner", tr, s, false, (w - iw) / 2, y + (h - ih).max(0), iw, ih)?;
-            y += h + 3;
+        if let Some((s, iw, ih)) = icons[i] {
+            image(rt, k, "banner", tr, s, false, (w - iw) / 2, y + icon_h - ih, iw, ih)?;
+            y += icon_h + 3;
         }
         y += text(rt, k, "name", tr, &c.name, k.small, c.tint, 8, y, w - 16, 10)? + 3;
         text(rt, k, "text", tr, &c.text, k.small, Tint::Plain, 8, y, w - 16, 40)?;
+        if !c.votes.is_empty() {
+            text(rt, k, "votes", tr, &c.votes, k.small, Tint::Gold, 8, CARD_H - 28, w - 16, 10)?;
+        }
         text(rt, k, "foot", tr, &c.foot, k.small, Tint::Dim, 8, CARD_H - 18, w - 16, 10)?;
     }
     let y = top + CARD_H + GAP;

@@ -11,9 +11,10 @@
 //! threshold or rank bonus of §3.11 needs one of those, this module uses the bonus named beside
 //! it below, so that every point of Banner weight and every spilled seal buys something real.
 
-use crate::card::{cap_group, contribution, Action, Banner, CapGroup, CapPer, Card, Currency, Effect, Event, FarmTarget, FieldOp, FieldValue, FieldWrite, Tier};
+use crate::card::{cap_group, contribution, Action, Banner, CapGroup, CapPer, Card, Currency, Effect, Event, FarmTarget, FieldOp, FieldTable, FieldValue, FieldWrite, Side, Tier};
 use crate::engine::{CardIx, Owner, Reign, Threshold};
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 /// The moment, for windows ("under a blood moon", "by night").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -182,14 +183,32 @@ pub fn ranks(r: &Reign, p: usize, b: Banner) -> u32 {
     r.rank(Owner::Crew, b) + r.rank(Owner::Player(p), b)
 }
 
+/// Whether a field is written by the machine of the monarch it belongs to (a steed, a purse, an
+/// item of power). Everything else is the host's.
+pub fn owner_side(class: &str, field: &str) -> bool {
+    static T: OnceLock<FieldTable> = OnceLock::new();
+    T.get_or_init(FieldTable::builtin).get(class, field).is_some_and(|f| f.side == Side::Owner)
+}
+
 /// The Crown's Edge: ranks whose own bonus is not wired yet (Saddle's is an area around the
 /// monarch, Camp's a free recruit) give their step here, realm-wide.
 pub fn edge_ranks(r: &Reign, p: usize) -> u32 {
     ranks(r, p, Banner::Saddle) + ranks(r, p, Banner::Camp)
 }
 
-/// Every field the reign changes now, for the kingdom and monarch `p`.
+/// The fields monarch `p`'s own machine writes for them: their steed, purse and item of power,
+/// from the kingdom's writs and their own. All a co-op client ever applies.
+pub fn owner_plans(r: &Reign, p: usize, now: Now) -> Vec<FieldPlan> {
+    field_plans(r, p, now).into_iter().filter(|f| owner_side(&f.class, &f.field)).collect()
+}
+
+/// Every field the machine of monarch `p` would change if it ran the world: the kingdom's (from
+/// the kingdom's writs, every present player's area writs and everyone's Banner ranks, each
+/// counted once) and `p`'s own (from the kingdom's writs and `p`'s). On the host `p` is the host.
 pub fn field_plans(r: &Reign, p: usize, now: Now) -> Vec<FieldPlan> {
+    let crew = r.present();
+    let all_ranks = |b: Banner| r.rank(Owner::Crew, b) + crew.iter().map(|q| r.rank(Owner::Player(*q), b)).sum::<u32>();
+    let others = crew.iter().filter(|q| **q != p).flat_map(|q| r.hand(*q).iter().map(move |c| (Owner::Player(*q), *c, r.seals(Owner::Player(*q), *c))));
     let mut m: BTreeMap<(String, String), FieldPlan> = BTreeMap::new();
     fn at<'a>(m: &'a mut BTreeMap<(String, String), FieldPlan>, class: &str, field: &str, from: &str) -> &'a mut FieldPlan {
         let f = m.entry((class.into(), field.into())).or_insert_with(|| FieldPlan::new(class, field));
@@ -199,9 +218,13 @@ pub fn field_plans(r: &Reign, p: usize, now: Now) -> Vec<FieldPlan> {
         f
     }
     let mut groups: BTreeMap<(String, String), &'static CapGroup> = BTreeMap::new();
-    for (_, c, seals) in held(r, p) {
+    for (o, c, seals) in held(r, p).into_iter().chain(others) {
         let card = r.card(c);
         for w in live_writes(card, now) {
+            // Another monarch's steed and purse are theirs to change.
+            if !matches!(o, Owner::Crew) && o != Owner::Player(p) && owner_side(&w.class, &w.field) {
+                continue;
+            }
             let f = at(&mut m, &w.class, &w.field, &card.id);
             match w.op {
                 FieldOp::Set => {
@@ -287,11 +310,11 @@ pub fn field_plans(r: &Reign, p: usize, now: Now) -> Vec<FieldPlan> {
             at(&mut m, class, field, from).edge += x;
         }
     };
-    edge("Arrow", "hitDamage", 0.1 * ranks(r, p, Banner::Yew) as f64, "yew ranks");
-    edge("Wall", "bonusHitPointsMultiplier", 0.04 * ranks(r, p, Banner::Bastion) as f64, "bastion ranks");
-    edge("Knight", "_attackDamage", 0.1 * ranks(r, p, Banner::Bounty) as f64, "bounty ranks");
-    edge("Knight", "_portalDamage", 0.05 * ranks(r, p, Banner::Bounty) as f64, "bounty ranks");
-    let e = 0.05 * edge_ranks(r, p) as f64;
+    edge("Arrow", "hitDamage", 0.1 * all_ranks(Banner::Yew) as f64, "yew ranks");
+    edge("Wall", "bonusHitPointsMultiplier", 0.04 * all_ranks(Banner::Bastion) as f64, "bastion ranks");
+    edge("Knight", "_attackDamage", 0.1 * all_ranks(Banner::Bounty) as f64, "bounty ranks");
+    edge("Knight", "_portalDamage", 0.05 * all_ranks(Banner::Bounty) as f64, "bounty ranks");
+    let e = 0.05 * (all_ranks(Banner::Saddle) + all_ranks(Banner::Camp)) as f64;
     edge("Arrow", "hitDamage", e, "crown's edge");
     edge("Knight", "_attackDamage", e, "crown's edge");
     m.into_values().collect()
@@ -302,12 +325,16 @@ pub fn tireless_at_home(r: &Reign, p: usize) -> bool {
     r.threshold(r.player_count(p, Banner::Saddle)) == Threshold::Full
 }
 
-/// What `event` pays the kingdom and monarch `p`.
+/// What `event` pays through monarch `p`: their share of the kingdom's writs and their own. The
+/// host asks for every present monarch; what the kingdom gets once (every field blessed, coins at
+/// the castle) comes with the first of them only.
 pub fn payouts(r: &Reign, p: usize, event: Event) -> Vec<Payout> {
     let n = r.players().max(1) as u32;
+    let first = r.present().first() == Some(&p);
     let share = |x: u32, divide: bool| if divide { x.div_ceil(n) } else { x };
     let mut out = Vec::new();
-    for (_, c, seals) in held(r, p) {
+    for (o, c, seals) in held(r, p) {
+        let holder = o;
         let card = r.card(c);
         for (i, e) in card.effects.iter().enumerate() {
             let Effect::OnEvent(o) = e else { continue };
@@ -321,6 +348,7 @@ pub fn payouts(r: &Reign, p: usize, event: Event) -> Vec<Payout> {
                     per.clone().map(|x| (x, (*per_divisor).max(1))),
                     Some((share(cap * seals, *divide_by_players), *cap_per)),
                 ),
+                Action::EmpowerFarmland { .. } if holder == Owner::Crew && !first => continue,
                 Action::EmpowerFarmland { target } => (Reward::Empower(*target), 1.0, None, None),
                 _ => continue,
             };
@@ -329,12 +357,13 @@ pub fn payouts(r: &Reign, p: usize, event: Event) -> Vec<Payout> {
     }
     let coins = |key: &str, currency, at, amount: f64| Payout { key: key.into(), reward: Reward::Currency { currency, at }, amount, per: None, cap: None, chance: 1.0 };
     if event == Event::DayStart {
-        let k = ranks(r, p, Banner::Sheaf);
-        if k > 0 {
-            out.push(coins("sheaf ranks", Currency::Coin, At::Monarch, 0.5 * k as f64));
+        // The kingdom's ranks are shared out, a monarch's own pay that monarch.
+        let k = r.rank(Owner::Crew, Banner::Sheaf) as f64 / n as f64 + r.rank(Owner::Player(p), Banner::Sheaf) as f64;
+        if k > 0.0 {
+            out.push(coins("sheaf ranks", Currency::Coin, At::Monarch, 0.5 * k));
         }
     }
-    if event == Event::PortalCrumble {
+    if event == Event::PortalCrumble && first {
         let t = r.threshold(r.kingdom_wide(Banner::Bounty));
         if t != Threshold::None {
             out.push(coins("bounty raised", Currency::Coin, At::Castle, 3.0));
@@ -473,6 +502,60 @@ mod tests {
         assert_eq!(barn.per, Some(("working_farmlands".to_string(), 2)));
         assert!(p.iter().any(|x| x.reward == Reward::Empower(FarmTarget::Nearest)));
         assert!(payouts(&r, 0, Event::Dusk).is_empty());
+    }
+
+    /// Three players: the host's plan has the kingdom's writs once and everyone's area writs and
+    /// ranks; a monarch's own plan has only their own steed and purse.
+    #[test]
+    fn each_side_applies_its_own() {
+        let mut r = Reign::new(pool(), 3, Step::Dusk, 3, Rules::default());
+        let give = |r: &mut Reign, p: usize, id: &str, n: u32| {
+            let c = r.index_of(id).unwrap();
+            for _ in 0..n {
+                r.grant(Owner::Player(p), c).unwrap();
+            }
+        };
+        give(&mut r, 1, "long_stride", 1);
+        give(&mut r, 0, "fletchers_due", 1);
+        let now = Now::default();
+        let has = |v: &[FieldPlan], c: &str, f: &str| v.iter().any(|p| p.class == c && p.field == f);
+        let mine = owner_plans(&r, 1, now);
+        assert!(has(&mine, "Steed", "runStaminaRate") && !has(&mine, "Archer", "_cooldownReduction"), "{mine:?}");
+        assert!(owner_plans(&r, 2, now).is_empty(), "slot 1's writ is slot 1's only");
+        let host = field_plans(&r, 0, now);
+        assert!(has(&host, "Archer", "_cooldownReduction") && !has(&host, "Steed", "runStaminaRate"));
+        // Ranks of every present player feed the realm's axes once each; a leaver's go.
+        give(&mut r, 1, "proud_rearing", 40);
+        give(&mut r, 2, "proud_rearing", 40);
+        let edge = |r: &Reign| field_plans(r, 0, now).into_iter().find(|f| f.class == "Knight" && f.field == "_attackDamage").map_or(0.0, |f| f.edge);
+        let k = r.rank(Owner::Player(1), Banner::Saddle) + r.rank(Owner::Player(2), Banner::Saddle);
+        assert!(k > 0 && (edge(&r) - 0.05 * k as f64).abs() < 1e-9);
+        assert!((edge(&r) - 0.05 * edge_ranks(&r, 1) as f64).abs() > 1e-9);
+        r.unseat(2);
+        assert!((edge(&r) - 0.05 * r.rank(Owner::Player(1), Banner::Saddle) as f64).abs() < 1e-9);
+        // Every field a plan can hold has a side, and the monarch's classes are the owner's.
+        for (c, f) in [("Player", "overflowCoinsWaterProbability"), ("Wallet", "TotalCapacity"), ("SteedAbility", "_cooldown")] {
+            assert!(owner_side(c, f), "{c}.{f}");
+        }
+    }
+
+    /// Kingdom payouts reach each monarch once, castle and realm ones come once in all.
+    #[test]
+    fn payouts_are_shared_once() {
+        let mut r = Reign::new(pool(), 3, Step::Dusk, 3, Rules::default());
+        for id in ["tithe_barn", "harvest_feast", "gem_hound", "breakers_share", "shard_finder"] {
+            let c = r.index_of(id).unwrap();
+            r.grant(Owner::Player(1), c).unwrap();
+        }
+        r.unseat(0);
+        let at = |e: Event| (1..3).map(|p| payouts(&r, p, e)).collect::<Vec<_>>();
+        let barn = at(Event::DayStart);
+        assert_eq!((barn[0].len(), barn[1].len()), (1, 1));
+        let feast = at(Event::SeasonAutumn);
+        assert_eq!((feast[0].len(), feast[1].len()), (1, 0), "every field is blessed once");
+        let portal = at(Event::PortalCrumble);
+        assert!(portal[0].iter().any(|p| p.key == "bounty raised"), "{portal:?}");
+        assert!(portal[1].iter().all(|p| p.key == "gem_hound#0"), "{portal:?}");
     }
 
     #[test]
