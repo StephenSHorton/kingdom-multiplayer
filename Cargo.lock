@@ -23,7 +23,7 @@ version = "0.1.0"
 
 [[package]]
 name = "kmp-loader"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "kmp-coinfall",
  "kmp-director",
