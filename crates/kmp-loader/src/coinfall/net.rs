@@ -3,7 +3,7 @@
 //! | Message | Way | Carries |
 //! |---|---|---|
 //! | STATE | host -> every client | the writs everyone holds, the moment (night, blood moon), whether the campaign plays Coinfall; sent on a join and on every change |
-//! | OFFER | host -> one client | its own open screens and the crew's, reroll counts, the vote, the last ACT answered |
+//! | OFFER | host -> one client | its own open screens and the crew's, reroll counts, the vote, the last ACTs answered |
 //! | ACT | client -> host | one choice: screen, writ by id, and the coins or gems already taken for it |
 //! | CONFIRM | host -> that client | the answer to an ACT: done, or refused (the client takes its coins back) |
 //! | PAY | host -> one client | coins or gems for its purse that were too many to drop |
@@ -97,8 +97,8 @@ pub struct OfferMsg {
     pub vote: Option<VoteView>,
     /// Opened by a test command: shown at any hour, anywhere.
     pub forced: bool,
-    /// The last ACT of this player the host answered, and whether it was done.
-    pub last: Option<(u32, bool)>,
+    /// The last ACTs of this player the host answered, (number, done), oldest first.
+    pub answers: Vec<(u32, bool)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -115,6 +115,28 @@ fn num(j: &Json, k: &str) -> Option<u32> {
 }
 fn cost(j: &Json) -> Option<Cost> {
     Some(Cost { coins: num(j, "coins")?, gems: num(j, "gems")? })
+}
+
+/// Answered ACTs as JSON, also in the sidecar: two lists of numbers.
+pub fn answers_json(v: &[(u32, bool)]) -> Json {
+    let of = |done: bool| v.iter().filter(|a| a.1 == done).map(|a| Json::from(a.0)).collect::<Vec<_>>();
+    Json::obj().with("done", of(true)).with("refused", of(false))
+}
+/// Their number order is the order they were answered in.
+pub fn answers_from(j: &Json) -> Option<Vec<(u32, bool)>> {
+    let a = j.get("answers")?;
+    let mut v = Vec::new();
+    for (k, done) in [("done", true), ("refused", false)] {
+        let Some(Json::Arr(x)) = a.get(k) else { return None };
+        for n in x {
+            match n {
+                Json::Num(n) if *n >= 0.0 && *n <= u32::MAX as f64 && n.fract() == 0.0 => v.push((*n as u32, done)),
+                _ => return None,
+            }
+        }
+    }
+    v.sort_unstable();
+    Some(v)
 }
 
 /// What the others need of a reign: who holds what. Their screens are their own business, and the
@@ -159,7 +181,7 @@ pub fn encode(m: &Msg) -> Vec<u8> {
                     .with("cast", v.cast)
                     .with("of", v.of)
             });
-            (2, Json::obj().with("reign", save::snapshot_json(&o.snap)).with("vote", vote).with("forced", o.forced).with("last", o.last.map(|l| l.0)).with("last_ok", o.last.is_some_and(|l| l.1)))
+            (2, Json::obj().with("reign", save::snapshot_json(&o.snap)).with("vote", vote).with("forced", o.forced).with("answers", answers_json(&o.answers)))
         }
         Msg::Act(a) => (3, Json::obj().with("n", a.n).with("screen", a.screen).with("do", a.act.name()).with("writ", a.writ.clone()).with("coins", a.paid.coins).with("gems", a.paid.gems)),
         Msg::Confirm { n, ok, text } => (4, Json::obj().with("n", *n).with("ok", *ok).with("text", text.clone())),
@@ -216,7 +238,7 @@ pub fn decode(b: &[u8]) -> Option<Msg> {
                 }),
                 _ => None,
             };
-            Msg::Offer(OfferMsg { snap: snap(&j)?, vote, forced: j.bool("forced")?, last: num(&j, "last").map(|n| (n, j.bool("last_ok") == Some(true))) })
+            Msg::Offer(OfferMsg { snap: snap(&j)?, vote, forced: j.bool("forced")?, answers: answers_from(&j)? })
         }
         3 => Msg::Act(ActMsg { n: num(&j, "n")?, screen: num(&j, "screen")?, act: Act::parse(j.str("do")?)?, writ: j.str("writ").map(|s| s.to_string()), paid: cost(&j)? }),
         4 => Msg::Confirm { n: num(&j, "n")?, ok: j.bool("ok")?, text: j.str("text")?.to_string() },
@@ -255,7 +277,7 @@ mod tests {
         let vote = VoteView { screen: 9, holder: Some(2), voted: true, paid: true, votes: [("a".to_string(), 2), (SKIP.to_string(), 1)].into(), cast: 3, of: 4 };
         vec![
             Msg::State(StateMsg { camp: "c".into(), on: true, day: 7, now: Now { red_moon: true, night: false }, show: true, threat: false, snap: public(&r) }),
-            Msg::Offer(OfferMsg { snap: screens_of(&r, 2), vote: Some(vote), forced: true, last: Some((5, true)) }),
+            Msg::Offer(OfferMsg { snap: screens_of(&r, 2), vote: Some(vote), forced: true, answers: vec![(3, true), (4, false), (5, true)] }),
             Msg::Offer(OfferMsg { snap: Snapshot { players: 1, ..Snapshot::default() }, ..OfferMsg::default() }),
             Msg::Act(ActMsg { n: u32::MAX, screen: 3, act: Act::Banish, writ: Some("long_stride".into()), paid: Cost { coins: 0, gems: 1 } }),
             Msg::Act(ActMsg { n: 1, screen: 3, act: Act::Skip, writ: None, paid: Cost::default() }),

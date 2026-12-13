@@ -166,7 +166,7 @@ pub fn camp_json(c: &Camp) -> Json {
         .with("owed", strs(&c.owed))
         .with("caps", Json::Obj(c.caps.iter().map(|(k, (p, n))| (k.clone(), Json::obj().with("in", p.clone()).with("paid", *n))).collect()))
         .with("turn", c.turn)
-        .with("away", bench.iter().filter(|b| !b.save.is_empty()).map(|b| Json::obj().with("name", b.name.clone()).with("last", b.last.map(|l| l.0)).with("last_ok", b.last.is_some_and(|l| l.1)).with("draft", save_json(&b.save))).collect::<Vec<_>>())
+        .with("away", bench.iter().filter(|b| !b.save.is_empty()).map(|b| Json::obj().with("name", b.name.clone()).with("answers", super::net::answers_json(&b.answers)).with("draft", save_json(&b.save))).collect::<Vec<_>>())
         .with("draft", snapshot_json(&reign.snapshot()))
 }
 
@@ -177,7 +177,7 @@ pub fn camp_from(j: &Json, c: &mut Camp) -> bool {
     let Some(s) = j.get("draft").and_then(snapshot_from) else { return false };
     c.reign = super::restore_reign(&s);
     c.turn = int(j, "turn") as usize;
-    c.bench = list(j, "away").iter().filter_map(|b| Some(Bench { name: b.str("name")?.to_string(), save: save_from(b.get("draft")?)?, last: b.num("last").map(|n| (n as u32, flag(b, "last_ok"))) })).collect();
+    c.bench = list(j, "away").iter().filter_map(|b| Some(Bench { name: b.str("name")?.to_string(), save: save_from(b.get("draft")?)?, answers: super::net::answers_from(b).unwrap_or_default() })).collect();
     c.reserve_benched();
     c.reign_no = int(j, "reign") as i32;
     c.land = j.num("land").map(|x| x as i32).unwrap_or(-1);

@@ -256,6 +256,7 @@ unsafe fn objects(rt: &Runtime, class: &str) -> Vec<Ptr> {
         "Kingdom" => one(crate::coop::kingdom(rt)),
         "Player" => one(me),
         "Steed" => one(steed),
+        "Wallet" => one(me.and_then(|m| crate::debug::wallet_of(rt, m))),
         "SteedAbility" | "DropCoinsSteedAbility" => {
             let Some(arr) = steed.and_then(|s| crate::debug::field_ptr(rt, s, "steedAbilities")) else { return vec![] };
             let all = crate::rules::array_items(rt, arr, 16);

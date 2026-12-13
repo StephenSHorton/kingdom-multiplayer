@@ -117,8 +117,8 @@ const OWN: Owner = Owner::Player(ME);
 struct Seat {
     peer: u16,
     name: String,
-    /// Their last ACT answered, and whether it was done.
-    last: Option<(u32, bool)>,
+    /// Their last ACTs answered.
+    answers: Answers,
 }
 
 /// What a player who left will find again, known by name (the session has no other identity; the
@@ -127,8 +127,15 @@ struct Seat {
 struct Bench {
     name: String,
     save: PlayerSave,
-    last: Option<(u32, bool)>,
+    answers: Answers,
 }
+
+/// A player's last ACTs answered, (number, done), oldest first. More than one, because a player can
+/// have an ACT under way on each open screen: when the link drops, each of them has to be settled
+/// for itself.
+type Answers = Vec<(u32, bool)>;
+/// More than the screens one player can have open.
+const ANSWERS_KEPT: usize = 16;
 
 /// A name that says nothing about who it is: an unnamed peer's hand is not kept.
 fn nameless(name: &str) -> bool {
@@ -190,8 +197,8 @@ impl Camp {
                 v.leave(s);
             }
             log.push(format!("{} (slot {s}) left with {} writs and {} open screens", seat.name, save.held.len(), save.screens.len()));
-            if !nameless(&seat.name) && (!save.is_empty() || seat.last.is_some()) {
-                self.bench.push(Bench { name: seat.name, save, last: seat.last });
+            if !nameless(&seat.name) && (!save.is_empty() || !seat.answers.is_empty()) {
+                self.bench.push(Bench { name: seat.name, save, answers: seat.answers });
             }
         }
         for (peer, s, name) in roster {
@@ -200,11 +207,13 @@ impl Camp {
             }
             // One hand, one player: while a namesake sits here, a second one starts empty.
             let twin = self.seats.values().any(|x| x.name == *name);
-            let at = self.bench.iter().position(|b| b.name == *name).filter(|_| !twin && !nameless(name));
+            // Two namesakes may both have left something: the fuller hand first, then the older one.
+            let mut theirs = self.bench.iter().enumerate().filter(|(_, b)| b.name == *name && !twin && !nameless(name)).map(|(i, b)| (std::cmp::Reverse(b.save.held.len()), i));
+            let at = theirs.next().map(|first| theirs.fold(first, |a, b| a.min(b)).1);
             let back = at.map(|i| self.bench.remove(i));
             self.reign.seat(*s, back.as_ref().map(|b| &b.save));
             log.push(format!("{name} (slot {s}) sits down with {} writs{}", self.reign.hand(*s).len(), if back.is_some() { " (back)" } else { "" }));
-            self.seats.insert(*s, Seat { peer: *peer, name: name.clone(), last: back.and_then(|b| b.last) });
+            self.seats.insert(*s, Seat { peer: *peer, name: name.clone(), answers: back.map(|b| b.answers).unwrap_or_default() });
         }
         log
     }
@@ -216,7 +225,7 @@ impl Camp {
         for (s, seat) in &self.seats {
             let save = r.unseat(*s);
             if !nameless(&seat.name) {
-                bench.push(Bench { name: seat.name.clone(), save, last: seat.last });
+                bench.push(Bench { name: seat.name.clone(), save, answers: seat.answers.clone() });
             }
         }
         r.trim_seats();
@@ -299,15 +308,17 @@ impl Camp {
     /// coins to drop when something was done now). Said twice, it is answered alike and done once.
     #[allow(clippy::type_complexity)]
     fn answer(&mut self, peer: u16, a: &ActMsg, now: u64) -> (u32, bool, String, Option<(usize, u32)>) {
-        let Some((k, last)) = self.seats.iter().find(|(_, s)| s.peer == peer).map(|(k, s)| (*k, s.last)) else {
+        let Some((k, seat)) = self.seats.iter().find(|(_, s)| s.peer == peer).map(|(k, s)| (*k, s)) else {
             return (a.n, false, "you are not at the host's table yet".into(), None);
         };
-        if let Some((n, ok)) = last.filter(|l| a.n <= l.0) {
-            return (a.n, a.n < n || ok, "answered before".into(), None);
+        if let Some(ok) = answered(&seat.answers, a.n) {
+            return (a.n, ok, "answered before".into(), None);
         }
         let r = self.perform(k, a, now);
         if let Some(s) = self.seats.get_mut(&k) {
-            s.last = Some((a.n, r.is_ok()));
+            s.answers.push((a.n, r.is_ok()));
+            let over = s.answers.len().saturating_sub(ANSWERS_KEPT);
+            s.answers.drain(..over);
         }
         match r {
             Ok(d) => (a.n, true, d.text, Some((k, d.coins))),
@@ -348,6 +359,21 @@ impl Camp {
         self.follow_vote();
         let how = if count == 0 { "nobody voted by dusk".into() } else { format!("{count} of {} voted", present.len()) };
         Some(Done { text: format!("the crew's vote on screen {} is over ({how}; ties: slot {holder:?}): {}", s.id, taken.unwrap_or("skipped".into())), coins })
+    }
+}
+
+/// What the host answered to ACT `n`, None if it never got it. Numbers only count up, so one older
+/// than all that are kept was answered too; that one counts as done.
+fn answered(kept: &[(u32, bool)], n: u32) -> Option<bool> {
+    let newest = kept.last()?.0;
+    if n > newest {
+        return None;
+    }
+    match kept.iter().find(|a| a.0 == n) {
+        Some(a) => Some(a.1),
+        None if n < kept[0].0 => Some(true),
+        // Between two that were answered: it was lost with the link.
+        None => None,
     }
 }
 
@@ -397,16 +423,10 @@ struct Sent {
 
 impl Sent {
     /// The session this was sent in ended. Back in the same campaign the host says which ACT of
-    /// ours it answered last. False = this one was not done and its coins go back.
-    fn settled(&self, camp: &str, last: Option<(u32, bool)>) -> bool {
-        if self.camp != camp {
-            return true; // another campaign or reign: those coins are not in this purse
-        }
-        match last {
-            Some((n, ok)) if n == self.msg.n => ok,
-            Some((n, _)) => n > self.msg.n,
-            None => false,
-        }
+    /// ours it answered, and how. False = this one was not done and its coins go back.
+    fn settled(&self, camp: &str, answers: &[(u32, bool)]) -> bool {
+        // Another campaign or reign: those coins are not in this purse.
+        self.camp != camp || answered(answers, self.msg.n) == Some(true)
     }
 }
 
@@ -438,6 +458,8 @@ struct Live {
     pad: input::Pad,
     screen: u32,
     last_error: Option<String>,
+    /// Since when Coinfall acts in this campaign.
+    since: u64,
     picks: u32,
     /// Client: the host's table, and our own seat at it.
     mirror: Mirror,
@@ -461,6 +483,8 @@ static NEXT_POLL: AtomicU64 = AtomicU64::new(0);
 static NEXT_SWEEP: AtomicU64 = AtomicU64::new(0);
 const POLL_MS: u64 = 250;
 const SWEEP_MS: u64 = 2000;
+/// How long the first draft in a campaign waits for the director's tier.
+const TIER_WAIT_MS: u64 = 5000;
 /// `P_card` as f64 bits; `u64::MAX` (a NaN) = not measured.
 static POWER: AtomicU64 = AtomicU64::new(u64::MAX);
 /// Coinfall acts here: a solo or hosted campaign that opted in, or a client of one.
@@ -1066,7 +1090,7 @@ fn tell(l: &mut Live) {
     let sb = net::encode(&state);
     for (peer, slot, _) in roster {
         let Some(seat) = camp.seats.get(&slot).filter(|s| s.peer == peer) else { continue };
-        let offer = Msg::Offer(OfferMsg { snap: net::screens_of(&camp.reign, slot), vote: camp.vote_view(slot), forced: l.forced, last: seat.last });
+        let offer = Msg::Offer(OfferMsg { snap: net::screens_of(&camp.reign, slot), vote: camp.vote_view(slot), forced: l.forced, answers: seat.answers.clone() });
         let ob = net::encode(&offer);
         let t = l.told.entry(peer).or_default();
         if t.0 != sb && net::send(Some(peer), &state) {
@@ -1094,7 +1118,7 @@ unsafe fn on_host(rt: &Runtime, l: &mut Live, body: &[u8]) {
             // ACTs from before a lost connection: the host knows which of them it did.
             let camp = l.mirror.state.as_ref().map(|s| s.camp.clone()).unwrap_or_default();
             for x in std::mem::take(&mut l.sent) {
-                match x.cut.then(|| x.settled(&camp, o.last)) {
+                match x.cut.then(|| x.settled(&camp, &o.answers)) {
                     None => l.sent.push(x),
                     Some(true) => info!("coinfall: the choice sent before the connection was lost is settled"),
                     Some(false) => pay_back(rt, l, &x, "the connection was lost before the host got it"),
@@ -1360,10 +1384,15 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
         info!("coinfall: {m}");
     }
     if !ACTING.swap(true, Ordering::AcqRel) {
+        l.since = tick_ms();
         info!("coinfall: active for campaign {} (day {}, land {}, {} writs in the pool)", c.key, f.day, f.land, pool().len());
     }
     l.why.clear();
-    c.reign.step = crate::director::active_tier().and_then(Step::from_index).unwrap_or(Step::Dusk);
+    // The director opts in and answers at its own next poll. Its tier is the step of the drafts, so
+    // the first one waits for it, but not for ever: a director that cannot run leaves the step as is.
+    let tier = crate::director::active_tier().and_then(Step::from_index);
+    c.reign.step = tier.unwrap_or(c.reign.step);
+    let tier_known = tier.is_some() || !crate::mods::is_on(crate::mods::DIRECTOR) || tick_ms().saturating_sub(l.since) >= TIER_WAIT_MS;
     let was = l.facts.replace(f);
     if was.is_none() {
         // Gates read the statues, and a restored screen can redraw before the next dawn looks.
@@ -1399,7 +1428,7 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
             }
         }
     }
-    if !f.night && f.playing && f.day > c.last_dawn {
+    if !f.night && f.playing && f.day > c.last_dawn && tier_known {
         c.reign.world.statues = game::statues(rt);
         if let Some(why) = dawn(c, &f) {
             info!("coinfall: day {} on land {} (island {}): draft opened ({why}): {}", f.day, f.land, c.reign.island(), screens_text(&c.reign));
@@ -1983,7 +2012,7 @@ mod tests {
         for p in [2, 3] {
             let o = Owner::Player(p as usize - 1);
             while n(&c, o) > 0 {
-                let m = c.seats[&(p as usize - 1)].last.map_or(1, |l| l.0 + 1);
+                let m = c.seats[&(p as usize - 1)].answers.last().map_or(1, |l| l.0 + 1);
                 assert!(c.answer(p, &act(&c, m, o, Act::Pick, 0, 0), 0).1);
             }
         }
@@ -1994,6 +2023,16 @@ mod tests {
         assert!(c.settle_vote(0, false).is_none());
         c.sync_seats(&who(&[(2, 1, "ann")]));
         assert!(c.settle_vote(0, false).is_some());
+        // The only one who voted leaves: no vote is left, so no clock runs on it and nothing is taken.
+        c.sync_seats(&who(&[(2, 1, "ann"), (5, 3, "cy")]));
+        c.reign.open_draft();
+        c.follow_vote();
+        let writs = c.reign.kingdom().to_vec();
+        assert!(c.answer(5, &act(&c, 1, Owner::Crew, Act::Pick, 0, 1), 0).1);
+        c.sync_seats(&who(&[(2, 1, "ann")]));
+        assert!(c.settle_vote(vote::WAIT_MS * 3, false).is_none());
+        assert_eq!(c.vote_view(ME).map(|v| (v.cast, v.of)), Some((0, 2)));
+        assert_eq!(c.reign.kingdom(), writs);
         // Alone again: the crew screen is the host's own pick, free and without a vote.
         c.sync_seats(&[]);
         c.blood_moon = true;
@@ -2016,7 +2055,7 @@ mod tests {
         // Bo is back first and takes slot 1, a stranger slot 2: nobody gets Ann's hand.
         c.sync_seats(&who(&[(4, 1, "bo"), (5, 2, "cy")]));
         assert_eq!((c.reign.hand(1), c.reign.hand(2).len()), (&bo[..], 0));
-        assert_eq!(c.seats[&1].last, Some((7, true)), "and the host still knows his last choice");
+        assert_eq!(c.seats[&1].answers, [(7, true)], "and the host still knows his last choice");
         // Slot 2 changes hands between two polls.
         c.sync_seats(&who(&[(4, 1, "bo"), (6, 2, "ann")]));
         assert_eq!((c.reign.hand(2), c.seats[&2].peer), (&ann[..], 6));
@@ -2029,6 +2068,14 @@ mod tests {
         c.sync_seats(&who(&[(4, 1, "bo")]));
         c.sync_seats(&who(&[(4, 1, "bo"), (9, 2, "kmp"), (10, 3, "ann")]));
         assert_eq!((c.reign.hand(2).len(), c.reign.hand(3)), (0, &ann[..]));
+        // Both namesakes left something: whoever is back first gets the full hand, every time.
+        c.seats.get_mut(&3).unwrap().answers.push((9, true));
+        c.bench.insert(0, Bench { name: "ann".into(), save: PlayerSave::default(), answers: vec![(1, true)] });
+        for peer in 20..23 {
+            c.sync_seats(&[]);
+            c.sync_seats(&who(&[(peer, 1, "ann")]));
+            assert_eq!(c.reign.hand(1), &ann[..], "visit {peer}");
+        }
     }
 
     /// Solo, then a session, then solo again on one sidecar; the file never needs a goodbye.
@@ -2094,7 +2141,7 @@ mod tests {
     fn a_clients_screen_moves_on_at_once() {
         let c = crew_of_three();
         let state = StateMsg { camp: "t".into(), on: true, day: 1, now: Now::default(), show: true, threat: true, snap: net::public(&c.reign) };
-        let offer = OfferMsg { snap: net::screens_of(&c.reign, 1), vote: c.vote_view(1), forced: false, last: None };
+        let offer = OfferMsg { snap: net::screens_of(&c.reign, 1), vote: c.vote_view(1), forced: false, answers: vec![] };
         let r = restore_reign(&net::joined(&state, Some(&offer)));
         let own = screen_for(&c, ANN);
         let crew = screen_for(&c, Owner::Crew);
@@ -2125,10 +2172,23 @@ mod tests {
     #[test]
     fn a_lost_connection_neither_costs_nor_gives() {
         let x = Sent { camp: "a".into(), msg: ActMsg { n: 50, screen: 1, act: Act::Reroll, writ: None, paid: Cost { coins: 2, gems: 0 } }, at: 0, cut: true };
-        assert!(x.settled("a", Some((50, true))), "done: paid for");
-        assert!(!x.settled("a", Some((50, false))), "refused: back");
-        assert!(!x.settled("a", Some((49, true))) && !x.settled("a", None), "never arrived: back");
-        assert!(x.settled("a", Some((51, true))), "a later one was answered, so this one was too");
-        assert!(x.settled("b", None), "another campaign's purse never paid it");
+        assert!(x.settled("a", &[(50, true)]), "done: paid for");
+        assert!(!x.settled("a", &[(50, false)]), "refused: back");
+        assert!(!x.settled("a", &[(49, true)]) && !x.settled("a", &[]), "never arrived: back");
+        // One choice on each of two screens was under way: the later one done, this one refused.
+        assert!(!x.settled("a", &[(50, false), (51, true)]), "refused before a later one was done: back");
+        assert!(x.settled("a", &[(50, true), (51, false)]));
+        assert!(x.settled("a", &[(51, true)]), "older than all the host still knows: answered long ago");
+        assert!(x.settled("b", &[]), "another campaign's purse never paid it");
+        // The host keeps them apart, and only so many.
+        let mut c = crew_of_three();
+        assert!(!c.answer(2, &act(&c, 1, ANN, Act::Reroll, 0, 9), 0).1);
+        assert!(c.answer(2, &act(&c, 2, Owner::Crew, Act::Pick, 0, 1), 0).1);
+        assert_eq!(c.seats[&1].answers, [(1, false), (2, true)]);
+        assert!(!c.answer(2, &act(&c, 1, ANN, Act::Reroll, 0, 0), 0).1, "said again, still refused");
+        for n in 3..40 {
+            c.answer(2, &act(&c, n, ANN, Act::Pick, 0, 9), 0);
+        }
+        assert_eq!(c.seats[&1].answers.len(), ANSWERS_KEPT);
     }
 }

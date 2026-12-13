@@ -1957,7 +1957,9 @@ unsafe fn poll(rt: &Runtime) {
                     Some(Campaign { opted_in: false, ..new_campaign(&key, &s, s.tier) })
                 }
                 Err(e) => {
-                    error!("director: campaign {key}: sidecar unreadable: {e}; staying off for this campaign");
+                    // Coinfall may opt the campaign in again and write a new file: keep what is there.
+                    let kept = crate::sidecar::path(ID, &key).ok().and_then(|p| std::fs::copy(&p, p.with_extension("json.bad")).ok()).is_some();
+                    error!("director: campaign {key}: sidecar unreadable: {e}; staying off for this campaign unless Coinfall plays in it (a copy kept as .json.bad: {kept})");
                     Some(Campaign { opted_in: false, ..new_campaign(&key, &s, s.tier) })
                 }
             };
