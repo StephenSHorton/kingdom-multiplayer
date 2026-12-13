@@ -1,10 +1,10 @@
-//! The `mounted_gun` ability kind (ECOSYSTEM mod 4), single player: the chain-gun steed fires.
+//! The `mounted_gun` ability kind (ECOSYSTEM mod 4): the chain-gun steed fires, alone and in a
+//! kmp session (PACKS.md section 11).
 //!
 //! **Trigger.** The steed is a warhorse clone, so the game's own ability key (sprint: standing
 //! still, or a double press on the move) puts the rider in `ActionState.ManualAttack` and calls
 //! `BuffUnitsSteedAbility.OnRiderActionStateChanged`. For a gun steed that handler starts the gun
-//! instead of the warhorse buff; every other steed, and any steed in a session, gets the game's
-//! own handler. While the gun spins up and fires the ability counts as in progress (the game keeps
+//! instead of the warhorse buff; every other steed gets the game's own handler. While the gun spins up and fires the ability counts as in progress (the game keeps
 //! the monarch standing); while it cools the ability is not ready. Holding the key keeps firing,
 //! a tap fires a short burst.
 //!
@@ -19,17 +19,24 @@
 //! are the game's. The clone has its own unsynced pool (`PoolManager.CreatePoolFor`), so the
 //! game's arrows are untouched and nothing of it is networked or saved. We remove a round when it
 //! has hit or flown `range_px`, and draw the pack's impact there.
+//!
+//! **In a session** the rider's own game runs the [`Machine`] and tells the others in [`Word`]s:
+//! a burst begins, it is still going (twice a second), it is over after so many ms of fire. Every
+//! other copy plays the burst with a [`Follower`] on the same clock and makes the same rounds
+//! itself; no message is sent per round. The game's own rule does the rest: only the copy with
+//! world authority (the host) runs an arrow's hit test and damage, so the host's rounds hurt, once,
+//! whoever rides, and a client's rounds are a picture we end where they meet a greed or a wall.
 
 use crate::config::Value;
-use crate::content::{fail, field_ptr, get_obj, obj_name};
+use crate::content::{fail, field_ptr, get_obj, obj_name, Part};
 use crate::coop::{field_addr, invoke_inst, lock, ACS};
 use crate::il2cpp::{Ptr, Runtime};
 use crate::json::Json;
 use crate::layer::{get, set_bool, set_i32, target, LayerSpec, Loaded, PPU};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 const CORE: &str = "UnityEngine.CoreModule.dll";
@@ -176,8 +183,9 @@ fn arrow_name(base: &str) -> Option<&'static str> {
 
 // ------------------------------------------------------------------ state machine (pure)
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Phase {
+    #[default]
     Rest,
     SpinUp,
     Fire,
@@ -195,6 +203,11 @@ impl Phase {
             Phase::SpinDown => "spin_down",
             Phase::Overheat => "overheat",
         }
+    }
+
+    /// The gun is spinning up or firing.
+    fn busy(self) -> bool {
+        matches!(self, Phase::SpinUp | Phase::Fire)
     }
 }
 
@@ -234,7 +247,7 @@ impl Machine {
 
     /// The gun is spinning up or firing: the monarch stands and serves it.
     pub fn busy(&self) -> bool {
-        matches!(self.phase, Phase::SpinUp | Phase::Fire)
+        self.phase.busy()
     }
 
     /// Advances `dt` ms. `pull` starts the gun (not while it is overheated), `held` keeps it
@@ -292,6 +305,178 @@ impl Machine {
     }
 }
 
+// ------------------------------------------------------------------ the session's words (pure)
+
+/// First byte of a gun word on the `content` channel (a steed table starts with its version, 1).
+const WORD_TAG: u8 = b'G';
+const WORD_VERSION: u8 = 1;
+/// The rider repeats that its gun is at work this often.
+const SAY_MS: f64 = 500.0;
+/// A gun nobody has heard of for this much fire stops (its stop word never came).
+const SILENCE_MS: f64 = 1500.0;
+/// The other copies start this much later than the word reached them, so that the stop word, sent
+/// on the same road, is there before they get that far: no round too many.
+const BEHIND_MS: f64 = 100.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Say {
+    /// The gun is at work, `at` ms into its spin-up or (`fire`) into its fire.
+    Work { fire: bool, at: f64 },
+    /// The burst is over after `fired` ms of fire; `hot`: the gun overheated.
+    Over { fired: f64, hot: bool },
+}
+
+/// What a rider's game says about its gun. The host fills in `slot` from the sender.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Word {
+    pub slot: u8,
+    pub burst: u16,
+    pub say: Say,
+}
+
+impl Word {
+    pub fn encode(&self) -> Vec<u8> {
+        let (kind, ms) = match self.say {
+            Say::Work { fire, at } => (fire as u8, at),
+            Say::Over { fired, hot } => (2 + hot as u8, fired),
+        };
+        let mut v = vec![WORD_TAG, WORD_VERSION, self.slot, kind];
+        v.extend_from_slice(&self.burst.to_le_bytes());
+        v.extend_from_slice(&ms.to_le_bytes());
+        v
+    }
+
+    /// `None` for anything that is not a whole word with sane values.
+    pub fn decode(b: &[u8]) -> Option<Word> {
+        let b: &[u8; 14] = b.try_into().ok()?;
+        if b[0] != WORD_TAG || b[1] != WORD_VERSION || b[2] > crate::nplayer::MAX_SLOT {
+            return None;
+        }
+        let ms = f64::from_le_bytes(b[6..14].try_into().ok()?);
+        // The longest burst a pack may ask for is 600 s of fire.
+        if !(0.0..=600_000.0).contains(&ms) {
+            return None;
+        }
+        let say = match b[3] {
+            k @ (0 | 1) => Say::Work { fire: k == 1, at: ms },
+            k @ (2 | 3) => Say::Over { fired: ms, hot: k == 3 },
+            _ => return None,
+        };
+        Some(Word { slot: b[2], burst: u16::from_le_bytes([b[4], b[5]]), say })
+    }
+}
+
+/// Another player's gun as this copy plays it: the phases of [`Machine`], led by the rider's words.
+/// It runs a little behind the rider and fires for exactly as long as the rider did, so every copy
+/// makes the same number of rounds.
+#[derive(Clone, Debug, Default)]
+pub struct Follower {
+    pub phase: Phase,
+    /// Ms into the phase (in `Fire`: of this burst's fire).
+    pub at: f64,
+    pub burst: Option<u16>,
+    /// Ms of fire the rider is known to have done.
+    known: f64,
+    /// How the burst ended, once the rider said so: ms of fire, overheated.
+    over: Option<(f64, bool)>,
+    /// Stopped for silence, with this much of the burst fired.
+    lost: Option<f64>,
+    words: VecDeque<(u16, Say)>,
+}
+
+impl Follower {
+    pub fn hear(&mut self, burst: u16, say: Say) {
+        if self.words.len() >= 32 {
+            self.words.pop_front();
+        }
+        self.words.push_back((burst, say));
+    }
+
+    fn enter(&mut self, p: Phase, at: f64) {
+        self.phase = p;
+        self.at = at;
+    }
+
+    /// Takes the words that are due. Those of the next burst wait until this one is played out.
+    fn take(&mut self) {
+        while let Some(&(burst, say)) = self.words.front() {
+            if self.burst != Some(burst) {
+                if self.phase.busy() && self.over.is_some() {
+                    return;
+                }
+                self.burst = Some(burst);
+                (self.known, self.over, self.lost) = (0.0, None, None);
+                match say {
+                    Say::Work { fire: false, at } => self.enter(Phase::SpinUp, at),
+                    // Came in the middle of it (a fresh join): from here on, not from the start.
+                    Say::Work { fire: true, at } => {
+                        self.known = at;
+                        self.enter(Phase::Fire, at);
+                    }
+                    Say::Over { fired, hot } => {
+                        self.over = Some((fired, hot));
+                        if hot {
+                            self.enter(Phase::Overheat, 0.0);
+                        } else if self.phase.busy() {
+                            self.enter(Phase::SpinDown, 0.0);
+                        }
+                    }
+                }
+            } else {
+                match say {
+                    Say::Work { fire, at } if fire => self.known = self.known.max(at),
+                    Say::Work { .. } => {}
+                    Say::Over { fired, hot } => self.over = Some((fired, hot)),
+                }
+                if let Some(at) = self.lost.take() {
+                    self.enter(Phase::Fire, at);
+                }
+            }
+            self.words.pop_front();
+        }
+    }
+
+    /// Advances `dt` ms and returns the part of the fire that passed, as [`Machine::step`] does.
+    pub fn step(&mut self, t: &Timing, dt: f64) -> Option<(f64, f64)> {
+        self.take();
+        let (mut left, mut fired) = (dt.max(0.0), None);
+        while left > 0.0 {
+            let room = match self.phase {
+                Phase::Rest => f64::INFINITY,
+                Phase::SpinUp if self.over.is_some_and(|o| o.0 <= 0.0) => 0.0,
+                Phase::SpinUp => t.spin_up + BEHIND_MS - self.at,
+                Phase::SpinDown => t.spin_down - self.at,
+                Phase::Overheat => t.cool - self.at,
+                Phase::Fire => self.over.map_or(self.known + SILENCE_MS, |o| o.0).min(t.overheat_after) - self.at,
+            }
+            .max(0.0);
+            let used = left.min(room);
+            if self.phase == Phase::Fire && used > 0.0 {
+                fired = Some((self.at, self.at + used));
+            }
+            self.at += used;
+            left -= used;
+            if used < room {
+                break;
+            }
+            let next = match (self.phase, self.over) {
+                (Phase::SpinUp, Some((ms, _))) if ms <= 0.0 => Phase::SpinDown,
+                (Phase::SpinUp, _) => Phase::Fire,
+                (Phase::Fire, Some((_, true))) => Phase::Overheat,
+                (Phase::Fire, None) if self.at >= t.overheat_after => Phase::Overheat,
+                (Phase::Fire, None) => {
+                    self.lost = Some(self.at);
+                    Phase::SpinDown
+                }
+                (Phase::Fire | Phase::Overheat, _) => Phase::SpinDown,
+                (Phase::SpinDown | Phase::Rest, _) => Phase::Rest,
+            };
+            self.enter(next, 0.0);
+        }
+        fired
+    }
+}
+
 /// Velocity (units per second) of a round from `from` at a target centre `to`, or straight along
 /// `dir` without one. Rounds are drawn unrotated, so the climb or dive is held to 1 in 2.
 pub fn aim(from: [f32; 2], to: Option<[f32; 2]>, dir: f32, speed: f32) -> [f32; 2] {
@@ -311,13 +496,19 @@ pub fn aim(from: [f32; 2], to: Option<[f32; 2]>, dir: f32, speed: f32) -> [f32; 
 /// A round in the air, by its pooled GameObject.
 struct Round {
     go: usize,
+    /// The gun it came from.
+    gun: usize,
     x0: f32,
+    /// Where it was a frame ago, and the speed along x it was fired with.
+    x: f32,
+    vx: f32,
     born: f32,
     dir: f32,
     key: usize,
 }
 
 struct Fx {
+    gun: usize,
     go: usize,
     sr: usize,
     start: f32,
@@ -334,17 +525,44 @@ struct Arms {
     impacts: Vec<usize>,
 }
 
+/// Another player's gun on this screen.
+#[derive(Default)]
+struct Far {
+    gun: Follower,
+    /// The steed it is on (a new one: the burst is not its).
+    steed: usize,
+    shots: u64,
+}
+
+/// A collider that ends a picture round (a client's): GC handle.
+struct Stop {
+    collider: usize,
+}
+
 struct State {
     guns: Vec<Gun>,
+    /// A changed set, taken by the next tick (the old guns' objects go first).
+    next_guns: Option<Vec<Gun>>,
+    /// The local monarch's gun.
     machine: Machine,
     last: f32,
     /// The steed the machine runs on.
     steed: usize,
-    arms: Option<Arms>,
+    /// The local burst: its number, ms of fire so far, ms since the last word, not over yet.
+    burst: u16,
+    fired: f64,
+    quiet: f64,
+    open: bool,
+    /// The other players' guns, by slot.
+    far: BTreeMap<u8, Far>,
+    arms: Vec<Arms>,
     rounds: Vec<Round>,
     fx: Vec<Fx>,
-    /// Last shot's facing, for rounds found in the pool after it.
-    dir: f32,
+    /// Client: what stops a picture round, and when it was looked up.
+    stops: Vec<Stop>,
+    stops_at: f32,
+    words_out: u64,
+    words_in: u64,
     /// ctl only: the key counts as held until this game time.
     forced_until: f32,
     shots: u64,
@@ -362,13 +580,22 @@ struct State {
 
 static ST: Mutex<State> = Mutex::new(State {
     guns: Vec::new(),
+    next_guns: None,
     machine: Machine::new(),
     last: 0.0,
     steed: 0,
-    arms: None,
+    burst: 0,
+    fired: 0.0,
+    quiet: 0.0,
+    open: false,
+    far: BTreeMap::new(),
+    arms: Vec::new(),
     rounds: Vec::new(),
     fx: Vec::new(),
-    dir: 1.0,
+    stops: Vec::new(),
+    stops_at: 0.0,
+    words_out: 0,
+    words_in: 0,
     forced_until: 0.0,
     shots: 0,
     hits: 0,
@@ -390,8 +617,14 @@ static PULL: AtomicBool = AtomicBool::new(false);
 pub static T_RIDER: AtomicUsize = AtomicUsize::new(0);
 pub type RiderFn = unsafe extern "C-unwind" fn(Ptr, i32, i32, *const c_void);
 
+pub static T_SENDSTOP: AtomicUsize = AtomicUsize::new(0);
+pub static T_SENDVELOCITY: AtomicUsize = AtomicUsize::new(0);
+/// Messages about a round that were not made (see [`h_sendstop`]).
+static C_QUIET: AtomicU64 = AtomicU64::new(0);
+
+/// Takes effect with the next tick.
 pub fn set_guns(v: Vec<Gun>) {
-    lock(&ST).guns = v;
+    lock(&ST).next_guns = Some(v);
 }
 
 fn note(st: &mut State, s: String) {
@@ -402,27 +635,108 @@ fn note(st: &mut State, s: String) {
     }
 }
 
-/// The ability's steed is a loaded gun steed under the monarch the gun serves, and content is live
-/// (single player). A second local rider's steed keeps the game's own ability.
-unsafe fn is_gun_ability(rt: &Runtime, ability: Ptr) -> bool {
-    let Some(steed) = field_ptr(rt, ability, "_steed") else { return false };
-    let Some(id) = crate::content::field_i32(rt, steed, "steedType").and_then(crate::content::layer_id_of_type) else { return false };
-    let gun = lock(&ST).guns.iter().any(|g| g.id == id);
-    gun && crate::content::ridden_steed(rt) == Some(steed) && crate::content::is_solo(rt)
+/// A session message for `slot` (a [`Word`]), filed for the next tick. The host tells the others.
+pub fn hear(from: kmp_net::PeerId, b: &[u8]) {
+    let host = crate::modnet::role() == crate::modnet::Role::Host;
+    // A client has its word from the host only; the host knows who is speaking.
+    let slot = if host { crate::nplayer::slot_of(from) } else { None };
+    let word = match (Word::decode(b), slot) {
+        (Some(w), Some(slot)) => Some(Word { slot, ..w }),
+        (Some(w), None) if !host && from == kmp_net::HOST_PEER => Some(w),
+        _ => None,
+    };
+    let Some(w) = word else {
+        warn!("gun: malformed word from peer {from} ignored");
+        return;
+    };
+    if host {
+        let _ = crate::modnet::send_reliable(crate::content::ID, None, &w.encode());
+    } else if crate::nplayer::client_slot() == Some(w.slot) {
+        // Our own, come back.
+        return;
+    }
+    let mut st = lock(&ST);
+    st.words_in += 1;
+    st.far.entry(w.slot).or_default().gun.hear(w.burst, w.say);
+}
+
+/// Whether a message on the `content` channel is a gun word.
+pub fn is_word(b: &[u8]) -> bool {
+    b.first() == Some(&WORD_TAG)
+}
+
+/// The gun a steed carries here: content must be live for it, and in a session every copy must
+/// have its pack (else the others would be hurt by a gun they cannot see).
+unsafe fn gun_of(rt: &Runtime, guns: &[Gun], part: Part, steed: Ptr) -> Option<usize> {
+    let d = crate::content::field_i32(rt, steed, "steedType").and_then(crate::content::def_of_type)?;
+    if part == Part::Foreign || (part != Part::Solo && !d.shared) {
+        return None;
+    }
+    let id = crate::content::id_of(&d);
+    guns.iter().position(|g| g.id == id)
+}
+
+/// Whose gun an ability is.
+enum Whose {
+    Nobody,
+    /// The local monarch's: its key starts the gun.
+    Ours,
+    /// Another player's in a session: their game says when it fires.
+    Theirs,
+}
+
+/// Alone, a second local rider's steed keeps the game's own ability.
+unsafe fn whose_gun(rt: &Runtime, ability: Ptr) -> Whose {
+    let Some(steed) = field_ptr(rt, ability, "_steed") else { return Whose::Nobody };
+    let part = crate::content::part(rt);
+    if gun_of(rt, &lock(&ST).guns, part, steed).is_none() {
+        return Whose::Nobody;
+    }
+    if crate::content::ridden_steed(rt) == Some(steed) {
+        Whose::Ours
+    } else if part == Part::Solo {
+        Whose::Nobody
+    } else {
+        Whose::Theirs
+    }
 }
 
 /// `BuffUnitsSteedAbility.OnRiderActionStateChanged(old, new)`: a gun steed's ability is its gun.
 pub unsafe extern "C-unwind" fn h_rider(this: Ptr, old: i32, new: i32, mi: *const c_void) {
-    let ours = catch_unwind(AssertUnwindSafe(|| {
-        let Some(sh) = crate::shared() else { return false };
-        is_gun_ability(&sh.rt, this)
+    let whose = catch_unwind(AssertUnwindSafe(|| {
+        let Some(sh) = crate::shared() else { return Whose::Nobody };
+        whose_gun(&sh.rt, this)
     }))
-    .unwrap_or(false);
-    if !ours {
-        return std::mem::transmute::<usize, RiderFn>(T_RIDER.load(Ordering::Acquire))(this, old, new, mi);
+    .unwrap_or(Whose::Nobody);
+    match whose {
+        Whose::Nobody => std::mem::transmute::<usize, RiderFn>(T_RIDER.load(Ordering::Acquire))(this, old, new, mi),
+        Whose::Ours if new == MANUAL_ATTACK => PULL.store(true, Ordering::Release),
+        _ => {}
     }
-    if new == MANUAL_ATTACK {
-        PULL.store(true, Ordering::Release);
+}
+
+/// A soft simulator without a network header: one of our rounds. The host tells the clients about
+/// every arrow's start and stop through its header; a round has none, and the game's call would
+/// throw before it marks the round as hit, so the round would hurt again at its next contact.
+unsafe fn unregistered(this: Ptr) -> bool {
+    let none = catch_unwind(AssertUnwindSafe(|| crate::shared().and_then(|sh| fld::<Ptr>(&sh.rt, this, "parentHeaderRef")).is_some_and(|h| h.is_null()))).unwrap_or(false);
+    if none {
+        C_QUIET.fetch_add(1, Ordering::Relaxed);
+    }
+    none
+}
+
+/// `NetworkSoftSimulator.SendStop()`.
+pub unsafe extern "C-unwind" fn h_sendstop(this: Ptr, mi: *const c_void) {
+    if !unregistered(this) {
+        std::mem::transmute::<usize, unsafe extern "C-unwind" fn(Ptr, *const c_void)>(T_SENDSTOP.load(Ordering::Acquire))(this, mi)
+    }
+}
+
+/// `NetworkSoftSimulator.SendVelocity(Vector2, float)`: the vector comes by value, in a register.
+pub unsafe extern "C-unwind" fn h_sendvelocity(this: Ptr, v: u64, spin: f32, mi: *const c_void) {
+    if !unregistered(this) {
+        std::mem::transmute::<usize, unsafe extern "C-unwind" fn(Ptr, u64, f32, *const c_void)>(T_SENDVELOCITY.load(Ordering::Acquire))(this, v, spin, mi)
     }
 }
 
@@ -447,16 +761,18 @@ unsafe fn position(rt: &Runtime, obj: Ptr) -> Option<[f32; 3]> {
 }
 
 /// `Rewired.ReInput.players.GetPlayer(0).GetButton(sprint)`: the key the game read for the trigger.
-/// `None` when it cannot be read.
-unsafe fn key_held(rt: &Runtime) -> Option<bool> {
+/// `None` when it cannot be read. In a session one person plays on this PC, on either of the
+/// game's two input players.
+unsafe fn key_held(rt: &Runtime, session: bool) -> Option<bool> {
     let players = rt.call_static("Rewired_Core.dll", "Rewired", "ReInput", "get_players", &mut []).ok().filter(|p| !p.is_null())?;
     let one = |obj: Ptr, name: &str, mut v: i32| {
         let k = (rt.api.il2cpp_object_get_class)(obj);
         let m = rt.methods_named(k, name, 1).into_iter().find(|m| rt.param_type_name(*m, 0) == "System.Int32")?;
         rt.invoke(m, obj, &mut [&mut v as *mut i32 as *mut c_void]).ok().filter(|p| !p.is_null())
     };
-    let p = one(players, "GetPlayer", 0)?;
-    rt.unbox::<u8>(one(p, "GetButton", SPRINT_ACTION)?).map(|v| v != 0)
+    let held = |n: i32| rt.unbox::<u8>(one(one(players, "GetPlayer", n)?, "GetButton", SPRINT_ACTION)?).map(|v| v != 0);
+    let first = held(0)?;
+    Some(first || session && held(1) == Some(true))
 }
 
 /// Every loaded object of a class (`Resources.FindObjectsOfTypeAll`), assets included.
@@ -624,17 +940,18 @@ unsafe fn find_mark(rt: &Runtime, x: f32, dir: f32, range: f32) -> Option<Mark> 
     Some(Mark { obj: e, centre, hp: get::<i32>(rt, d, "get_hitPoints").unwrap_or(0) })
 }
 
-unsafe fn fire(rt: &Runtime, st: &mut State, gi: usize, player: Ptr, emit: &str) -> Result<(), String> {
-    let dead = match &st.arms {
-        Some(a) => a.gun != gi || target(rt, a.bullet).is_null() || target(rt, a.attack).is_null(),
-        None => true,
-    };
-    if dead {
+/// Makes one round of gun `gi` from its steed's weapon layer.
+unsafe fn fire(rt: &Runtime, st: &mut State, gi: usize, player: Ptr, steed: Ptr, emit: &str) -> Result<(), String> {
+    let now = st.last;
+    if !st.arms.iter().any(|a| a.gun == gi && !target(rt, a.bullet).is_null() && !target(rt, a.attack).is_null()) {
         if let Some(e) = &st.broken {
             return Err(e.clone());
         }
         match build_arms(rt, gi, &st.guns[gi]) {
-            Ok(a) => st.arms = Some(a),
+            Ok(a) => {
+                st.arms.retain(|o| o.gun != gi);
+                st.arms.push(a);
+            }
             Err(e) => {
                 st.broken = Some(e.clone());
                 return Err(e);
@@ -642,10 +959,10 @@ unsafe fn fire(rt: &Runtime, st: &mut State, gi: usize, player: Ptr, emit: &str)
         }
     }
     let g = &st.guns[gi];
-    let arms = st.arms.as_ref().expect("built");
+    let arms = st.arms.iter().find(|a| a.gun == gi).expect("built");
     let at = g.weapon.emits.iter().find(|e| e.0 == emit).map(|e| e.1).ok_or("emit point")?;
-    let (mut pos, dir) = crate::layer::world_point(rt, &g.weapon, at).ok_or("the weapon layer is not shown")?;
-    ensure_pool(rt, target(rt, arms.bullet))?;
+    let (mut pos, dir) = crate::layer::world_point(rt, steed, &g.weapon, at).ok_or("the weapon layer is not shown")?;
+    let pool = ensure_pool(rt, target(rt, arms.bullet))?;
     let body = position(rt, player).ok_or("monarch position")?;
     let reach = (pos[0] - body[0]) * dir + g.def.range_px as f32 / PPU;
     let mark = find_mark(rt, body[0], dir, reach);
@@ -661,7 +978,11 @@ unsafe fn fire(rt: &Runtime, st: &mut State, gi: usize, player: Ptr, emit: &str)
     let made = invoke_inst(rt, target(rt, arms.attack), "FireArrowInternal", &mut [src, pos.as_mut_ptr() as *mut c_void, &mut perfect as *mut u8 as *mut c_void, force.as_mut_ptr() as *mut c_void]);
     MAKING_ROUND.store(false, Ordering::Release);
     made?;
-    st.dir = dir;
+    for go in pool_list(rt, pool, "_activeCache") {
+        if !st.rounds.iter().any(|r| r.go == go as usize) {
+            st.rounds.push(Round { go: go as usize, gun: gi, x0: pos[0], x: pos[0], vx: v[0], born: now, dir, key: usize::MAX });
+        }
+    }
     st.shots += 1;
     // What the rounds do to the greed they are aimed at, for the report.
     if let Some(m) = mark {
@@ -680,8 +1001,8 @@ unsafe fn fire(rt: &Runtime, st: &mut State, gi: usize, player: Ptr, emit: &str)
 }
 
 /// Draws the pack's impact where a round ended.
-unsafe fn impact(rt: &Runtime, st: &mut State, round: Ptr, now: f32) {
-    let Some(arms) = &st.arms else { return };
+unsafe fn impact(rt: &Runtime, st: &mut State, gi: usize, round: Ptr, now: f32) {
+    let Some(arms) = st.arms.iter().find(|a| a.gun == gi) else { return };
     let Some(first) = arms.impacts.first().map(|h| target(rt, *h)).filter(|s| !s.is_null()) else { return };
     let make = || -> Option<Fx> {
         let t = get_obj(rt, round, "get_transform")?;
@@ -699,41 +1020,94 @@ unsafe fn impact(rt: &Runtime, st: &mut State, round: Ptr, now: f32) {
         set_i32(rt, sr, "set_sortingLayerID", get::<i32>(rt, from, "get_sortingLayerID").unwrap_or(0));
         set_i32(rt, sr, "set_sortingOrder", get::<i32>(rt, from, "get_sortingOrder").unwrap_or(0));
         let _ = invoke_inst(rt, sr, "set_sprite", &mut [first]);
-        Some(Fx { go: (rt.api.il2cpp_gchandle_new)(go, false), sr: (rt.api.il2cpp_gchandle_new)(sr, false), start: now, key: 0 })
+        Some(Fx { gun: gi, go: (rt.api.il2cpp_gchandle_new)(go, false), sr: (rt.api.il2cpp_gchandle_new)(sr, false), start: now, key: 0 })
     };
     let made = make();
     st.fx.extend(made);
 }
 
+/// Client: the colliders near `x` that end a round, as the host's hit test has them: living greed
+/// and intact walls. Looked up a few times a second while rounds fly.
+unsafe fn find_stops(rt: &Runtime, st: &mut State, now: f32, x: f32) {
+    if (0.0..0.15).contains(&(now - st.stops_at)) {
+        return;
+    }
+    st.stops_at = now;
+    for s in st.stops.drain(..) {
+        (rt.api.il2cpp_gchandle_free)(s.collider);
+    }
+    for class in ["Enemy", "Wall"] {
+        for e in crate::rules::find_objects(rt, class) {
+            if !position(rt, e).is_some_and(|p| (p[0] - x).abs() < 12.0) {
+                continue;
+            }
+            let stands = match class {
+                "Wall" => get::<u8>(rt, e, "get_isIntact") == Some(1),
+                _ => get_obj(rt, e, "get_Damageable").and_then(|d| get::<u8>(rt, d, "get_isDead")) == Some(0),
+            };
+            let c = get_obj(rt, e, "get_gameObject").filter(|_| stands).and_then(|go| crate::nplayer::component(rt, go, PHYS, "UnityEngine", "Collider2D", true).ok());
+            if let Some(c) = c {
+                st.stops.push(Stop { collider: (rt.api.il2cpp_gchandle_new)(c, false) });
+            }
+        }
+    }
+}
+
+/// Whether the way from `x0` to `p` meets a box (centre, then half size), with a little height to
+/// spare for the round's own size.
+fn meets(x0: f32, p: [f32; 2], b: &[f32; 6]) -> bool {
+    let (lo, hi) = (x0.min(p[0]), x0.max(p[0]));
+    b[3] > 0.0 && hi >= b[0] - b[3] && lo <= b[0] + b[3] && (p[1] - b[1]).abs() <= b[4] + 2.0 / PPU
+}
+
+/// Client: a round of the picture meets something. The game leaves the hit test to the host, so
+/// here the round is ended where it was stopped by a contact or ran into a [`find_stops`] box.
+unsafe fn struck(rt: &Runtime, st: &State, r: &Round, go: Ptr, p: [f32; 3]) -> bool {
+    let v = crate::nplayer::component(rt, go, PHYS, "UnityEngine", "Rigidbody2D", false).ok().and_then(|rb| get::<[f32; 2]>(rt, rb, "get_linearVelocity"));
+    // (The force of the shot becomes speed with the first physics step.)
+    if r.x != r.x0 && v.is_some_and(|v| v[0] * r.dir < r.vx.abs() * 0.5) {
+        return true;
+    }
+    st.stops.iter().map(|s| target(rt, s.collider)).filter(|c| !c.is_null()).filter_map(|c| get::<[f32; 6]>(rt, c, "get_bounds")).any(|b| meets(r.x, [p[0], p[1]], &b))
+}
+
 /// Follows the rounds in the air: mirrors and animates them, ends those that hit or flew their
-/// range (`clear`: all of them).
-unsafe fn tick_rounds(rt: &Runtime, st: &mut State, now: f32, clear: bool) {
-    let Some(arms) = &st.arms else { return };
+/// range (`clear`: all of them). `picture`: a client, whose rounds only look the part.
+unsafe fn tick_rounds(rt: &Runtime, st: &mut State, now: f32, picture: bool, clear: bool) {
+    for i in 0..st.arms.len() {
+        tick_rounds_of(rt, st, i, now, picture, clear);
+    }
+}
+
+unsafe fn tick_rounds_of(rt: &Runtime, st: &mut State, arms: usize, now: f32, picture: bool, clear: bool) {
+    let arms = &st.arms[arms];
+    let gi = arms.gun;
     let Some(pool) = pool_of(rt, target(rt, arms.bullet)) else {
-        st.rounds.clear();
+        st.rounds.retain(|r| r.gun != gi);
         return;
     };
-    let (sprites, gi) = (arms.rounds.clone(), arms.gun);
+    let sprites = arms.rounds.clone();
     let active = pool_list(rt, pool, "_activeCache");
-    st.rounds.retain(|r| active.iter().any(|g| *g as usize == r.go));
+    st.rounds.retain(|r| r.gun != gi || active.iter().any(|g| *g as usize == r.go));
+    if let (true, Some(x)) = (picture, active.first().and_then(|g| position(rt, *g))) {
+        find_stops(rt, st, now, x[0]);
+    }
     let range = st.guns[gi].def.range_px as f32 / PPU;
     for go in active {
         let Ok(a) = crate::nplayer::component(rt, go, ACS, "", "Arrow", false) else { continue };
         let Some(p) = position(rt, go) else { continue };
-        let hit = fld::<u8>(rt, a, "_hasHit") == Some(1);
-        let i = match st.rounds.iter().position(|r| r.go == go as usize) {
-            Some(i) => i,
-            None => {
-                let dir = st.dir;
-                st.rounds.push(Round { go: go as usize, x0: p[0], born: now, dir, key: usize::MAX });
-                st.rounds.len() - 1
-            }
+        // `fire` files every round it makes; one it lost track of goes.
+        let Some(i) = st.rounds.iter().position(|r| r.go == go as usize) else {
+            despawn(rt, go);
+            continue;
         };
+        let hit = if picture { struck(rt, st, &st.rounds[i], go, p) } else { fld::<u8>(rt, a, "_hasHit") == Some(1) };
+        st.rounds[i].x = p[0];
         let (flown, age) = ((p[0] - st.rounds[i].x0).abs(), now - st.rounds[i].born);
         if hit || clear || flown >= range || age > 3.0 {
             if hit && !clear {
                 st.hits += 1;
-                impact(rt, st, go, now);
+                impact(rt, st, gi, go, now);
             }
             despawn(rt, go);
             st.rounds.remove(i);
@@ -761,15 +1135,14 @@ unsafe fn tick_fx(rt: &Runtime, st: &mut State, now: f32, clear: bool) {
     if st.fx.is_empty() {
         return;
     }
-    let seq = st.arms.as_ref().and_then(|a| st.guns.get(a.gun)).and_then(|g| g.impact.as_ref()).map(|i| i.spec.seqs[0].clone());
-    let sprites = st.arms.as_ref().map(|a| a.impacts.clone()).unwrap_or_default();
     for mut f in std::mem::take(&mut st.fx) {
         let (go, sr) = (target(rt, f.go), target(rt, f.sr));
-        let step = seq.as_ref().map(|q| crate::layer::key_at(q, ((now - f.start).max(0.0) * 1000.0) as u64));
+        let sprites = st.arms.iter().find(|a| a.gun == f.gun).map(|a| a.impacts.as_slice()).unwrap_or_default();
+        let step = st.guns.get(f.gun).and_then(|g| g.impact.as_ref()).map(|i| &i.spec.seqs[0]).map(|q| crate::layer::key_at(q, ((now - f.start).max(0.0) * 1000.0) as u64));
         match step {
             Some((key, false)) if !clear && !go.is_null() && !sr.is_null() => {
                 if key != f.key {
-                    show(rt, sr, &sprites, key);
+                    show(rt, sr, sprites, key);
                     f.key = key;
                 }
                 st.fx.push(f);
@@ -795,49 +1168,80 @@ unsafe fn hold_ability(rt: &Runtime, steed: Ptr, m: &Machine, t: &Timing, now: f
     }
 }
 
-/// Every pumped frame, before the layer's tick.
-pub unsafe fn tick(rt: &Runtime, solo: bool) {
-    let mut guard = lock(&ST);
-    let st = &mut *guard;
-    let pull = PULL.swap(false, Ordering::AcqRel);
-    if st.guns.is_empty() {
-        return;
-    }
-    let Some(now) = game_time(rt) else { return };
-    // Game time stands still in a pause; a long hitch counts as a quarter second.
-    let dt = ((now - st.last).clamp(0.0, 0.25) * 1000.0) as f64;
-    st.last = now;
-    let steed = if solo { crate::content::ridden_steed(rt) } else { None };
-    let gi = steed.and_then(|s| crate::content::field_i32(rt, s, "steedType")).and_then(crate::content::layer_id_of_type).and_then(|id| st.guns.iter().position(|g| g.id == id));
-    let on = steed.zip(gi).filter(|(s, _)| st.steed == 0 || st.steed == *s as usize);
-    let (Some((steed, gi)), Some(player)) = (on, crate::coop::player(rt, false)) else {
-        // Another steed, no steed, or a session: the gun is put away.
-        if st.steed != 0 {
-            st.machine = Machine::new();
-            st.steed = 0;
-            crate::layer::drive(None);
+/// The old guns' objects go before another set is used (a session's packs came or went).
+unsafe fn change_guns(rt: &Runtime, st: &mut State, now: f32) {
+    let Some(next) = st.next_guns.take() else { return };
+    tick_rounds(rt, st, now, false, true);
+    tick_fx(rt, st, now, true);
+    for a in st.arms.drain(..) {
+        for h in [a.bullet, a.attack].into_iter().chain(a.rounds).chain(a.impacts) {
+            (rt.api.il2cpp_gchandle_free)(h);
         }
-        tick_rounds(rt, st, now, !solo);
-        tick_fx(rt, st, now, !solo);
-        return;
-    };
-    st.steed = steed as usize;
-    let g = &st.guns[gi];
+    }
+    st.rounds.clear();
+    st.far.clear();
+    st.guns = next;
+    st.broken = None;
+}
+
+fn timing(g: &Gun) -> Timing {
     let len = |n: &str| g.weapon.seq(n).map(|q| q.length_ms()).unwrap_or(0.0);
-    let t = Timing { spin_up: len("spin_up"), spin_down: len("spin_down"), overheat_after: g.def.overheat_after_s * 1000.0, cool: g.def.cool_s * 1000.0 };
+    Timing { spin_up: len("spin_up"), spin_down: len("spin_down"), overheat_after: g.def.overheat_after_s * 1000.0, cool: g.def.cool_s * 1000.0 }
+}
+
+/// The rounds of a stretch of fire. Returns how many were made.
+unsafe fn fire_all(rt: &Runtime, st: &mut State, gi: usize, player: Ptr, steed: Ptr, (from, to): (f64, f64)) -> u64 {
+    let emits: Vec<String> = st.guns[gi].weapon.seq("fire").map(|q| q.emits_between(from, to).into_iter().map(String::from).collect()).unwrap_or_default();
+    let mut n = 0;
+    for e in emits {
+        match fire(rt, st, gi, player, steed, &e) {
+            Ok(()) => n += 1,
+            Err(err) => {
+                st.errors += 1;
+                if st.last_error.as_deref() != Some(err.as_str()) {
+                    warn!("gun: {err}");
+                }
+                st.last_error = Some(err);
+            }
+        }
+    }
+    n
+}
+
+/// The local monarch's gun: the key, the machine, its hold on the monarch, and the words about it.
+unsafe fn tick_mine(rt: &Runtime, st: &mut State, part: Part, player: Ptr, steed: Ptr, gi: usize, pull: bool, now: f32, dt: f64, words: &mut Vec<Say>) {
+    st.steed = steed as usize;
+    let t = timing(&st.guns[gi]);
     let before = st.machine.phase;
     let busy = pull || st.machine.busy();
-    let held = busy && (now < st.forced_until || key_held(rt) == Some(true));
+    let held = busy && (now < st.forced_until || key_held(rt, part != Part::Solo) == Some(true));
     let broken = busy && get::<i32>(rt, player, "get_actionState") != Some(MANUAL_ATTACK);
+    let starts = pull && !broken && matches!(before, Phase::Rest | Phase::SpinDown);
     let fired = st.machine.step(&t, pull && !broken, held, broken, dt);
     let m = st.machine;
-    if m.phase == Phase::SpinUp && before != Phase::SpinUp {
+    if starts {
         st.bursts += 1;
         st.broken = None;
+        st.burst = st.burst.wrapping_add(1);
+        (st.fired, st.quiet, st.open) = (0.0, 0.0, true);
+        words.push(Say::Work { fire: false, at: 0.0 });
         // The game's own standing abilities stop the mount when they start (`_controlMovement`).
         if let Some(mv) = get_obj(rt, player, "get_mover") {
             let mut zero = 0.0f32;
             let _ = invoke_inst(rt, mv, "SetSpeed", &mut [&mut zero as *mut f32 as *mut c_void]);
+        }
+    }
+    if let Some((_, to)) = fired {
+        st.fired = to;
+    }
+    if st.open {
+        st.quiet += dt;
+        if !m.busy() {
+            st.open = false;
+            words.push(Say::Over { fired: st.fired, hot: m.phase == Phase::Overheat });
+        } else if st.quiet >= SAY_MS {
+            st.quiet = 0.0;
+            words.push(Say::Work { fire: m.phase == Phase::Fire, at: m.at });
         }
     }
     if m.phase == Phase::Overheat && before != Phase::Overheat {
@@ -847,22 +1251,85 @@ pub unsafe fn tick(rt: &Runtime, solo: bool) {
     }
     if m.phase != Phase::Rest || before != Phase::Rest || pull {
         hold_ability(rt, steed, &m, &t, now);
-        crate::layer::drive((m.phase != Phase::Rest).then_some((m.phase.sequence(), m.at as u64)));
     }
-    if let Some((from, to)) = fired {
-        let emits: Vec<String> = st.guns[gi].weapon.seq("fire").map(|q| q.emits_between(from, to).into_iter().map(String::from).collect()).unwrap_or_default();
-        for e in emits {
-            if let Err(err) = fire(rt, st, gi, player, &e) {
-                st.errors += 1;
-                if st.last_error.as_deref() != Some(err.as_str()) {
-                    warn!("gun: {err}");
-                }
-                st.last_error = Some(err);
+    if let Some(span) = fired {
+        fire_all(rt, st, gi, player, steed, span);
+    }
+}
+
+/// Every pumped frame, before the layer's tick. `riders`: every monarch this game shows, on its
+/// steed.
+pub unsafe fn tick(rt: &Runtime, riders: &[crate::steeds::Rider]) {
+    let mut guard = lock(&ST);
+    let st = &mut *guard;
+    let pull = PULL.swap(false, Ordering::AcqRel);
+    let Some(now) = game_time(rt) else { return };
+    change_guns(rt, st, now);
+    if st.guns.is_empty() {
+        return;
+    }
+    // Game time stands still in a pause; a long hitch counts as a quarter second.
+    let dt = ((now - st.last).clamp(0.0, 0.25) * 1000.0) as f64;
+    st.last = now;
+    let part = crate::content::part(rt);
+    let mut words: Vec<Say> = Vec::new();
+
+    let on = riders.iter().find(|r| r.local).and_then(|r| Some((r, gun_of(rt, &st.guns, part, r.steed)?))).filter(|(r, _)| st.steed == 0 || st.steed == r.steed as usize);
+    match on {
+        Some((r, gi)) => tick_mine(rt, st, part, r.monarch, r.steed, gi, pull, now, dt, &mut words),
+        // Another steed or none: the gun is put away, and the burst with it.
+        None if st.steed != 0 => {
+            if std::mem::take(&mut st.open) {
+                words.push(Say::Over { fired: st.fired, hot: false });
+            }
+            st.machine = Machine::new();
+            st.steed = 0;
+        }
+        None => {}
+    }
+
+    // The other players' guns. One whose rider left, or sits on another steed now, is put away.
+    let theirs: Vec<(&crate::steeds::Rider, usize)> = if matches!(part, Part::Host | Part::Client) { riders.iter().filter(|r| !r.local).filter_map(|r| Some((r, gun_of(rt, &st.guns, part, r.steed)?))).collect() } else { Vec::new() };
+    st.far.retain(|slot, _| theirs.iter().any(|(r, _)| r.slot == *slot));
+    for &(r, gi) in &theirs {
+        let t = timing(&st.guns[gi]);
+        let far = st.far.entry(r.slot).or_default();
+        if far.steed != r.steed as usize {
+            if far.steed != 0 {
+                far.gun = Follower::default();
+            }
+            far.steed = r.steed as usize;
+        }
+        let was = far.gun.burst;
+        let span = far.gun.step(&t, dt);
+        if far.gun.burst != was {
+            st.broken = None;
+        }
+        if let Some(span) = span {
+            let n = fire_all(rt, st, gi, r.monarch, r.steed, span);
+            if let Some(f) = st.far.get_mut(&r.slot) {
+                f.shots += n;
             }
         }
     }
-    tick_rounds(rt, st, now, false);
-    tick_fx(rt, st, now, false);
+
+    let mine = (st.steed != 0 && st.machine.phase != Phase::Rest).then(|| (st.steed, st.machine.phase.sequence(), st.machine.at as u64));
+    let far = st.far.values().filter(|f| f.gun.phase != Phase::Rest).map(|f| (f.steed, f.gun.phase.sequence(), f.gun.at as u64));
+    crate::layer::drive(mine.into_iter().chain(far).collect());
+    let gone = part == Part::Foreign;
+    tick_rounds(rt, st, now, part == Part::Client, gone);
+    tick_fx(rt, st, now, gone);
+
+    let words = if part == Part::Solo || part == Part::Foreign { Vec::new() } else { words };
+    st.words_out += words.len() as u64;
+    let burst = st.burst;
+    drop(guard);
+    for say in words {
+        // Slot 0 is the host's own; a client's is filled in by the host.
+        if let Err(e) = crate::modnet::send_reliable(crate::content::ID, None, &Word { slot: 0, burst, say }.encode()) {
+            warn!("gun: {e:?}");
+        }
+    }
 }
 
 // ------------------------------------------------------------------ ctl
@@ -884,6 +1351,14 @@ pub fn cmd_gun(req: &Json) -> Json {
             let now = game_time(rt).unwrap_or(0.0);
             lock(&ST).forced_until = now + hold as f32 / 1000.0;
             let (mut dir, mut start, mut stop, mut pressed, mut double) = (0i32, 0u8, 0u8, 1u8, 0u8);
+            // A monarch left in the attack state gets out of it with the game's next input step,
+            // which an unfocused window may not run between two pulls.
+            if get::<i32>(rt, p, "get_actionState") == Some(MANUAL_ATTACK) {
+                let (mut none, mut no) = (0i32, [0u8; 4]);
+                let [a, b, c, d] = &mut no;
+                let idle = &mut [&mut none as *mut i32 as *mut c_void, a as *mut u8 as *mut c_void, b as *mut u8 as *mut c_void, c as *mut u8 as *mut c_void, d as *mut u8 as *mut c_void];
+                let _ = invoke_inst(rt, p, "UpdateActionState", idle);
+            }
             let args = &mut [
                 &mut dir as *mut i32 as *mut c_void,
                 &mut start as *mut u8 as *mut c_void,
@@ -899,9 +1374,14 @@ pub fn cmd_gun(req: &Json) -> Json {
         let (greed, walls) = (near_json(rt, "Enemy", x, 10.0), near_json(rt, "Wall", x, 10.0));
         let steed = field_ptr(rt, p, "_steed");
         let flag = |m: &str| steed.and_then(|s| get::<u8>(rt, s, m)).map(|v| v != 0);
-        let (ready, progress, key) = (flag("IsManualAttackReady"), flag("IsAbilityInProgress"), key_held(rt));
+        let (ready, progress, key) = (flag("IsManualAttackReady"), flag("IsAbilityInProgress"), key_held(rt, crate::coop::session_active()));
         let st = lock(&ST);
-        let pool = st.arms.as_ref().and_then(|a| pool_of(rt, target(rt, a.bullet))).map(|p| {
+        let others: Vec<Json> = st
+            .far
+            .iter()
+            .map(|(slot, f)| Json::obj().with("slot", *slot as i64).with("phase", f.gun.phase.sequence()).with("phase_ms", f.gun.at.round()).with("burst", f.gun.burst.map(|b| b as i64)).with("lost", f.gun.lost.is_some()).with("shots", f.shots))
+            .collect();
+        let pool = st.arms.first().and_then(|a| pool_of(rt, target(rt, a.bullet))).map(|p| {
             Json::obj()
                 .with("name", get_obj(rt, p, "get_gameObject").and_then(|g| obj_name(rt, g)))
                 .with("sync", fld::<u8>(rt, p, "sync").map(|v| v != 0))
@@ -918,6 +1398,12 @@ pub fn cmd_gun(req: &Json) -> Json {
             .with("action_state", get::<i32>(rt, p, "get_actionState"))
             .with("ability_ready", ready)
             .with("ability_in_progress", progress)
+            .with("burst", st.burst as i64)
+            .with("burst_ms", st.fired)
+            .with("others", others)
+            .with("words_out", st.words_out)
+            .with("words_in", st.words_in)
+            .with("round_messages_kept_back", C_QUIET.load(Ordering::Relaxed))
             .with("bursts", st.bursts)
             .with("shots", st.shots)
             .with("hits", st.hits)
@@ -1003,6 +1489,143 @@ mod tests {
         let at = m.at;
         assert_eq!(m.step(&T, false, true, false, 0.0), None);
         assert_eq!(m.at, at);
+    }
+
+    #[test]
+    fn words_round_trip_and_bad_ones_are_refused() {
+        for say in [Say::Work { fire: false, at: 12.5 }, Say::Work { fire: true, at: 3999.9 }, Say::Over { fired: 0.0, hot: false }, Say::Over { fired: 4000.0, hot: true }] {
+            let w = Word { slot: 2, burst: 65535, say };
+            let b = w.encode();
+            assert!(is_word(&b));
+            assert_eq!(Word::decode(&b), Some(w));
+            for cut in 0..b.len() {
+                assert_eq!(Word::decode(&b[..cut]), None);
+            }
+            assert_eq!(Word::decode(&[b.clone(), vec![0]].concat()), None);
+            let with = |i: usize, v: u8| {
+                let mut b = b.clone();
+                b[i] = v;
+                Word::decode(&b)
+            };
+            assert_eq!((with(1, 2), with(2, 12), with(3, 4)), (None, None, None));
+        }
+        for at in [f64::NAN, -1.0, f64::INFINITY, 1e9] {
+            assert_eq!(Word::decode(&Word { slot: 1, burst: 1, say: Say::Over { fired: at, hot: false } }.encode()), None);
+        }
+        assert!(!is_word(&crate::steeds::encode(&[], &[])), "a steed table is no gun word");
+    }
+
+    /// Rider and follower side by side: the words reach the follower `lag` ms late.
+    /// `held` ms of key, then `after` ms more. Returns both totals of fire and the follower.
+    fn side_by_side(held: f64, after: f64, lag: f64, lose_the_end: bool) -> (f64, f64, Follower) {
+        let (mut m, mut f) = (Machine::new(), Follower::default());
+        let (mut wire, mut mine, mut theirs, mut quiet): (Vec<(f64, Say)>, f64, f64, f64) = (vec![(lag, Say::Work { fire: false, at: 0.0 })], 0.0, 0.0, 0.0);
+        let (mut now, mut open) = (0.0, true);
+        m.step(&T, true, true, false, 0.0);
+        while now < held + after {
+            // The two games do not run at the same frame rate.
+            if let Some((a, b)) = m.step(&T, false, now < held, false, 16.0) {
+                mine += b - a;
+            }
+            now += 16.0;
+            quiet += 16.0;
+            if open && !m.busy() {
+                open = false;
+                if !lose_the_end {
+                    wire.push((now + lag, Say::Over { fired: mine, hot: m.phase == Phase::Overheat }));
+                }
+            } else if open && quiet >= SAY_MS {
+                quiet = 0.0;
+                wire.push((now + lag, Say::Work { fire: m.phase == Phase::Fire, at: m.at }));
+            }
+            while wire.first().is_some_and(|w| w.0 <= now) {
+                f.hear(7, wire.remove(0).1);
+            }
+            for _ in 0..2 {
+                if let Some((a, b)) = f.step(&T, 8.0) {
+                    assert!(a == theirs, "fire is played once, in order: {a} after {theirs}");
+                    theirs = b;
+                }
+            }
+        }
+        (mine, theirs, f)
+    }
+
+    #[test]
+    fn a_follower_fires_exactly_as_long_as_the_rider() {
+        for held in [0.0, 300.0, 1234.0, 3000.0, 9000.0] {
+            for lag in [0.0, 40.0, 300.0] {
+                let (mine, theirs, f) = side_by_side(held, 4000.0, lag, false);
+                assert_eq!(mine, theirs, "held {held}, lag {lag}");
+                assert!(mine >= MIN_FIRE_MS && f.phase == Phase::Rest, "{held} {lag} {:?}", f.phase);
+            }
+        }
+        // Overheated: the follower shows that too.
+        let (mine, _, f) = side_by_side(4600.0, 800.0, 40.0, false);
+        assert!((mine - T.overheat_after).abs() < 1e-6 && f.phase == Phase::Overheat, "{mine} {:?}", f.phase);
+    }
+
+    #[test]
+    fn a_follower_never_fires_for_ever() {
+        // The stop word never comes: it stops a little after the last word.
+        let (mine, theirs, f) = side_by_side(1000.0, 6000.0, 40.0, true);
+        assert!(theirs > mine && theirs <= mine + SILENCE_MS && f.phase == Phase::Rest, "{mine} {theirs}");
+        // However long the rider claims, the gun's own heat is the limit.
+        let mut f = Follower::default();
+        f.hear(1, Say::Work { fire: false, at: 0.0 });
+        f.hear(1, Say::Over { fired: 600_000.0, hot: false });
+        let total: f64 = std::iter::repeat_with(|| f.step(&T, 100.0)).take(200).flatten().map(|(a, b)| b - a).sum();
+        assert!((total - T.overheat_after).abs() < 1e-6, "{total}");
+        assert_eq!(f.phase, Phase::Rest);
+    }
+
+    #[test]
+    fn a_follower_goes_on_after_silence_and_joins_in_the_middle() {
+        let mut f = Follower::default();
+        let run = |f: &mut Follower, ms: f64| (0..(ms / 10.0) as usize).filter_map(|_| f.step(&T, 10.0)).fold((f64::MAX, 0.0f64), |a, b| (a.0.min(b.0), b.1));
+        f.hear(1, Say::Work { fire: false, at: 0.0 });
+        assert_eq!(run(&mut f, 4000.0), (0.0, SILENCE_MS));
+        assert_eq!(f.phase, Phase::Rest);
+        // The rider is heard again: the rest of the burst follows, none of it twice.
+        f.hear(1, Say::Work { fire: true, at: 2900.0 });
+        f.hear(1, Say::Over { fired: 3000.0, hot: false });
+        assert_eq!(run(&mut f, 4000.0), (SILENCE_MS, 3000.0));
+        // A copy that sees the gun first in mid-burst does not play what it missed.
+        let mut late = Follower::default();
+        late.hear(9, Say::Work { fire: true, at: 2000.0 });
+        late.hear(9, Say::Over { fired: 2500.0, hot: false });
+        assert_eq!(run(&mut late, 2000.0), (2000.0, 2500.0));
+        // Only the end of a burst: nothing to fire.
+        late.hear(10, Say::Over { fired: 900.0, hot: false });
+        assert_eq!(run(&mut late, 1000.0).1, 0.0);
+    }
+
+    #[test]
+    fn the_next_burst_waits_for_the_last_one_to_be_played_out() {
+        let mut f = Follower::default();
+        // A long hitch here: two whole bursts arrive at once.
+        for b in [1, 2] {
+            f.hear(b, Say::Work { fire: false, at: 0.0 });
+            f.hear(b, Say::Over { fired: 700.0, hot: false });
+        }
+        let spans: Vec<(f64, f64)> = (0..500).filter_map(|_| f.step(&T, 10.0)).collect();
+        let total: f64 = spans.iter().map(|(a, b)| b - a).sum();
+        assert!((total - 1400.0).abs() < 1e-6, "{total}");
+        assert_eq!((f.burst, f.phase), (Some(2), Phase::Rest));
+        // Stopped while it still spins up: no fire at all.
+        f.hear(3, Say::Work { fire: false, at: 0.0 });
+        f.step(&T, 100.0);
+        f.hear(3, Say::Over { fired: 0.0, hot: false });
+        assert!((0..200).all(|_| f.step(&T, 10.0).is_none()));
+        assert_eq!(f.phase, Phase::Rest);
+    }
+
+    #[test]
+    fn a_picture_round_ends_where_its_way_meets_a_box() {
+        let b = [5.0, 0.5, 0.0, 0.25, 0.5, 0.1];
+        assert!(meets(4.5, [4.8, 0.5], &b) && meets(4.0, [6.0, 0.5], &b), "also when a slow frame steps over it");
+        assert!(!meets(4.0, [4.7, 0.5], &b) && !meets(5.3, [5.6, 0.5], &b) && !meets(4.5, [5.0, 1.2], &b));
+        assert!(!meets(4.0, [6.0, 0.5], &[5.0, 0.5, 0.0, 0.0, 0.0, 0.0]), "a collider that is off has no box");
     }
 
     #[test]

@@ -110,11 +110,18 @@ impl crate::mods::Mod for ContentMod {
     unsafe fn on_tick(&self, rt: &Runtime) {
         refresh(rt);
         tick_sidecar(rt);
+        for (from, b) in crate::modnet::take_reliable(ID) {
+            if crate::gun::is_word(&b) {
+                crate::gun::hear(from, &b);
+            } else {
+                crate::steeds::hear(from, b);
+            }
+        }
         crate::steeds::tick(rt);
         if crate::layer::has_layers() {
-            // Firing is single player only for now: in a session the guns are look only.
-            crate::gun::tick(rt, is_solo(rt));
-            crate::layer::tick(rt, &crate::steeds::ridden(rt));
+            let riders = crate::steeds::riders(rt);
+            crate::gun::tick(rt, &riders);
+            crate::layer::tick(rt, &riders.iter().map(|r| (r.steed, r.local)).collect::<Vec<_>>());
         }
     }
     fn register_commands(&self) {
@@ -174,13 +181,10 @@ unsafe fn activate(rt: &Runtime) {
         info!("content: weapon layer {} for {} ({} sequences, sheet {}x{})", l.spec.id, l.id, l.spec.seqs.len(), l.img.w, l.img.h);
     }
     crate::layer::set_layers(rt, layers);
-    // A host's guns do not fire in a session; ours stay loaded and come back with single player.
-    if !session {
-        for g in &guns {
-            info!("content: gun {} for {} ({} rounds/s, range {} px, overheats after {} s, cools in {} s)", g.def.weapon, g.id, g.def.fire_rate, g.def.range_px, g.def.overheat_after_s, g.def.cool_s);
-        }
-        crate::gun::set_guns(guns);
+    for g in &guns {
+        info!("content: gun {} for {} ({} rounds/s, range {} px, overheats after {} s, cools in {} s)", g.def.weapon, g.id, g.def.fire_rate, g.def.range_px, g.def.overheat_after_s, g.def.cool_s);
     }
+    crate::gun::set_guns(guns);
     drop_templates(rt);
     let live = lock(&REG).active().iter().filter(|d| d.skipped.is_none()).count();
     if live == 0 {
@@ -1837,6 +1841,8 @@ unsafe fn install_hooks(rt: &Runtime) -> usize {
     hook("IslandSaveData", "TryCreateOrFind", 1, h_create as *const () as usize, &T_CREATE);
     hook("Player", "UpdateLocalPlayerModel", 0, h_localmodel as *const () as usize, &T_LOCALMODEL);
     hook("BuffUnitsSteedAbility", "OnRiderActionStateChanged", 2, crate::gun::h_rider as *const () as usize, &crate::gun::T_RIDER);
+    hook("NetworkSoftSimulator", "SendStop", 0, crate::gun::h_sendstop as *const () as usize, &crate::gun::T_SENDSTOP);
+    hook("NetworkSoftSimulator", "SendVelocity", 2, crate::gun::h_sendvelocity as *const () as usize, &crate::gun::T_SENDVELOCITY);
     n
 }
 

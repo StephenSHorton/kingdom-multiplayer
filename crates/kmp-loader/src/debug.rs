@@ -55,7 +55,7 @@ impl crate::mods::Mod for DebugMod {
             Command { name: "teleport", main_thread: true, handler: cmd_teleport, help: "{x}: move this game's own monarch to world x at once (Transform.set_position + Player.TeleportFlash, like the game's own debug teleport); any role, in a session too" },
             Command { name: "give", main_thread: true, handler: cmd_give, help: "{amount, currency?: coins|gems, slot?}: add currency to the local monarch's wallet (Wallet.AddCurrency; host or solo; another player's slot answers not_supported)" },
             Command { name: "set_time", main_thread: true, handler: cmd_set_time, help: "{day?, time?}: move the clock forward to island day and hour (DebugTools.OnButtonSkipDay + Director.AdvanceTime; host or solo, in a session too; never backwards)" },
-            Command { name: "spawn", main_thread: true, handler: cmd_spawn, help: "{name?, dx?}: spawn a debug-list prefab by name next to the local monarch (DebugTools.SpawnPrefab; solo or a host with no client: not_supported in a session); no name lists the names" },
+            Command { name: "spawn", main_thread: true, handler: cmd_spawn, help: "{name?, dx?}: spawn a debug-list prefab by name next to the local monarch (DebugTools.SpawnPrefab; in a session only prefabs with a synced pool, such as the greed); no name lists the names" },
             Command { name: "grant_steed", main_thread: true, handler: cmd_grant_steed, help: "{type: name or number, slot?}: the local monarch (or on a session's host the player in slot) rides a new steed of that SteedType, or of a content-pack steed (pack/key) (BiomeSpecificAssets.GetSteedByType + Player.Ride); in a session it reaches every player when the host runs content packs, else not_supported once a client is in" },
             Command { name: "world", main_thread: true, handler: cmd_world, help: "world query: role, day, time, season, island, walls, towers, castle, unit counts, local wallet and steed; any role (read only)" },
             Command { name: "events_since", main_thread: false, handler: cmd_events_since, help: "{since?, limit?}: notable game events with sequence numbers after since (polled edges + debug commands); any role (read only)" },
@@ -842,6 +842,21 @@ unsafe fn spawnables(rt: &Runtime) -> Result<Vec<(String, Ptr)>, String> {
     Ok(out)
 }
 
+/// Host in a session: an instance from the prefab's own synced pool, as the game's spawners do.
+unsafe fn spawn_pooled(rt: &Runtime, prefab: Ptr, mut at: [f32; 3]) -> Result<Option<f64>, String> {
+    let pool = rt.call_static(ACS, "", "Pool", "GetPoolFromPrefabAsset", &mut [prefab])?;
+    if pool.is_null() || rt.get_field::<u8>(pool, "sync") != Some(1) {
+        return Err("this one has none".into());
+    }
+    let layer = crate::rules::managers_field(rt, "world").and_then(|w| invoke_inst(rt, w, "get_gameLayer", &mut []).ok()).filter(|p| !p.is_null()).ok_or("no game layer")?;
+    let mut turn = [0.0f32, 0.0, 0.0, 1.0];
+    let go = invoke_inst(rt, pool, "FastSpawn", &mut [at.as_mut_ptr() as *mut c_void, turn.as_mut_ptr() as *mut c_void, layer, &mut -1i16 as *mut i16 as *mut c_void, &mut 0u8 as *mut u8 as *mut c_void])?;
+    if go.is_null() {
+        return Err("the pool gave nothing".into());
+    }
+    Ok(invoke_inst(rt, go, "get_transform", &mut []).ok().and_then(|t| invoke_inst(rt, t, "get_position", &mut []).ok()).and_then(|b| rt.unbox::<[f32; 3]>(b)).map(|v| v[0] as f64))
+}
+
 fn cmd_spawn(req: &Json) -> Json {
     let Some(s) = crate::shared() else { return fail("failed", "runtime not up") };
     let rt = &s.rt;
@@ -862,11 +877,6 @@ fn cmd_spawn(req: &Json) -> Json {
             return fail("bad_args", format!("no debug prefab named '{name}' ({} names; spawn without a name lists them)", list.len()));
         };
         let Some((dt, real)) = debug_tools(rt) else { return not_supported("DebugTools class not found in this build") };
-        if role == Role::Host && !real {
-            // SpawnPrefab sends static RPC 1093 to the clients, whose handler lives on their
-            // own DebugTools object; this build makes none, so a client would never get it.
-            return not_supported("in a session the clients receive debug spawns through their DebugTools object, which this build does not create; spawn solo or before anyone joins");
-        }
         let Some(p) = local_monarch(rt) else { return fail("failed", "local monarch not found") };
         let Some(at) = position(rt, p) else { return fail("failed", "cannot read the monarch position") };
         let dx = match opt_num(req, "dx") {
@@ -877,6 +887,19 @@ fn cmd_spawn(req: &Json) -> Json {
             return fail("bad_args", format!("dx {dx} is outside -100..100"));
         }
         let dx = dx as f32;
+        if role == Role::Host && !real {
+            // SpawnPrefab sends static RPC 1093 to the clients, whose handler lives on their
+            // own DebugTools object; this build makes none, so a client would never get it. What
+            // the game itself spawns from a synced pool (the greed) reaches them through the pool.
+            return match spawn_pooled(rt, *prefab, [at[0] + dx, at[1], at[2]]) {
+                Ok(x) => {
+                    info!("debug: spawn '{name}' from its synced pool at x {x:?}");
+                    push_event("spawn", "debug", Json::obj().with("name", name).with("x", x));
+                    Json::obj().with("name", name).with("x", x).with("pool", true)
+                }
+                Err(e) => not_supported(format!("in a session only what the game spawns from a synced pool can be spawned ({e}); spawn other things solo or before anyone joins")),
+            };
+        }
         // Nullable<Vector3>: { hasValue, x, y, z }.
         let mut pos = [0u8; 16];
         pos[0] = 1;
