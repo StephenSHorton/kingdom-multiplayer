@@ -277,6 +277,18 @@ Rewrite rules:
 
 OPEN: static RPCs whose payloads carry player ids or net ids. The 54 static handlers are enumerated; the M4 capture marks which payloads vary with the player.
 
+**Built for payments (2026-12-12, nplayer.rs `h_recvpay`).** `Payable.RecvPay` asks for and answers a payment; on an approval every copy runs `Pay` for the payer, and for a steed that is the payer's `Ride`. The payer is the game's player number, 1 for every client, so every other client took the payment for its own: seen live (run-1797127144), player 2's purchase put the third player's own monarch on the steed on player 3's screen, and the third player's purchase did the same to player 2. A denied payment would have been paid back to every client.
+- The host writes `100 + slot` into the request before the game reads it. The game treats every number but -1 and 0 as "its client", and its answer carries the number along to everyone. No rewriting per recipient is needed.
+- The payer reads it as 1 again. Another client runs the message with the payer's puppet as `Kingdom.playerTwo` (put back when the call ends), so the purchase happens to the puppet: the same steed object as on the host, by the game's own `Ride`.
+- This covers every payable, not only steeds. The other senders in the list above still say 1.
+
+**A horse somebody got off (same date).** For the next purchase the steed left behind must be the same object on every copy:
+- A client in a slot >= 2 loads player 2's world, so its own horse had the net id of player 2's horse. Once, when the host has counted it caught up (the host's second HELLO, after the skin select, which gives the monarch a new horse), it takes the slot's own horse id (the client reads it as 924), and player 2's puppet gets the one it had, whichever puppet comes first. A steed it buys later keeps the world's id. The id is moved with the game's `NetworkPostbox.HandleHostReclamation` (`np::rename`): taking an object out and registering it again leaves it unregistered, because its parts keep the old header.
+- A clone's horse keeps its `Persistent` now (the game switches it off on a ridden steed, so it is still not saved): `Steed.SetMode` threw without it when somebody else got on that horse.
+- On the host, the horse a Pk gets off sends its position from then on; a client reports that horse's id READY once its puppet is off it, so the host's messages about it come through.
+- When a slot >= 2 player leaves, a steed of the world it had paid for stays in the world, and the horse it started on goes (its id is the slot's), unless somebody rides it.
+- A monarch's `PayablePlayer` keeps a list of renderers to light up; a clone's was made with its first horse in it and threw on the host once that horse was gone. It is refilled after each `Ride` of a clone.
+
 ### 2.4b The `playerId = 1` ambiguity outside dispatch
 
 The swap and the origin context exist only during inbound dispatch. Two cases fall outside it.

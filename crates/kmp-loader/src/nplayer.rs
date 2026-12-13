@@ -323,6 +323,12 @@ pub struct NpNet {
     /// Client: the host's player cap (sizes the client id windows).
     pub cap: u16,
     pub puppet_queue: VecDeque<(u8, i16, f32)>,
+    /// Client in a slot >= 2: its own horse has its own id now ([`own_horse`], once a session),
+    /// and the id it had, which is player 2's horse's, until that puppet takes it.
+    pub own_horse_done: bool,
+    /// Client: the host has counted this game caught up (its second HELLO), skin select included.
+    pub in_play: bool,
+    pub p2_horse: Option<i16>,
     /// Client: (slot, MonarchType) skins to apply to puppets.
     pub skin_queue: VecDeque<(u8, i32)>,
     /// Client: slots whose puppet must go.
@@ -793,6 +799,11 @@ pub(crate) unsafe fn rider_slot(rt: &Runtime, p: Ptr) -> i32 {
     pk.or_else(|| rt.get_field::<i32>(p, "playerId")).unwrap_or(0)
 }
 
+/// Host: the global slot of a peer.
+pub(crate) fn slot_of(peer: u16) -> Option<u8> {
+    lock(&NET).as_ref().and_then(|n| n.np.slots.get(&peer).copied())
+}
+
 /// Host: global slot -> player name, of every peer that has a slot.
 pub(crate) fn slot_names() -> std::collections::BTreeMap<u8, String> {
     let names = crate::modnet::peer_names();
@@ -856,7 +867,28 @@ pub(crate) unsafe fn net_id_of(rt: &Runtime, comp: Ptr) -> Option<i16> {
 pub(crate) unsafe fn register(rt: &Runtime, comp: Ptr, id: i16) -> Result<(), String> {
     let go = invoke_inst(rt, comp, "get_gameObject", &mut [])?;
     let (mut id, mut ty) = (id, 1i32);
-    invoke_inst(rt, postbox(rt).ok_or("no postbox")?, "RegisterObject", &mut [go, &mut id as *mut i16 as *mut c_void, &mut ty as *mut i32 as *mut c_void]).map(|_| ())
+    let h = invoke_inst(rt, postbox(rt).ok_or("no postbox")?, "RegisterObject", &mut [go, &mut id as *mut i16 as *mut c_void, &mut ty as *mut i32 as *mut c_void])?;
+    // Refused without an exception: the id is taken, or the object's parts still hold a header.
+    (!h.is_null()).then_some(()).ok_or_else(|| format!("the game did not register it under {id}"))
+}
+
+/// Gives a registered component's GameObject another Dynamic net id, with the game's own call for
+/// it (`HandleHostReclamation`). Taking it out and registering it again does not work: its parts
+/// keep the old header and the game then registers nothing.
+pub(crate) unsafe fn rename(rt: &Runtime, comp: Ptr, to: i16) -> Result<i16, String> {
+    let was = net_id_of(rt, comp).ok_or("it is not registered")?;
+    if was == to {
+        return Ok(was);
+    }
+    if object_for_id(rt, to).is_some() {
+        return Err(format!("net id {to} is taken"));
+    }
+    let (mut ty, mut host, mut client) = (1i32, to, was);
+    invoke_inst(rt, postbox(rt).ok_or("no postbox")?, "HandleHostReclamation", &mut [&mut ty as *mut i32 as *mut c_void, &mut host as *mut i16 as *mut c_void, &mut client as *mut i16 as *mut c_void])?;
+    if net_id_of(rt, comp) != Some(to) {
+        return Err(format!("the game did not move it from {was} to {to}"));
+    }
+    Ok(was)
 }
 
 /// Takes a component's GameObject out of the net id table, whatever id it has.
@@ -890,7 +922,7 @@ unsafe fn set_x(rt: &Runtime, comp: Ptr, x: f32) -> Result<(), String> {
 
 /// Clones `src`'s monarch GameObject and makes the clone a remote-driven monarch registered under
 /// `id`. Used for Pk on the host (player id 1, "P2-class") and for puppets on clients (id >= 2).
-unsafe fn clone_monarch(rt: &Runtime, src: Ptr, player_id: i32, id: i16, name: &str, x: Option<f32>) -> Result<Ptr, String> {
+unsafe fn clone_monarch(rt: &Runtime, src: Ptr, player_id: i32, id: i16, horse: Option<i16>, name: &str, x: Option<f32>) -> Result<Ptr, String> {
     let go = invoke_inst(rt, src, "get_gameObject", &mut [])?;
     let before = object_for_id(rt, P2_BLOCK[0]);
     let clone_go = instantiate(rt, go)?;
@@ -915,9 +947,13 @@ unsafe fn clone_monarch(rt: &Runtime, src: Ptr, player_id: i32, id: i16, name: &
     // Out of the island save and the world-sync stream (probe answered live: without this the
     // world sync serialized Pk and its Player.GetAppearance threw). Persistent unregisters itself
     // in OnDisable/OnDestroy; DestroyImmediate runs them now.
+    // The horse keeps its own: the game switches it off on a ridden steed and needs it when the
+    // horse is let go and somebody else gets on it (`Steed.SetMode` threw without one).
     let mut gone = 0;
     if let Some(m) = unity_class(rt, "Object").and_then(|k| rt.method(k, "DestroyImmediate", 1)) {
-        for c in components_in_children(rt, clone_go, "Persistent") {
+        let go_of = |c: Ptr| invoke_inst(rt, c, "get_gameObject", &mut []).ok();
+        let horses: Vec<Option<Ptr>> = steeds.iter().map(|s| go_of(*s)).collect();
+        for c in components_in_children(rt, clone_go, "Persistent").into_iter().filter(|c| !horses.contains(&go_of(*c))) {
             match rt.invoke(m, std::ptr::null_mut(), &mut [c]) {
                 Ok(_) => gone += 1,
                 Err(e) => warn!("np: {name}: DestroyImmediate(Persistent) failed: {e}"),
@@ -926,7 +962,7 @@ unsafe fn clone_monarch(rt: &Runtime, src: Ptr, player_id: i32, id: i16, name: &
     }
     info!("np: {name}: removed {gone} Persistent component(s)");
     // Every PositionSync in the clone receives only; a child one (the cloned horse on the host)
-    // is registered as the block's +1 id (default horse) so it is network-activated.
+    // is registered (`horse`, or the block's +1 id) so it is network-activated.
     let mut child_gos: Vec<Ptr> = Vec::new();
     for ps in components_in_children(rt, clone_go, "PositionSync") {
         let (mut send, mut rb) = (0u8, 1u8);
@@ -943,8 +979,11 @@ unsafe fn clone_monarch(rt: &Runtime, src: Ptr, player_id: i32, id: i16, name: &
     let mut sid = id;
     let mut ty: i32 = 1;
     invoke_inst(rt, pb, "RegisterObject", &mut [clone_go, &mut sid as *mut i16 as *mut c_void, &mut ty as *mut i32 as *mut c_void])?;
-    if child_gos.len() == 1 {
-        let mut hid = id + 1;
+    let mut hid = horse.unwrap_or(id + 1);
+    if child_gos.len() == 1 && object_for_id(rt, hid).is_some_and(|g| crate::overlay::alive(rt, g)) {
+        // The horse that player left for another one is still out there under this id.
+        info!("np: {name}: id {hid} is a free horse's; the clone's own horse has none");
+    } else if child_gos.len() == 1 {
         let r = invoke_inst(rt, pb, "RegisterObject", &mut [child_gos[0], &mut hid as *mut i16 as *mut c_void, &mut ty as *mut i32 as *mut c_void]);
         info!("np: {name}: child PositionSync object '{}' registered as {hid}: {:?}", go_name(rt, child_gos[0]), r.map(|_| ()));
     } else if !child_gos.is_empty() {
@@ -1497,6 +1536,7 @@ pub(crate) fn on_ctrl(n: &mut coop::Net, from: u16, b: &[u8]) {
         }
         (Sess::Client(_), Some(&OP_HELLO)) if b.len() >= 2 => {
             let first = n.np.my_slot.is_none();
+            n.np.in_play |= !first;
             n.np.my_slot = Some(b[1]);
             if let Some(&c) = b.get(2) {
                 n.np.cap = c as u16;
@@ -1712,7 +1752,7 @@ unsafe fn admit_next(rt: &Runtime) {
     } else {
         match pk_of(slot) {
             Some(p) => Some(p),
-            None => match clone_monarch(rt, p2, 1, base(slot), &format!("Player {} (kmp)", slot + 1), None) {
+            None => match clone_monarch(rt, p2, 1, base(slot), None, &format!("Player {} (kmp)", slot + 1), None) {
                 Ok(p) => {
                     let h = (rt.api.il2cpp_gchandle_new)(p, false);
                     lock(&PK).push((slot, p as usize, h));
@@ -1807,6 +1847,7 @@ fn route_raw(p: u16, bytes: &[u8]) {
 /// Host main-thread tick.
 pub unsafe fn tick_host(rt: &Runtime) {
     process_leaves(rt);
+    tick_pay(rt);
     crate::rules::tick_host();
     resend_wallets(rt);
     if !ROUTING.load(Ordering::Acquire) {
@@ -1880,6 +1921,7 @@ pub unsafe fn tick_client(rt: &Runtime) {
     }
     tick_client_m5(rt);
     crate::riders::tick(rt);
+    own_horse(rt);
     let next = lock(&NET).as_mut().and_then(|n| n.np.puppet_queue.front().copied());
     let Some((slot, id, x)) = next else { return };
     let Some(src) = player(rt, true) else { return };
@@ -1891,7 +1933,9 @@ pub unsafe fn tick_client(rt: &Runtime) {
         return;
     }
     // A client's puppet must never be player 0 or 1 (those are the host and the local monarch).
-    match clone_monarch(rt, src, 2 + slot as i32, id, &format!("Player {} (kmp puppet)", slot + 1), Some(x)) {
+    // (The puppets come in any order: player 2's need not be the first.)
+    let horse = if slot == 1 { lock(&NET).as_mut().and_then(|n| n.np.p2_horse.take()) } else { None };
+    match clone_monarch(rt, src, 2 + slot as i32, id, horse, &format!("Player {} (kmp puppet)", slot + 1), Some(x)) {
         Ok(p) => {
             let h = (rt.api.il2cpp_gchandle_new)(p, false);
             lock(&PUPPETS).push((slot, id, p as usize, h));
@@ -1904,6 +1948,36 @@ pub unsafe fn tick_client(rt: &Runtime) {
             ctrl_send(vec![(kmp_net::HOST_PEER, ready_msg(id))]);
         }
         Err(e) => error!("np: puppet for slot {slot} (id {id}) failed: {e}"),
+    }
+}
+
+/// Client in a slot >= 2, once, when it has caught up: the world it loaded is player 2's, so its
+/// own horse has player 2's horse's id, while on the host it is the slot's own (base + 1, which
+/// this client reads as [`P2_DEFAULT_HORSE`]). The horse takes that id here too, and player 2's
+/// puppet gets the one it had: else a message about player 2's horse, such as the payment of
+/// whoever gets on it next, is about this player's horse here. Only once: a steed this player
+/// bought later keeps the world's id, also when the first puppet comes after that.
+unsafe fn own_horse(rt: &Runtime) {
+    if client_slot().is_none_or(|s| s < 2) || lock(&NET).as_ref().is_none_or(|n| n.np.own_horse_done) {
+        return;
+    }
+    // The slot comes before the host's world loads, and the skin select after the game's own
+    // catch-up makes the monarch a new horse: only once the host has counted this game in (live
+    // run-1797146898: renamed at the game's catch-up, the skin select's new horse had 988 again).
+    if lock(&NET).as_ref().is_none_or(|n| !n.np.in_play) {
+        return;
+    }
+    let Some(st) = player(rt, true).and_then(|me| rt.get_field::<Ptr>(me, "_steed")).filter(|s| !s.is_null()) else { return };
+    let was = match net_id_of(rt, st) {
+        Some(id) if id != P2_DEFAULT_HORSE => {
+            let r = rename(rt, st, P2_DEFAULT_HORSE);
+            info!("np: own horse is {P2_DEFAULT_HORSE} now; player 2's had its id: {r:?}");
+            r.ok()
+        }
+        _ => None,
+    };
+    if let Some(n) = lock(&NET).as_mut() {
+        (n.np.own_horse_done, n.np.p2_horse) = (true, was);
     }
 }
 
@@ -2421,6 +2495,13 @@ fn kick_peer(peer: u16) {
 // --- pay driver: the real input path with the pay key held (test drivers)
 
 struct PayHold {
+    /// Frames of it so far: in the first the key is still up, so that the game selects what the
+    /// monarch stands at now (it keeps its selection while the key is down).
+    frame: u32,
+    /// When the game last ran the pay state. It does not while it waits for a first real input (a
+    /// host that booted a saved campaign on the rig): `tick_pay` runs it then.
+    seen: u64,
+    driven: bool,
     player: usize,
     until: u64,
     down_sent: bool,
@@ -2451,6 +2532,14 @@ unsafe extern "C-unwind" fn h_paystate(this: Ptr, key: bool, down: bool, touch: 
             *g = None;
             return None;
         }
+        h.seen = tick_ms();
+        h.frame += 1;
+        if h.frame == 1 {
+            return Some((false, false));
+        }
+        if h.frame == 2 {
+            h.target = crate::shared().and_then(|s| invoke_inst(&s.rt, this, "get_selectedPayable", &mut []).ok()).unwrap_or(std::ptr::null_mut()) as usize;
+        }
         if h.down_sent && h.target != 0 {
             let cur = crate::shared().and_then(|s| invoke_inst(&s.rt, this, "get_selectedPayable", &mut []).ok()).unwrap_or(std::ptr::null_mut());
             // A payable that was just built is replaced (its object destroyed, Unity's "fake
@@ -2465,14 +2554,23 @@ unsafe extern "C-unwind" fn h_paystate(this: Ptr, key: bool, down: bool, touch: 
         let first = !h.down_sent;
         h.down_sent = true;
         C_PAY_FRAMES.fetch_add(1, Ordering::Relaxed);
-        Some(first)
+        Some((true, first))
     }))
     .ok()
     .flatten();
-    match forced {
-        Some(first) => tramp!(T_PAYSTATE, PayStateFn)(this, true, first, touch, mi),
-        None => tramp!(T_PAYSTATE, PayStateFn)(this, key, down, touch, mi),
+    let (key, down) = forced.unwrap_or((key, down));
+    tramp!(T_PAYSTATE, PayStateFn)(this, key, down, touch, mi)
+}
+
+/// Test only: a `pay` the game does not run by itself (see [`PayHold::seen`]).
+unsafe fn tick_pay(rt: &Runtime) {
+    let p = lock(&PAY_HOLD).as_ref().filter(|h| tick_ms().saturating_sub(h.seen) > 200 || h.frame > 0 && h.driven).map(|h| h.player);
+    let Some(p) = p else { return };
+    if let Some(h) = lock(&PAY_HOLD).as_mut() {
+        h.driven = true;
     }
+    let (mut a, mut b, mut c) = (0u8, 0u8, 0u8);
+    let _ = invoke_inst(rt, p as Ptr, "UpdatePayState", &mut [&mut a as *mut u8 as *mut c_void, &mut b as *mut u8 as *mut c_void, &mut c as *mut u8 as *mut c_void]);
 }
 
 // --- steeds (every player rides their own steed; see docs/design/N-PLAYER.md 3.5)
@@ -2520,6 +2618,19 @@ unsafe extern "C-unwind" fn h_ride(this: Ptr, steed: Ptr, replace: u8, apply: u8
     })
     .ok()
     .flatten();
+    let freed = catch_unwind(AssertUnwindSafe(|| {
+        // Client: the horse a puppet gets off stays in the world, and is the host's to move then.
+        if replace != 0 || !lock(&PUPPETS).iter().any(|x| x.2 == this as usize) {
+            return None;
+        }
+        let rt = &crate::shared()?.rt;
+        rt.get_field::<Ptr>(this, "_steed").filter(|o| !o.is_null() && *o != steed).and_then(|o| net_id_of(rt, o)).filter(|id| is_puppet_id(*id))
+    }))
+    .ok()
+    .flatten();
+    if let Some(id) = freed {
+        ctrl_send(vec![(kmp_net::HOST_PEER, ready_msg(id))]);
+    }
     match slot {
         Some(s) => {
             // Cleared by Drop, so a managed exception unwinding out of Ride cannot leave the
@@ -2533,9 +2644,42 @@ unsafe extern "C-unwind" fn h_ride(this: Ptr, steed: Ptr, replace: u8, apply: u8
             let prev = RIDE_SLOT.with(|c| c.replace(s));
             RIDE_STEED.with(|c| c.set(steed as usize));
             let _scope = RideScope(prev);
+            let old = catch_unwind(AssertUnwindSafe(|| crate::shared()?.rt.get_field::<Ptr>(this, "_steed").filter(|o| !o.is_null()))).ok().flatten();
             tramp!(T_RIDE, RideFn)(this, steed, replace, 0, mi);
+            // The horse it got off was driven by its player like the rest of the clone; free, it is
+            // the host's, which tells the others where it goes.
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                let Some(rt) = crate::shared().map(|s| &s.rt) else { return };
+                let Some(go) = old.filter(|o| replace == 0 && *o != steed && crate::overlay::alive(rt, *o)).and_then(|o| invoke_inst(rt, o, "get_gameObject", &mut []).ok()) else { return };
+                for ps in components_in_children(rt, go, "PositionSync") {
+                    let (mut send, mut rb) = (1u8, 1u8);
+                    let _ = invoke_inst(rt, ps, "SetLocalSyncState", &mut [&mut send as *mut u8 as *mut c_void, &mut rb as *mut u8 as *mut c_void]);
+                }
+            }));
         }
         None => tramp!(T_RIDE, RideFn)(this, steed, replace, apply, mi),
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(rt) = crate::shared().map(|s| &s.rt).filter(|_| is_clone(this)) {
+            refresh_highlight(rt, this);
+        }
+    }));
+}
+
+/// A monarch can be paid, so the game keeps a list of the renderers under it that light up when
+/// another one stands next to it. It is made once, and a clone's was made with the horse it came
+/// with: when that horse was gone, selecting the monarch threw. The list is filled with what is
+/// under the clone now (as far as it has room).
+unsafe fn refresh_highlight(rt: &Runtime, clone: Ptr) {
+    let Ok(go) = invoke_inst(rt, clone, "get_gameObject", &mut []) else { return };
+    let Ok(payable) = component(rt, go, ACS, "", "PayablePlayer", true) else { return };
+    let Some(list) = rt.get_field::<Ptr>(payable, "_spriteFXs").filter(|l| !l.is_null()) else { return };
+    let now = components_in_children(rt, go, "SpriteRendererFX");
+    if now.is_empty() {
+        return;
+    }
+    for i in 0..(rt.api.il2cpp_array_length)(list) as usize {
+        rt.set_ref_field(list, list as usize + 0x20 + i * 8, now[i % now.len()]);
     }
 }
 
@@ -2597,6 +2741,97 @@ unsafe extern "C-unwind" fn h_steed_canpay(this: Ptr, payer: Ptr, mi: *const c_v
     r
 }
 
+// --- who paid (Payable.RecvPay)
+
+/// In a payment message, "player 100 + slot" names the payer by global slot. The game writes 0 for
+/// the host and 1 for its one client, and reads every other number as its own playerTwo.
+const PAYER_BASE: i32 = 100;
+
+static T_RECVPAY: AtomicUsize = AtomicUsize::new(0);
+/// Client: another player's payments played on that player's monarch here.
+pub static C_PAY_FOR_OTHER: AtomicU64 = AtomicU64::new(0);
+
+/// The next int the game will read from a received message (`ByteBuffer`), in place.
+unsafe fn next_int(rt: &Runtime) -> Option<*mut i32> {
+    let k = rt.class(ACS, "", "ByteBuffer")?;
+    let at = rt.get_static_field::<i16>(k, "index").filter(|i| *i >= 0)? as usize;
+    let buf = rt.get_static_field::<usize>(k, "internalBuffer")? as Ptr;
+    if buf.is_null() || at + 4 > (rt.api.il2cpp_array_length)(buf) as usize {
+        return None;
+    }
+    Some((buf as usize + 0x20 + at) as *mut i32)
+}
+
+/// What a client makes of the payer in an approved (or denied) payment.
+#[derive(Debug, PartialEq, Eq)]
+enum Payer {
+    /// As the game sent it: the host, nobody.
+    Game,
+    Me,
+    Slot(u8),
+}
+
+fn payer_of(id: i32, me: Option<u8>) -> Payer {
+    match u8::try_from(id.saturating_sub(PAYER_BASE)) {
+        Ok(s) if Some(s) == me => Payer::Me,
+        Ok(s) if (1..=MAX_SLOT).contains(&s) => Payer::Slot(s),
+        _ => Payer::Game,
+    }
+}
+
+/// `Payable.RecvPay()`: a client asks the host to approve a payment, and the host tells everyone
+/// what it decided; on an approval every copy runs `Pay` for the payer, which for a steed is the
+/// payer's `Ride`. The message carries the game's player number, 1 for every client, so each of
+/// the others took the payment for its own (it got on the steed player 2 had bought, and a denied
+/// payment would have paid it back). The host now writes the payer's slot into the request before
+/// the game reads it, and the answer carries it along. The payer reads it as "1" again; another
+/// client runs the message with the payer's puppet as its playerTwo.
+unsafe extern "C-unwind" fn h_recvpay(this: Ptr, mi: *const c_void) {
+    struct Swap(Ptr, usize, Ptr);
+    impl Drop for Swap {
+        fn drop(&mut self) {
+            if let Some(s) = crate::shared() {
+                unsafe { s.rt.set_ref_field(self.0, self.1, self.2) };
+            }
+        }
+    }
+    // Some(swap): go on; None: there is nobody here to do it for.
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        let Some(rt) = crate::shared().map(|s| &s.rt).filter(|_| coop::session_active()) else { return Some(None) };
+        let Some(id) = next_int(rt) else { return Some(None) };
+        if let Some(c) = ctx_top() {
+            if std::ptr::read_unaligned(id) == 1 {
+                std::ptr::write_unaligned(id, PAYER_BASE + c.slot as i32);
+            }
+            return Some(None);
+        }
+        match payer_of(std::ptr::read_unaligned(id), client_slot()) {
+            Payer::Game => Some(None),
+            Payer::Me => {
+                std::ptr::write_unaligned(id, 1);
+                Some(None)
+            }
+            Payer::Slot(s) => {
+                let puppet = lock(&PUPPETS).iter().find(|x| x.0 == s).map(|x| x.2 as Ptr);
+                let (Some(p), Some(k)) = (puppet, kingdom(rt)) else {
+                    info!("np: slot {s} paid for a {}, but has no puppet here", rt.class_name_of(this));
+                    // Only a steed acts on the payer alone; the rest is for the world to see.
+                    return (rt.class_name_of(this) != "Steed").then_some(None);
+                };
+                let a = p2_addr(rt, k)?;
+                let swap = Swap(k, a, *(a as *const Ptr));
+                rt.set_ref_field(k, a, p);
+                C_PAY_FOR_OTHER.fetch_add(1, Ordering::Relaxed);
+                Some(Some(swap))
+            }
+        }
+    }))
+    .unwrap_or(Some(None));
+    if let Some(_swap) = r {
+        tramp!(T_RECVPAY, VoidFn)(this, mi);
+    }
+}
+
 // --- island arrival (host): P3+ land with everyone else
 
 static T_STARTPOS: AtomicUsize = AtomicUsize::new(0);
@@ -2656,6 +2891,7 @@ pub unsafe fn install_m5(rt: &Runtime) -> Vec<String> {
     hook("NetworkPostbox", "SteedTypeToCode", 1, h_steedcode as *const () as usize, &T_STEEDCODE);
     hook("CampaignSaveData", "ApplyStartPosition", 7, h_startpos as *const () as usize, &T_STARTPOS);
     hook("Steed", "CanPay", 1, h_steed_canpay as *const () as usize, &T_STEEDPAY);
+    hook("Payable", "RecvPay", 0, h_recvpay as *const () as usize, &T_RECVPAY);
     report
 }
 
@@ -2685,6 +2921,25 @@ unsafe fn destroy_clone(rt: &Runtime, p: Ptr, id: i16, name: &str) {
         let _ = rt.invoke(m, std::ptr::null_mut(), &mut [go]);
     }
     info!("np: {name}: removed");
+}
+
+/// A player left: its clone goes. A slot >= 2 player leaves a steed it paid for in the world, and
+/// the horse it started on and left for that one goes with it: its id is the slot's, and the next
+/// player in that slot needs it. (Player 2's monarch stays on the host, so its steeds do too.)
+unsafe fn remove_player(rt: &Runtime, slot: u8, p: Ptr, id: i16, name: &str) {
+    if slot >= 2 {
+        crate::steeds::leave_behind(rt, p, name);
+    }
+    destroy_clone(rt, p, id, name);
+    let Some(go) = object_for_id(rt, id + 1).filter(|g| slot >= 2 && crate::overlay::alive(rt, *g)) else { return };
+    let Ok(tr) = invoke_inst(rt, go, "get_transform", &mut []) else { return };
+    // Somebody else may have bought it.
+    let ridden = seen_monarchs(rt).iter().filter_map(|m| rt.get_field::<Ptr>(m.monarch as Ptr, "_steed")).any(|s| !s.is_null() && invoke_inst(rt, s, "get_gameObject", &mut []).ok() == Some(go));
+    if !ridden {
+        deregister(rt, tr);
+        crate::overlay::destroy(rt, go);
+        info!("np: slot {slot}: the horse it left behind is gone too (id {})", id + 1);
+    }
 }
 
 /// Host main thread: game-side teardown for peers that left.
@@ -2750,7 +3005,7 @@ unsafe fn process_leaves(rt: &Runtime) {
             }
             let pks: Vec<(u8, usize, usize)> = std::mem::take(&mut *lock(&PK));
             for (s, p, h) in pks {
-                destroy_clone(rt, p as Ptr, base(s), &format!("Player {} (kmp)", s + 1));
+                remove_player(rt, s, p as Ptr, base(s), &format!("Player {} (kmp)", s + 1));
                 (rt.api.il2cpp_gchandle_free)(h);
             }
             clear_host_skins();
@@ -2780,7 +3035,7 @@ unsafe fn process_leaves(rt: &Runtime) {
                     i.map(|i| pk.remove(i))
                 };
                 if let Some((_, p, h)) = entry {
-                    destroy_clone(rt, p as Ptr, base(s), &format!("Player {} (kmp)", s + 1));
+                    remove_player(rt, s, p as Ptr, base(s), &format!("Player {} (kmp)", s + 1));
                     (rt.api.il2cpp_gchandle_free)(h);
                 }
                 lock(&SKINS).as_mut().map(|m| m.remove(&s));
@@ -2816,7 +3071,7 @@ unsafe fn tick_client_m5(rt: &Runtime) {
             pp.iter().position(|x| x.0 == slot).map(|i| pp.remove(i))
         };
         if let Some((_, id, p, h)) = entry {
-            destroy_clone(rt, p as Ptr, id, &format!("Player {} (kmp puppet)", slot + 1));
+            remove_player(rt, slot, p as Ptr, id, &format!("Player {} (kmp puppet)", slot + 1));
             (rt.api.il2cpp_gchandle_free)(h);
         }
         lock(&CLIENT_SKINS).as_mut().map(|m| m.remove(&slot));
@@ -2928,7 +3183,7 @@ fn cmd_pay(req: &Json) -> Json {
         let ms = req.num("ms").unwrap_or(4000.0) as u64;
         let sel = invoke_inst(rt, p, "get_selectedPayable", &mut []).ok().filter(|x| !x.is_null());
         let sel_name = sel.map(|x| format!("{} at x {:?}", rt.class_name_of(x), pos_x(rt, x)));
-        *lock(&PAY_HOLD) = Some(PayHold { player: p as usize, until: tick_ms() + ms, down_sent: false, target: sel.map(|x| x as usize).unwrap_or(0) });
+        *lock(&PAY_HOLD) = Some(PayHold { player: p as usize, until: tick_ms() + ms, frame: 0, seen: tick_ms(), driven: false, down_sent: false, target: sel.map(|x| x as usize).unwrap_or(0) });
         info!("np: pay: holding the pay key for {ms} ms (selected payable {sel_name:?}, coins {:?})", wallet_coins(rt, p));
         Json::obj().with("selected", sel_name).with("coins", wallet_coins(rt, p)).with("x", pos_x(rt, p).map(|x| x as f64))
     }
@@ -3167,6 +3422,7 @@ pub(crate) fn net_json(n: &coop::Net) -> Json {
             .with("steed_remaps", C_STEED_REMAP.load(Ordering::Relaxed))
             .with("pk_placed", C_PK_PLACED.load(Ordering::Relaxed))
             .with("steed_pay_refused", C_STEED_PAY_REFUSED.load(Ordering::Relaxed))
+            .with("pay_for_other", C_PAY_FOR_OTHER.load(Ordering::Relaxed))
             .with("pay_frames", C_PAY_FRAMES.load(Ordering::Relaxed))
             .with("scoped_dispatch", C_SCOPED_DISPATCH.load(Ordering::Relaxed))
             .with("swapped_dispatch", C_SWAPPED_DISPATCH.load(Ordering::Relaxed))
@@ -3185,6 +3441,17 @@ pub(crate) fn net_json(n: &coop::Net) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_payment_names_its_payer() {
+        // The game's own numbers pass through: the host, nobody, and "1" from a client.
+        for id in [-1, 0, 1, 2, 99, PAYER_BASE, PAYER_BASE + 12, 999, i32::MIN, i32::MAX] {
+            assert_eq!(payer_of(id, Some(2)), Payer::Game, "{id}");
+        }
+        assert_eq!(payer_of(PAYER_BASE + 2, Some(2)), Payer::Me);
+        assert_eq!(payer_of(PAYER_BASE + 1, Some(2)), Payer::Slot(1));
+        assert_eq!(payer_of(PAYER_BASE + MAX_SLOT as i32, Some(1)), Payer::Slot(MAX_SLOT));
+    }
 
     #[test]
     fn sigma_is_an_involution_and_swaps_blocks() {

@@ -173,7 +173,7 @@ A placeholder, filled in for the chain-gun steed with numbers only and no art:
 - `src/chaingun_bullet.toml`: projectile 8x4, pivot (4, 2), donor `arrow`: a brass slug with a two-drawing tracer flicker.
 - `src/chaingun_impact.toml`: effect 8x8, pivot (4, 4), three drawings at 10 Hz.
 
-`python -I tools/validate_packs.py --strict` passes it with no warnings. The sheets `sprites/chaingun_{weapon,bullet,impact}.png` are generated locally (`python -I tools/art/gen_art.py packs/steeds-extra/src/<asset>.toml` for each, gitignored; decision 22). Without the weapon sheet the loader skips `chaingun`; with it but without the bullet or impact sheet it loads **look only** (`content.packs` `note` says why); with all three it fires (mod 4, `gun.rs`, single player). A `mounted_gun` needs `[base] prefab` `P1Warhorse` or `P2Warhorse`: the trigger is the warhorses' own ability. Ids come from the sorted keys, so with the sheet `chaingun` takes SteedType 100 and `grey_warhorse` 101 (the sidecar stores names, not numbers).
+`python -I tools/validate_packs.py --strict` passes it with no warnings. The sheets `sprites/chaingun_{weapon,bullet,impact}.png` are generated locally (`python -I tools/art/gen_art.py packs/steeds-extra/src/<asset>.toml` for each, gitignored; decision 22). Without the weapon sheet the loader skips `chaingun`; with it but without the bullet or impact sheet it loads **look only** (`content.packs` `note` says why); with all three it fires (mod 4, `gun.rs`; in co-op section 11). A `mounted_gun` needs `[base] prefab` `P1Warhorse` or `P2Warhorse`: the trigger is the warhorses' own ability. Ids come from the sorted keys, so with the sheet `chaingun` takes SteedType 100 and `grey_warhorse` 101 (the sidecar stores names, not numbers).
 
 ## 8. The host sends its packs to joiners (built 2026-12-12)
 
@@ -213,7 +213,7 @@ Code: `crates/kmp-loader/src/steeds.rs`, with the active set, templates and hook
 - **Net ids.** 100 + index * 12 + slot of the rider. A steed keeps its id when someone else mounts it; a taken id falls to the first free one of its twelve.
 - **Leave and rejoin.** P2's steed stays on the host as in the base game. A P3+ player's pack steed is remembered by player name until the session ends and given back on a rejoin, in any slot.
 - **Saves.** The host's sidecar also records player 2's pack steed (P3+ have no campaign record). A change waits for the game's next save, also when player 2 leaves before it. Two players on steeds of one base share that base's single campaign record; the sidecar settles who rode what on the next load.
-- **Weapon layer.** Drawn on every player's steed, on every screen. `content.layer` drives the local monarch's; the others play `rest` until mod 4 sends states.
+- **Weapon layer.** Drawn on every player's steed, on every screen. `content.layer` drives the local monarch's; a gun at work drives its rider's, on every screen (section 11).
 - **Loading screen.** Riders show their pack steed (its template goes in as the game's override steed) once this game has the host's table, which wins over the campaign's steed type. The weapon layer is not drawn there.
 - ctl: `debug.grant_steed {type, slot}` on the host; `content.packs` `co_op` (steeds as shown here, the host's table, swaps, errors).
 
@@ -221,6 +221,41 @@ Code: `crates/kmp-loader/src/steeds.rs`, with the active set, templates and hook
 - ~~Co-op activation of a session pack~~: built, section 9. Not covered there: P3+ swapping steeds by paying (open for vanilla steeds too), and island travel with more than two players (open for the whole mod).
 - ~~Which prefab the chain gun clones~~: resolved by the 3c probe (STEED-PREFABS §9): the warhorse carries `BuffUnitsSteedAbility`, not spit, so the chain gun clones `P1Warhorse` and mod 4 fires from its own code. Cloning a spit steed with warhorse frames would need the frame remap (SPRITE-STUDIO §8).
 - ~~**Loader parser.** It needs integer arrays~~: one-line all-integer arrays parse to `Value::Ints` (config.rs); the loader reads weapon-layer specs at runtime (`layer.rs`: kind, ppu, canvas, pivot, mount, sorting, sequences in file order) and the sheet with its own PNG decoder (`png.rs`).
-- **Weapon layer gaps:** only ridden steeds get the layer (a roaming mod steed shows none); the gun drives the local monarch's layer state (`gun.rs`, single player only), `content.layer` only while the gun rests; the other players' layers play `rest`; `body_map` (per-frame offsets) is not built, so the layer follows the anchor only.
+- **Weapon layer gaps:** only ridden steeds get the layer (a roaming mod steed shows none); `content.layer` drives the local monarch's only, and only while the gun rests; `body_map` (per-frame offsets) is not built, so the layer follows the anchor only.
 - **The recolour key rule** (`_RecolorA/B/C`): which `Steed` colour paints which body part is known live (STEED-PREFABS §9) and packs use it through `[look] coat_color` and friends. Which texel value selects a channel inside the shader is not decoded, so weapon-layer recolour stays `"off"`.
 - **Mint takes over.** When `kmp-mint` S6/S8 exist they implement this schema in Rust; these Python tools then become thin wrappers or are retired, with their self-test fixtures moved into Mint's tests.
+
+## 11. The gun in co-op (built 2026-12-12)
+
+Code: `crates/kmp-loader/src/gun.rs` (`Word`, `Follower`, `tick`), `layer.rs` (`drive`, per steed). Any rider's gun fires, the host's, player 2's or a later one's, and everyone sees it.
+
+**Where damage is made.** On the host, by the host's own rounds. The game does the same for its client's attacks. In the dump:
+- `Damageable.ReceiveDamage` and `Arrow.HitObject` return at once without world authority, so nothing a client's own objects touch is ever hurt.
+- The steed attacks of a remote rider run on the host's copy of that rider: `SteedAbility.ManualAttack` sends the attack animation (`Steed.PassthroughAnimationSend`), its animation event runs the attack on every copy, and only the host's counts. A spit steed's client sends "spit now" (`SendOnSpitEnd`) and the host makes the spit; `JumpAttackSteedAbility.SendAttack` is the same.
+
+So a client never reports a hit. A hit report would need one message per round, the host would have to believe it, and a round that hit a greed the host had already moved or killed would still count. With host-made rounds the hit test and the damage are one thing, in the one place where the greed is real; it lands once per round that hits, whoever rides. The cost: what a client sees hit and what the host hits can differ by a round at the edge (the two copies of a walking greed are a little apart).
+
+**The words.** The rider's game runs the gun (`Machine`: key, heat, overheat) and reacts to the key in the same frame. It tells the others on MOD_RELIABLE, id `content`, first byte `G` (a steed table starts with its version, 1): 14 bytes `['G', 1, slot, kind, burst u16, ms f64]`.
+| Word | When |
+|---|---|
+| at work, spinning up (kind 0), `ms` into it | the burst begins |
+| at work, spinning up or firing (0, 1), `ms` into it | every 500 ms of the burst |
+| over (2), or over and overheated (3), after `ms` of fire in all | the burst ends, for any reason |
+
+A client's words go to the host, which fills in the slot from the sender and passes them to every client. A burst of 4 s is about 10 messages of the rider, for 40 rounds.
+
+**The followers.** Every other copy, the host's included, plays the burst with the same phases on its own game clock (`Follower`) and makes the same rounds from the rider's weapon layer there: same emit keys, aimed at the nearest greed ahead as that copy sees it. It starts 100 ms after the first word came, so the last word, on the same road, is there before it gets that far, and it fires for exactly the `ms` the rider did: the same number of rounds on every copy.
+- **Joining in mid-burst:** the newcomer picks the burst up at the next word, at the rider's place in it, without playing what it missed.
+- **Rider gone, dismounted or on another steed:** the rider's game ends the burst with its last word; the other copies also drop it at once when that slot has no monarch or another steed. Rounds in the air fly on.
+- **A lost last word:** a follower stops 1.5 s of fire after the last word it heard, and never fires longer than the gun's own `overheat_after_s`. If the rider is heard again it goes on where it stopped.
+- **A long hitch on one copy:** words wait in order; a burst is played out before the next one begins.
+
+**A client's rounds are a picture.** They are the same arrow clones from the same kind of own, unsynced pool (the shot sound comes with them), but the game leaves their hit test to the host. The loader ends them where a contact stopped them or their way meets the box of a living greed or an intact wall, and draws the impact there.
+
+**Nothing reaches the game's network.** The pool has `sync` off, so spawning and despawning send nothing and no net id is taken. One thing had to be held back: with a client in the session the host's `ArrowAttack.FireArrowInternal` and `Arrow.HitObject` also call the arrow's `NetworkSoftSimulator.SendVelocity` / `SendStop`. Our rounds have no network header, so that call would throw, in `HitObject` before the round is marked as hit: it would hurt again at its next contact. Both are hooked: a soft simulator without a header sends nothing (`content.gun` `round_messages_kept_back` counts them).
+
+**Coinfall.** Every round, also one made for another rider, is made with `gun::MAKING_ROUND` set, so `h_arrow` leaves it alone: writs that boost arrows never boost the gun, whoever rides.
+
+**Which guns.** In a session only guns of `client_required` packs fire (every copy has their art and numbers). A host on a steed of its own `host_only` pack keeps the look, and its gun rests. In the game's own Steam co-op without a kmp session no pack steed is used.
+
+ctl `content.gun` on any copy: the local gun as before, plus `others` (per slot: phase, burst, rounds made here), `words_out`, `words_in`.

@@ -609,6 +609,23 @@ field  opt Assembly-CSharp.dll - Arrow shouldOrientate
 field  opt Assembly-CSharp.dll - Arrow _alwaysDrawTrail
 field  opt Assembly-CSharp.dll - Arrow _hasHit
 field  opt Assembly-CSharp.dll - Arrow _spriteRenderer
+class  opt Assembly-CSharp.dll - NetworkSoftSimulator
+method opt Assembly-CSharp.dll - NetworkSoftSimulator SendStop 0
+method opt Assembly-CSharp.dll - NetworkSoftSimulator SendVelocity 2
+field  opt Assembly-CSharp.dll - NetworkSoftSimulator parentHeaderRef
+class  opt Assembly-CSharp.dll - World
+method opt Assembly-CSharp.dll - World get_gameLayer 0
+class  opt Assembly-CSharp.dll - Wall
+method opt Assembly-CSharp.dll - Wall get_isIntact 0
+# --- who paid (nplayer.rs h_recvpay), a clone's steed going free (steeds.rs)
+method opt Assembly-CSharp.dll - Payable RecvPay 0
+field  opt Assembly-CSharp.dll - Payable _spriteFXs
+class  opt Assembly-CSharp.dll - ByteBuffer
+field  opt Assembly-CSharp.dll - ByteBuffer index
+field  opt Assembly-CSharp.dll - ByteBuffer internalBuffer
+method opt Assembly-CSharp.dll - NetworkPostbox HandleHostReclamation 3
+method opt Assembly-CSharp.dll - Steed SetMode 2
+method opt Assembly-CSharp.dll - Steed ClearRiderVisual 0
 field  opt Assembly-CSharp.dll - Managers pools
 method opt Assembly-CSharp.dll - PoolManager CreatePoolFor 1
 method opt Assembly-CSharp.dll - Pool GetPoolFromPrefabAsset 1
@@ -623,6 +640,7 @@ method opt Assembly-CSharp.dll - Enemy get_Damageable 0
 method opt Assembly-CSharp.dll - Enemy get_IsDespawning 0
 method opt Assembly-CSharp.dll - Damageable get_isDead 0
 method opt Assembly-CSharp.dll - Damageable get_hitPoints 0
+method opt Assembly-CSharp.dll - Damageable IsDamagedBy 1
 method opt UnityEngine.CoreModule.dll UnityEngine Object Instantiate 1
 method opt UnityEngine.CoreModule.dll UnityEngine Time get_time 0
 method opt UnityEngine.Physics2DModule.dll UnityEngine Rigidbody2D set_gravityScale 1

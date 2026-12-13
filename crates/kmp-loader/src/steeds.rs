@@ -149,6 +149,8 @@ const DEFAULT_STEED: &str = "P2Default";
 #[derive(Default)]
 struct State {
     next: u64,
+    /// Messages for the next tick (the host's tables).
+    inbox: Vec<(kmp_net::PeerId, Vec<u8>)>,
     // host
     enforce: BTreeSet<u8>,
     /// Slot -> (player name, pack steed ridden), of the players in now.
@@ -209,12 +211,31 @@ unsafe fn shown(rt: &Runtime, monarch: Ptr) -> Option<(Ptr, Shown)> {
     Some((st, Shown { ty, id: content::def_of_type(ty).map(|d| content::id_of(&d)) }))
 }
 
-/// Every player's steed this game shows, with whether it is the local monarch's (layer.rs).
-pub unsafe fn ridden(rt: &Runtime) -> Vec<(Ptr, bool)> {
+/// A monarch this game shows, on its steed.
+pub struct Rider {
+    pub slot: u8,
+    pub monarch: Ptr,
+    pub steed: Ptr,
+    /// This game's own player.
+    pub local: bool,
+}
+
+/// Every player's monarch this game shows (layer.rs, gun.rs).
+pub unsafe fn riders(rt: &Runtime) -> Vec<Rider> {
     if content::part(rt) == Part::Foreign {
         return vec![];
     }
-    np::seen_monarchs(rt).into_iter().filter_map(|m| Some((steed_of(rt, m.monarch as Ptr)?, m.local))).collect()
+    let one = |m: crate::players::SeenPlayer| Some(Rider { slot: m.slot, monarch: m.monarch as Ptr, steed: steed_of(rt, m.monarch as Ptr)?, local: m.local });
+    np::seen_monarchs(rt).into_iter().filter_map(one).collect()
+}
+
+unsafe fn ridden(rt: &Runtime) -> Vec<(Ptr, bool)> {
+    riders(rt).into_iter().map(|r| (r.steed, r.local)).collect()
+}
+
+/// A message on the `content` channel that is not a gun's (content.rs hands them out).
+pub fn hear(from: kmp_net::PeerId, b: Vec<u8>) {
+    with(|x| x.inbox.push((from, b)));
 }
 
 pub unsafe fn tick(rt: &Runtime) {
@@ -370,7 +391,7 @@ pub unsafe fn grant(rt: &Runtime, slot: u8, ty: i32) -> Result<i32, String> {
 // ------------------------------------------------------------------ client
 
 unsafe fn tick_client(rt: &Runtime, now: u64) {
-    for (from, b) in crate::modnet::take_reliable(content::ID) {
+    for (from, b) in with(|x| std::mem::take(&mut x.inbox)) {
         match decode(&b) {
             Some((t, f)) if from == kmp_net::HOST_PEER => with(|x| (x.table, x.free) = (t, f)),
             _ => warn!("steeds: malformed steed table from peer {from} ignored"),
@@ -398,8 +419,8 @@ unsafe fn tick_client(rt: &Runtime, now: u64) {
             let Some(st) = st.filter(|_| s.id.is_some() && want.net >= 0) else { continue };
             if np::net_id_of(rt, st) != Some(net) {
                 // Right steed, other id (the host's changed, or ours was never registered).
-                let was = np::deregister(rt, st);
-                let r = take_id(rt, net, st).and_then(|_| np::register(rt, st, net));
+                let was = np::net_id_of(rt, st);
+                let r = take_id(rt, net, st).and_then(|_| if was.is_some() { np::rename(rt, st, net).map(|_| ()) } else { np::register(rt, st, net) });
                 info!("steeds: slot {} steed registered as {net} (was {was:?}): {r:?}", m.slot);
             }
             continue;
@@ -579,6 +600,25 @@ unsafe fn give(rt: &Runtime, slot: u8, monarch: Ptr, ty: i32, net: Option<i16>) 
         return Err(format!("Player.Ride ran but the monarch rides type {after}, not {ty}"));
     }
     Ok(after)
+}
+
+/// A clone is about to be destroyed because its player left. A steed of the world it had paid for
+/// stays in the world, where the player got off; its own horse and a pack steed go with it.
+pub unsafe fn leave_behind(rt: &Runtime, clone: Ptr, name: &str) {
+    let Some(st) = steed_of(rt, clone) else { return };
+    let Some(net) = np::net_id_of(rt, st).filter(|n| !pack_net(*n) && np::block_owner(*n).is_none()) else { return };
+    let r = (|| -> Result<(), String> {
+        let t = get_obj(rt, st, "get_transform").ok_or("transform")?;
+        // Where the game puts a steed its rider gets off: beside the rider (a clone is at the root).
+        let up = get_obj(rt, clone, "get_transform").and_then(|c| get_obj(rt, c, "get_parent")).unwrap_or(std::ptr::null_mut());
+        invoke_inst(rt, t, "SetParent", &mut [up])?;
+        let mut free = 0i32;
+        invoke_inst(rt, st, "SetMode", &mut [&mut free as *mut i32 as *mut c_void, std::ptr::null_mut()])?;
+        invoke_inst(rt, st, "ClearRiderVisual", &mut []).map(|_| ())?;
+        rt.set_ref_field(clone, crate::coop::field_addr(rt, clone, "_steed").ok_or("_steed")?, std::ptr::null_mut());
+        Ok(())
+    })();
+    info!("steeds: {name} leaves its steed {net} in the world: {r:?}");
 }
 
 /// `content.packs` `co_op`.

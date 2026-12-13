@@ -110,11 +110,18 @@ impl crate::mods::Mod for ContentMod {
     unsafe fn on_tick(&self, rt: &Runtime) {
         refresh(rt);
         tick_sidecar(rt);
+        for (from, b) in crate::modnet::take_reliable(ID) {
+            if crate::gun::is_word(&b) {
+                crate::gun::hear(from, &b);
+            } else {
+                crate::steeds::hear(from, b);
+            }
+        }
         crate::steeds::tick(rt);
         if crate::layer::has_layers() {
-            // Firing is single player only for now: in a session the guns are look only.
-            crate::gun::tick(rt, is_solo(rt));
-            crate::layer::tick(rt, &crate::steeds::ridden(rt));
+            let riders = crate::steeds::riders(rt);
+            crate::gun::tick(rt, &riders);
+            crate::layer::tick(rt, &riders.iter().map(|r| (r.steed, r.local)).collect::<Vec<_>>());
         }
     }
     fn register_commands(&self) {
@@ -174,13 +181,10 @@ unsafe fn activate(rt: &Runtime) {
         info!("content: weapon layer {} for {} ({} sequences, sheet {}x{})", l.spec.id, l.id, l.spec.seqs.len(), l.img.w, l.img.h);
     }
     crate::layer::set_layers(rt, layers);
-    // A host's guns do not fire in a session; ours stay loaded and come back with single player.
-    if !session {
-        for g in &guns {
-            info!("content: gun {} for {} ({} rounds/s, range {} px, overheats after {} s, cools in {} s)", g.def.weapon, g.id, g.def.fire_rate, g.def.range_px, g.def.overheat_after_s, g.def.cool_s);
-        }
-        crate::gun::set_guns(guns);
+    for g in &guns {
+        info!("content: gun {} for {} ({} rounds/s, range {} px, overheats after {} s, cools in {} s)", g.def.weapon, g.id, g.def.fire_rate, g.def.range_px, g.def.overheat_after_s, g.def.cool_s);
     }
+    crate::gun::set_guns(guns);
     drop_templates(rt);
     let live = lock(&REG).active().iter().filter(|d| d.skipped.is_none()).count();
     if live == 0 {
@@ -540,7 +544,7 @@ pub fn register_commands() {
         Command { name: "layer", main_thread: true, handler: crate::layer::cmd_layer, help: "{state?, key?, nudge?: [dx, dy]}: the weapon layer on the ridden pack steed (look only): play a sequence, hold one key (null releases), nudge in game px; reports the layers, state and our renderer" },
         Command { name: "layer_probe", main_thread: true, handler: crate::layer::cmd_layer_probe, help: "read-only: the ridden steed's sprite renderers (body, rider layers, weapon layer) with sorting, material, facing and position in game px, and the rider anchor" },
         Command { name: "sprite_colors", main_thread: true, handler: crate::layer::cmd_sprite_colors, help: "{names?: [..], prefix?}: read-only: raw texel colours (GPU read-back) of loaded sprites by exact name, and the loaded sprite names with a prefix (palette measurement for tools/art)" },
-        Command { name: "gun", main_thread: true, handler: crate::gun::cmd_gun, help: "{pull?: true, hold_ms?}: the ridden steed's mounted gun: pull presses the ability key through the game's own input step (UpdateActionState) and holds it for hold_ms; reports phase, heat, rounds, hits, pool and what the rounds did to their target" },
+        Command { name: "gun", main_thread: true, handler: crate::gun::cmd_gun, help: "{pull?: true, hold_ms?, all?}: the ridden steed's mounted gun: pull presses the ability key through the game's own input step (UpdateActionState) and holds it for hold_ms; reports phase, heat, rounds, hits, pool and what the rounds did to their target; all = units: also everything with hit points that near, and whether a round may hurt it" },
         Command { name: "recolor_test", main_thread: true, handler: cmd_recolor_test, help: "{channel: a|b|c, color: #rrggbb}: set one recolour channel on the ridden steed's renderer (key-rule probe)" },
     ] {
         ctl::register(c);
@@ -1837,6 +1841,8 @@ unsafe fn install_hooks(rt: &Runtime) -> usize {
     hook("IslandSaveData", "TryCreateOrFind", 1, h_create as *const () as usize, &T_CREATE);
     hook("Player", "UpdateLocalPlayerModel", 0, h_localmodel as *const () as usize, &T_LOCALMODEL);
     hook("BuffUnitsSteedAbility", "OnRiderActionStateChanged", 2, crate::gun::h_rider as *const () as usize, &crate::gun::T_RIDER);
+    hook("NetworkSoftSimulator", "SendStop", 0, crate::gun::h_sendstop as *const () as usize, &crate::gun::T_SENDSTOP);
+    hook("NetworkSoftSimulator", "SendVelocity", 2, crate::gun::h_sendvelocity as *const () as usize, &crate::gun::T_SENDVELOCITY);
     n
 }
 

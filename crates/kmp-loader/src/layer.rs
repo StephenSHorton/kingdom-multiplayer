@@ -15,11 +15,10 @@
 //! (`behind_rider`). The game turns a steed by a negative x scale on its root (seen live), which
 //! mirrors our child for free; a rider `flipX` is copied too in case a steed uses that.
 //!
-//! The `mounted_gun` ability (gun.rs) owns the state while its gun is at work (`drive`): the
-//! layer shows the key of the gun's phase on the gun's clock (game time, so a paused game holds
-//! the frame). Otherwise the layer plays `rest`, or a sequence a ctl command asks for
-//! (`content.layer`), on its own clock at the spec's `tick_hz`. That is the local monarch's layer;
-//! every other player's plays `rest` (firing is not synced yet).
+//! The `mounted_gun` ability (gun.rs) owns the state of every player's layer whose gun is at work
+//! (`drive`): the layer shows the key of the gun's phase on the gun's clock (game time, so a paused
+//! game holds the frame). Otherwise a layer plays `rest`; the local monarch's also plays a
+//! sequence a ctl command asks for (`content.layer`), on its own clock at the spec's `tick_hz`.
 
 use crate::content::{fail, field_i32, field_ptr, get_obj, obj_name, ridden_steed};
 use crate::coop::{invoke_inst, lock};
@@ -238,11 +237,11 @@ struct State {
     sprites: Vec<(String, Vec<Vec<usize>>)>,
     /// One per ridden steed with a layer, every player's.
     on: Vec<Attached>,
-    /// What the local monarch's layer plays (`content.layer`); the others play `rest`.
+    /// What the local monarch's layer plays (`content.layer`); the others' rest without a gun.
     state: String,
     started: u64,
-    /// Set while gun.rs drives the layer: (sequence, ms into it). It wins over `state`.
-    driven: Option<(&'static str, u64)>,
+    /// The layers gun.rs drives now: (steed, sequence, ms into it). They win over `state`.
+    driven: Vec<(usize, &'static str, u64)>,
     /// Frozen on this key by `content.layer {key}`.
     hold: Option<usize>,
     /// Runtime nudge in game px (ctl only, for tuning; the spec's pivot is the real placement).
@@ -266,7 +265,7 @@ struct Attached {
 
 const NOT_SHOWN: (usize, usize) = (usize::MAX, usize::MAX);
 
-static ST: Mutex<State> = Mutex::new(State { layers: Vec::new(), sprites: Vec::new(), on: Vec::new(), state: String::new(), started: 0, driven: None, hold: None, nudge: (0, 0), errors: 0, last_error: None, attached: 0 });
+static ST: Mutex<State> = Mutex::new(State { layers: Vec::new(), sprites: Vec::new(), on: Vec::new(), state: String::new(), started: 0, driven: Vec::new(), hold: None, nudge: (0, 0), errors: 0, last_error: None, attached: 0 });
 
 /// Loads a steed entry's layer: spec from `src/`, sheet from `sprites/`, size checked.
 pub fn load(pack_dir: &std::path::Path, id: &str, spec_ref: &str) -> Result<Loaded, String> {
@@ -323,25 +322,29 @@ unsafe fn detach(rt: &Runtime, a: Attached) {
     (rt.api.il2cpp_gchandle_free)(a.sr);
 }
 
-/// The gun's phase and how far into it the gun is; `None` hands the layer back (it rests).
-pub fn drive(state: Option<(&'static str, u64)>) {
+/// Every gun at work: its steed, its phase and how far into it the gun is. A layer that is not
+/// in the list any more rests.
+pub fn drive(guns: Vec<(usize, &'static str, u64)>) {
     let mut st = lock(&ST);
-    if state.is_none() && st.driven.is_some() {
+    let mine = st.on.iter().find(|a| a.local).map(|a| a.steed);
+    let driven = |v: &[(usize, &'static str, u64)]| mine.is_some_and(|m| v.iter().any(|d| d.0 == m));
+    let (was, is) = (driven(&st.driven), driven(&guns));
+    if was && !is {
         st.state = "rest".into();
         st.started = crate::win::tick_ms();
     }
-    if state.is_some() {
+    if is {
         st.hold = None;
     }
-    st.driven = state;
+    st.driven = guns;
 }
 
-/// World position of a layer point (px from the canvas bottom-left) on the local
-/// monarch's layer, and the way it faces (+1 right, -1 left). `None` while no layer is attached.
-pub unsafe fn world_point(rt: &Runtime, spec: &LayerSpec, at: (i32, i32)) -> Option<([f32; 3], f32)> {
+/// World position of a layer point (px from the canvas bottom-left) on a ridden steed's layer,
+/// and the way it faces (+1 right, -1 left). `None` while it has no layer.
+pub unsafe fn world_point(rt: &Runtime, steed: Ptr, spec: &LayerSpec, at: (i32, i32)) -> Option<([f32; 3], f32)> {
     let (go, sr) = {
         let st = lock(&ST);
-        let a = st.on.iter().find(|a| a.local)?;
+        let a = st.on.iter().find(|a| a.steed == steed as usize)?;
         (target(rt, a.go), target(rt, a.sr))
     };
     if go.is_null() || sr.is_null() {
@@ -600,27 +603,26 @@ unsafe fn tick_one(rt: &Runtime, st: &mut State, now: u64, steed: Ptr, local: bo
         dress(rt, nudge, steed, anchor_go, go, sr, &spec);
         a.last_refresh = now.max(1);
     }
-    let (row, key) = if local {
-        if let Some((row, k)) = st.driven.and_then(|(n, ms)| spec.seq_index(n).map(|row| (row, key_at(&spec.seqs[row], ms).0))) {
-            // The gun moves on from a one-shot itself; until then its last key stands.
-            (row, k)
+    let gun = st.driven.iter().find(|d| d.0 == steed as usize).and_then(|&(_, n, ms)| spec.seq_index(n).map(|row| (row, key_at(&spec.seqs[row], ms).0)));
+    let (row, key) = if let Some(at) = gun {
+        // The gun moves on from a one-shot itself; until then its last key stands.
+        at
+    } else if local {
+        if st.state.is_empty() || spec.seq_index(&st.state).is_none() {
+            st.state = "rest".into();
+            st.started = now;
+        }
+        let Some(row) = spec.seq_index(&st.state) else { return Ok(()) };
+        let q = &spec.seqs[row];
+        let (key, done) = key_at(q, now.saturating_sub(st.started));
+        if let Some(h) = st.hold {
+            (row, h.min(q.keys.len() - 1))
+        } else if done {
+            st.state = next_state(&q.name).into();
+            st.started = now;
+            return Ok(());
         } else {
-            if st.state.is_empty() || spec.seq_index(&st.state).is_none() {
-                st.state = "rest".into();
-                st.started = now;
-            }
-            let Some(row) = spec.seq_index(&st.state) else { return Ok(()) };
-            let q = &spec.seqs[row];
-            let (key, done) = key_at(q, now.saturating_sub(st.started));
-            if let Some(h) = st.hold {
-                (row, h.min(q.keys.len() - 1))
-            } else if done {
-                st.state = next_state(&q.name).into();
-                st.started = now;
-                return Ok(());
-            } else {
-                (row, key)
-            }
+            (row, key)
         }
     } else {
         let Some(row) = spec.seq_index("rest") else { return Ok(()) };
@@ -676,10 +678,12 @@ pub fn cmd_layer(req: &Json) -> Json {
         a.shown = NOT_SHOWN;
         a.last_refresh = 0;
     }
+    let mine = st.on.iter().find(|a| a.local).map(|a| a.steed);
+    let driven = st.driven.iter().find(|d| Some(d.0) == mine).map(|d| d.1);
     let mut j = Json::obj()
         .with("layers", st.layers.iter().map(|l| Json::obj().with("id", l.id.as_str()).with("asset", l.spec.id.as_str()).with("sheet", format!("{}x{}", l.img.w, l.img.h)).with("sequences", l.spec.seqs.iter().map(|q| Json::from(format!("{} {}k {}t@{}Hz{}", q.name, q.keys.len(), q.length, q.tick_hz, if q.looped { " loop" } else { "" }))).collect::<Vec<_>>())).collect::<Vec<_>>())
-        .with("state", st.driven.map(|d| d.0.to_string()).unwrap_or_else(|| st.state.clone()))
-        .with("driven_by_gun", st.driven.is_some())
+        .with("state", driven.map(String::from).unwrap_or_else(|| st.state.clone()))
+        .with("driven_by_gun", driven.is_some())
         .with("hold", st.hold.map(|k| k as i64))
         .with("nudge", vec![Json::from(st.nudge.0 as i64), Json::from(st.nudge.1 as i64)])
         .with("attached", st.attached)
