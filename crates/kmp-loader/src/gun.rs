@@ -558,9 +558,10 @@ struct State {
     arms: Vec<Arms>,
     rounds: Vec<Round>,
     fx: Vec<Fx>,
-    /// Client: what stops a picture round, and when it was looked up.
+    /// Client: what stops a picture round, when it was looked up and around which x.
     stops: Vec<Stop>,
     stops_at: f32,
+    stops_near: Vec<f32>,
     words_out: u64,
     words_in: u64,
     /// ctl only: the key counts as held until this game time.
@@ -594,6 +595,7 @@ static ST: Mutex<State> = Mutex::new(State {
     fx: Vec::new(),
     stops: Vec::new(),
     stops_at: 0.0,
+    stops_near: Vec::new(),
     words_out: 0,
     words_in: 0,
     forced_until: 0.0,
@@ -915,6 +917,25 @@ unsafe fn near_json(rt: &Runtime, class: &str, x: f32, range: f32) -> Vec<Json> 
     v
 }
 
+/// Everything with hit points within `range` units of `x`, and whether a round may hurt it (the
+/// game's own rule for its arrows): `content.gun {"all": range}`.
+unsafe fn damageables_json(rt: &Runtime, x: f32, range: f32) -> Vec<Json> {
+    let mut v = Vec::new();
+    for d in crate::rules::find_objects(rt, "Damageable") {
+        let Some(p) = position(rt, d).filter(|p| (p[0] - x).abs() <= range) else { continue };
+        let mut arrow = 2i32;
+        v.push(
+            Json::obj()
+                .with("name", get_obj(rt, d, "get_gameObject").and_then(|g| obj_name(rt, g)))
+                .with("id", d as usize as i64)
+                .with("x", (p[0] as f64 * 100.0).round() / 100.0)
+                .with("hp", get::<i32>(rt, d, "get_hitPoints"))
+                .with("by_round", invoke_inst(rt, d, "IsDamagedBy", &mut [&mut arrow as *mut i32 as *mut c_void]).ok().and_then(|b| rt.unbox::<u8>(b)).map(|b| b != 0)),
+        );
+    }
+    v
+}
+
 /// The nearest living greed ahead of `x` within `range` units.
 unsafe fn find_mark(rt: &Runtime, x: f32, dir: f32, range: f32) -> Option<Mark> {
     let mut best: Option<(f32, Ptr, Ptr)> = None;
@@ -1026,19 +1047,29 @@ unsafe fn impact(rt: &Runtime, st: &mut State, gi: usize, round: Ptr, now: f32) 
     st.fx.extend(made);
 }
 
-/// Client: the colliders near `x` that end a round, as the host's hit test has them: living greed
-/// and intact walls. Looked up a few times a second while rounds fly.
-unsafe fn find_stops(rt: &Runtime, st: &mut State, now: f32, x: f32) {
-    if (0.0..0.15).contains(&(now - st.stops_at)) {
+/// How far around a round its stops are looked up, in units.
+const STOPS_REACH: f32 = 12.0;
+
+/// Whether the stops must be looked up again for rounds at `xs`: the last look is `age` s old, or a
+/// round flies where it did not reach (another rider's, far from the one that fired first).
+fn stops_stale(age: f32, near: &[f32], xs: &[f32]) -> bool {
+    !(0.0..0.15).contains(&age) || xs.iter().any(|x| near.iter().all(|n| (x - n).abs() > STOPS_REACH / 2.0))
+}
+
+/// Client: the colliders near the rounds in the air that end one, as the host's hit test has them:
+/// living greed and intact walls. Looked up a few times a second while rounds fly.
+unsafe fn find_stops(rt: &Runtime, st: &mut State, now: f32) {
+    let xs: Vec<f32> = st.rounds.iter().map(|r| r.x).collect();
+    if !stops_stale(now - st.stops_at, &st.stops_near, &xs) {
         return;
     }
-    st.stops_at = now;
+    (st.stops_at, st.stops_near) = (now, xs);
     for s in st.stops.drain(..) {
         (rt.api.il2cpp_gchandle_free)(s.collider);
     }
     for class in ["Enemy", "Wall"] {
         for e in crate::rules::find_objects(rt, class) {
-            if !position(rt, e).is_some_and(|p| (p[0] - x).abs() < 12.0) {
+            if !position(rt, e).is_some_and(|p| st.stops_near.iter().any(|x| (p[0] - x).abs() < STOPS_REACH)) {
                 continue;
             }
             let stands = match class {
@@ -1089,8 +1120,8 @@ unsafe fn tick_rounds_of(rt: &Runtime, st: &mut State, arms: usize, now: f32, pi
     let sprites = arms.rounds.clone();
     let active = pool_list(rt, pool, "_activeCache");
     st.rounds.retain(|r| r.gun != gi || active.iter().any(|g| *g as usize == r.go));
-    if let (true, Some(x)) = (picture, active.first().and_then(|g| position(rt, *g))) {
-        find_stops(rt, st, now, x[0]);
+    if picture && !active.is_empty() {
+        find_stops(rt, st, now);
     }
     let range = st.guns[gi].def.range_px as f32 / PPU;
     for go in active {
@@ -1336,6 +1367,7 @@ pub unsafe fn tick(rt: &Runtime, riders: &[crate::steeds::Rider]) {
 
 /// `{pull?: true, hold_ms?}`: presses the ability key the way the game's input does
 /// (`Player.UpdateActionState` with the sprint-pressed flag) and keeps it held; always reports.
+/// `{all: units}` adds everything with hit points around the monarch.
 pub fn cmd_gun(req: &Json) -> Json {
     let Some(s) = crate::shared() else { return fail("failed", "runtime not up") };
     let rt = &s.rt;
@@ -1372,6 +1404,7 @@ pub fn cmd_gun(req: &Json) -> Json {
         }
         let x = position(rt, p).map(|x| x[0]).unwrap_or(0.0);
         let (greed, walls) = (near_json(rt, "Enemy", x, 10.0), near_json(rt, "Wall", x, 10.0));
+        let all = req.num("all").map(|r| damageables_json(rt, x, r as f32));
         let steed = field_ptr(rt, p, "_steed");
         let flag = |m: &str| steed.and_then(|s| get::<u8>(rt, s, m)).map(|v| v != 0);
         let (ready, progress, key) = (flag("IsManualAttackReady"), flag("IsAbilityInProgress"), key_held(rt, crate::coop::session_active()));
@@ -1413,6 +1446,7 @@ pub fn cmd_gun(req: &Json) -> Json {
             .with("pool", pool)
             .with("greed_near", greed)
             .with("walls_near", walls)
+            .with("all", all)
             .with("errors", st.errors)
             .with("last_error", st.last_error.clone())
             .with("log", st.log.iter().map(|l| Json::from(l.as_str())).collect::<Vec<_>>())
@@ -1626,6 +1660,14 @@ mod tests {
         assert!(meets(4.5, [4.8, 0.5], &b) && meets(4.0, [6.0, 0.5], &b), "also when a slow frame steps over it");
         assert!(!meets(4.0, [4.7, 0.5], &b) && !meets(5.3, [5.6, 0.5], &b) && !meets(4.5, [5.0, 1.2], &b));
         assert!(!meets(4.0, [6.0, 0.5], &[5.0, 0.5, 0.0, 0.0, 0.0, 0.0]), "a collider that is off has no box");
+    }
+
+    #[test]
+    fn stops_are_looked_up_around_every_riders_rounds() {
+        assert!(!stops_stale(0.1, &[0.0], &[1.0, 5.0]), "one rider, looked up just now");
+        assert!(stops_stale(0.2, &[0.0], &[1.0]) && stops_stale(-1.0, &[0.0], &[1.0]), "too old, or the clock went back");
+        assert!(stops_stale(0.1, &[0.0], &[1.0, 40.0]), "a second rider fires far away");
+        assert!(!stops_stale(0.1, &[0.0, 40.0], &[1.0, 39.0]));
     }
 
     #[test]

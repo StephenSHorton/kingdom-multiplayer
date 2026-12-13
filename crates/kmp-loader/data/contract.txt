@@ -640,6 +640,7 @@ method opt Assembly-CSharp.dll - Enemy get_Damageable 0
 method opt Assembly-CSharp.dll - Enemy get_IsDespawning 0
 method opt Assembly-CSharp.dll - Damageable get_isDead 0
 method opt Assembly-CSharp.dll - Damageable get_hitPoints 0
+method opt Assembly-CSharp.dll - Damageable IsDamagedBy 1
 method opt UnityEngine.CoreModule.dll UnityEngine Object Instantiate 1
 method opt UnityEngine.CoreModule.dll UnityEngine Time get_time 0
 method opt UnityEngine.Physics2DModule.dll UnityEngine Rigidbody2D set_gravityScale 1

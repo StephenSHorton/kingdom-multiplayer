@@ -323,6 +323,10 @@ pub struct NpNet {
     /// Client: the host's player cap (sizes the client id windows).
     pub cap: u16,
     pub puppet_queue: VecDeque<(u8, i16, f32)>,
+    /// Client in a slot >= 2: its own horse has its own id now ([`own_horse`], once a session),
+    /// and the id it had, which is player 2's horse's, until that puppet takes it.
+    pub own_horse_done: bool,
+    pub p2_horse: Option<i16>,
     /// Client: (slot, MonarchType) skins to apply to puppets.
     pub skin_queue: VecDeque<(u8, i32)>,
     /// Client: slots whose puppet must go.
@@ -1914,6 +1918,7 @@ pub unsafe fn tick_client(rt: &Runtime) {
     }
     tick_client_m5(rt);
     crate::riders::tick(rt);
+    own_horse(rt);
     let next = lock(&NET).as_mut().and_then(|n| n.np.puppet_queue.front().copied());
     let Some((slot, id, x)) = next else { return };
     let Some(src) = player(rt, true) else { return };
@@ -1925,7 +1930,8 @@ pub unsafe fn tick_client(rt: &Runtime) {
         return;
     }
     // A client's puppet must never be player 0 or 1 (those are the host and the local monarch).
-    let horse = own_horse(rt, src).filter(|_| slot == 1);
+    // (The puppets come in any order: player 2's need not be the first.)
+    let horse = if slot == 1 { lock(&NET).as_mut().and_then(|n| n.np.p2_horse.take()) } else { None };
     match clone_monarch(rt, src, 2 + slot as i32, id, horse, &format!("Player {} (kmp puppet)", slot + 1), Some(x)) {
         Ok(p) => {
             let h = (rt.api.il2cpp_gchandle_new)(p, false);
@@ -1942,20 +1948,28 @@ pub unsafe fn tick_client(rt: &Runtime) {
     }
 }
 
-/// Client in a slot >= 2, before its first puppet: the world it loaded is player 2's, so its own
-/// horse has player 2's horse's id, while on the host it is the slot's own (base + 1, which this
-/// client reads as [`P2_DEFAULT_HORSE`]). The horse takes that id here too, and player 2's puppet
-/// gets the one it had (returned): else a message about player 2's horse, such as the payment of
-/// whoever gets on it next, is about this player's horse here.
-unsafe fn own_horse(rt: &Runtime, me: Ptr) -> Option<i16> {
-    if !lock(&PUPPETS).is_empty() || client_slot().is_none_or(|s| s < 2) {
-        return None;
+/// Client in a slot >= 2, once, when it has caught up: the world it loaded is player 2's, so its
+/// own horse has player 2's horse's id, while on the host it is the slot's own (base + 1, which
+/// this client reads as [`P2_DEFAULT_HORSE`]). The horse takes that id here too, and player 2's
+/// puppet gets the one it had: else a message about player 2's horse, such as the payment of
+/// whoever gets on it next, is about this player's horse here. Only once: a steed this player
+/// bought later keeps the world's id, also when the first puppet comes after that.
+unsafe fn own_horse(rt: &Runtime) {
+    if client_slot().is_none_or(|s| s < 2) || lock(&NET).as_ref().is_none_or(|n| n.np.own_horse_done) {
+        return;
     }
-    let st = rt.get_field::<Ptr>(me, "_steed").filter(|s| !s.is_null())?;
-    net_id_of(rt, st).filter(|id| *id != P2_DEFAULT_HORSE)?;
-    let r = rename(rt, st, P2_DEFAULT_HORSE);
-    info!("np: own horse is {P2_DEFAULT_HORSE} now; player 2's had its id: {r:?}");
-    r.ok()
+    let Some(st) = player(rt, true).and_then(|me| rt.get_field::<Ptr>(me, "_steed")).filter(|s| !s.is_null()) else { return };
+    let was = match net_id_of(rt, st) {
+        Some(id) if id != P2_DEFAULT_HORSE => {
+            let r = rename(rt, st, P2_DEFAULT_HORSE);
+            info!("np: own horse is {P2_DEFAULT_HORSE} now; player 2's had its id: {r:?}");
+            r.ok()
+        }
+        _ => None,
+    };
+    if let Some(n) = lock(&NET).as_mut() {
+        (n.np.own_horse_done, n.np.p2_horse) = (true, was);
+    }
 }
 
 fn ready_msg(id: i16) -> Vec<u8> {
