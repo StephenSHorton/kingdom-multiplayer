@@ -1013,7 +1013,7 @@ fn camp_from(j: &Json, key: &str, s: &Settings) -> Campaign {
         snap: None,
         dirty: false,
         land: None,
-        reign: j.num("reign").map(|x| x as i32).unwrap_or(0),
+        reign: j.num("reign").map(|x| x as i32).unwrap_or(REIGN_UNKNOWN),
     }
 }
 
@@ -1033,6 +1033,11 @@ fn cfg_for(s: &Settings, tier: TierId, seed: u64) -> DirectorConfig {
     c
 }
 
+/// A state with no reign number (an old sidecar, or one just made): it takes the game's. Reigns
+/// count from 0, so 0 must not mean this: the first reign's file, written when its crown was lost,
+/// was taken for the next reign's after a relaunch, night counter and all.
+const REIGN_UNKNOWN: i32 = -1;
+
 fn new_campaign(key: &str, s: &Settings, tier: TierId) -> Campaign {
     let seed = derive_seed(s, key);
     let c = cfg_for(s, tier, seed);
@@ -1049,7 +1054,7 @@ fn new_campaign(key: &str, s: &Settings, tier: TierId) -> Campaign {
         snap: None,
         dirty: true,
         land: None,
-        reign: 0,
+        reign: REIGN_UNKNOWN,
     }
 }
 
@@ -1955,7 +1960,7 @@ unsafe fn poll(rt: &Runtime) {
             };
             if let Some(c) = st.camp.as_mut() {
                 c.land = land;
-                if c.reign == 0 {
+                if c.reign == REIGN_UNKNOWN {
                     c.reign = reign_no;
                 }
             }
@@ -2592,6 +2597,18 @@ mod tests {
         assert_eq!(back.rhythm, r);
         assert_eq!(back.ema.value, Some(41.25));
         assert_eq!(back.seen, vec![Kind::Sapper]);
+    }
+
+    #[test]
+    fn the_first_reigns_file_keeps_its_number() {
+        let s = Settings::default();
+        let mut c = new_campaign("k1", &s, TierId::Dusk);
+        assert_eq!(c.reign, REIGN_UNKNOWN);
+        c.reign = 0;
+        c.last_n = 160;
+        let back = camp_from(&camp_json(&c), "k1", &s);
+        assert_eq!((back.reign, back.last_n), (0, 160), "reign 1 sees that this is an older reign's");
+        assert_eq!(camp_from(&Json::obj().with("opted_in", true), "k1", &s).reign, REIGN_UNKNOWN);
     }
 
     #[test]
