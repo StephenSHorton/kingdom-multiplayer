@@ -1012,6 +1012,8 @@ unsafe fn choose(rt: &Runtime, l: &mut Live, p: Pick) -> Result<String, String> 
     if !game::charge(rt, cost.coins, cost.gems) {
         return Err(format!("the purse does not hold {}", cost_text(cost)));
     }
+    // The draft's own price is not a loss (keys or ctl `act` alike).
+    l.guard.rebase(game::purse(rt));
     let mut msg = ActMsg { n: 0, screen: s.id, act, writ, paid: cost };
     if l.camp.is_none() {
         let camp = l.mirror.state.as_ref().map(|s| s.camp.clone()).unwrap_or_default();
@@ -1249,7 +1251,7 @@ unsafe fn open(rt: &Runtime, l: &mut Live, why: &str) {
     l.open = true;
     l.closed = false;
     l.pad = input::Pad::default();
-    l.guard = reopen::Guard::arm(reopen::greed_near(rt), game::purse(rt));
+    l.guard = reopen::Guard::arm(reopen::greed_near(rt), game::purse(rt), crate::debug::local_monarch(rt).and_then(|m| crate::debug::call_bool(rt, m, "get_hasCrown")));
     l.next_look = tick_ms() + POLL_MS;
     info!("coinfall: draft shown ({why})");
 }
@@ -1284,15 +1286,16 @@ unsafe fn screen_tick(rt: &Runtime, l: &mut Live) {
         l.pad = input::Pad::default();
     }
     let purse = game::purse(rt);
+    let crown = crate::debug::local_monarch(rt).and_then(|m| crate::debug::call_bool(rt, m, "get_hasCrown"));
     let Some(t) = table(l) else { return close(rt, l) };
     let busy = t.busy(s.id).is_some();
     let (v, choices) = view(&t, &s, l.mode, purse);
-    // Danger: coins out of the purse every frame, greed four times a second.
+    // Danger: coins out of the purse and the crown off the head every frame, greed four times a second.
     let near = (now >= l.next_look).then(|| {
         l.next_look = now + POLL_MS;
         reopen::greed_near(rt)
     });
-    if let Some(d) = l.guard.step(near, purse) {
+    if let Some(d) = l.guard.step(near, purse, crown) {
         return minimize(rt, l, d.name());
     }
     l.sel = l.sel.min(choices.len().saturating_sub(1));
@@ -1310,8 +1313,6 @@ unsafe fn screen_tick(rt: &Runtime, l: &mut Live) {
             let Some(p) = choices.get(l.sel).copied().flatten().filter(|_| !busy) else { return };
             let mode = l.mode;
             l.last_error = choose(rt, l, p).err();
-            // The draft's own price is not a loss.
-            l.guard.rebase(game::purse(rt));
             if let Some(e) = &l.last_error {
                 warn!("coinfall: {p:?} refused: {e}");
             }

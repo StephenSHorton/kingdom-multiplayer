@@ -16,8 +16,9 @@
 //! - **Danger:** greed coming within the game's own builder flee range of the monarch (`Worker.
 //!   fleeRange` inside the borders, `fleeRangeOutsideKingdom` outside: 5 and 10 units in code,
 //!   read from a live builder when there is one), and coins or gems leaving the purse while the
-//!   draft is open (a greed hit always knocks them out of the bag; the draft's own prices are
-//!   taken off first). Dusk puts the draft away as before.
+//!   draft is open (a greed hit knocks them out of the bag; the draft's own prices are taken off
+//!   first), and the crown leaving the monarch's head (a hit on an empty purse). Dusk puts the
+//!   draft away as before.
 
 use crate::coop::lock;
 use crate::counter::{self, PadButton};
@@ -97,6 +98,7 @@ pub fn nearest(x: f32, home: bool, r: Ranges, greed: &[f32]) -> Option<(f32, boo
 pub enum Danger {
     Greed,
     Purse,
+    Crown,
 }
 
 impl Danger {
@@ -104,6 +106,7 @@ impl Danger {
         match self {
             Danger::Greed => "greed came close",
             Danger::Purse => "coins lost",
+            Danger::Crown => "crown knocked off",
         }
     }
 }
@@ -114,25 +117,33 @@ impl Danger {
 pub struct Guard {
     near: bool,
     purse: Option<(u32, u32)>,
+    crown: Option<bool>,
 }
 
 impl Guard {
-    pub fn arm(near: bool, purse: (u32, u32)) -> Guard {
-        Guard { near, purse: Some(purse) }
+    pub fn arm(near: bool, purse: (u32, u32), crown: Option<bool>) -> Guard {
+        Guard { near, purse: Some(purse), crown }
     }
     /// The draft took its own price: that is not a loss.
     pub fn rebase(&mut self, purse: (u32, u32)) {
         self.purse = Some(purse);
     }
-    /// One look. `near` = None when the greed were not looked at this time.
-    pub fn step(&mut self, near: Option<bool>, purse: (u32, u32)) -> Option<Danger> {
+    /// One look. `near` = None when the greed were not looked at this time; `crown` = None when
+    /// it could not be read.
+    pub fn step(&mut self, near: Option<bool>, purse: (u32, u32), crown: Option<bool>) -> Option<Danger> {
         let lost = self.purse.is_some_and(|p| purse.0 < p.0 || purse.1 < p.1);
         self.purse = Some(purse);
+        let knocked = self.crown == Some(true) && crown == Some(false);
+        if crown.is_some() {
+            self.crown = crown;
+        }
         let came = near.is_some_and(|n| n && !self.near);
         if let Some(n) = near {
             self.near = n;
         }
-        if came {
+        if knocked {
+            Some(Danger::Crown)
+        } else if came {
             Some(Danger::Greed)
         } else if lost {
             Some(Danger::Purse)
@@ -312,23 +323,33 @@ mod tests {
 
     #[test]
     fn danger_minimizes_on_its_edge_only() {
-        let mut g = Guard::arm(false, (10, 0));
-        assert_eq!(g.step(None, (10, 0)), None);
-        assert_eq!(g.step(Some(false), (10, 0)), None);
-        assert_eq!(g.step(Some(true), (10, 0)), Some(Danger::Greed), "greed came close");
-        assert_eq!(g.step(Some(true), (10, 0)), None, "still close: once");
+        const C: Option<bool> = Some(true);
+        let mut g = Guard::arm(false, (10, 0), C);
+        assert_eq!(g.step(None, (10, 0), C), None);
+        assert_eq!(g.step(Some(false), (10, 0), C), None);
+        assert_eq!(g.step(Some(true), (10, 0), C), Some(Danger::Greed), "greed came close");
+        assert_eq!(g.step(Some(true), (10, 0), C), None, "still close: once");
         // Opened on purpose with greed close: no minimize until they leave and come back.
-        let mut g = Guard::arm(true, (10, 0));
-        assert_eq!(g.step(Some(true), (10, 0)), None);
-        assert_eq!(g.step(Some(false), (10, 0)), None);
-        assert_eq!(g.step(Some(true), (10, 0)), Some(Danger::Greed));
+        let mut g = Guard::arm(true, (10, 0), C);
+        assert_eq!(g.step(Some(true), (10, 0), C), None);
+        assert_eq!(g.step(Some(false), (10, 0), C), None);
+        assert_eq!(g.step(Some(true), (10, 0), C), Some(Danger::Greed));
         // Coins knocked out of the bag; the draft's own price is not a loss; more coins are not.
-        let mut g = Guard::arm(false, (10, 1));
-        assert_eq!(g.step(None, (12, 1)), None);
+        let mut g = Guard::arm(false, (10, 1), C);
+        assert_eq!(g.step(None, (12, 1), C), None);
         g.rebase((10, 1));
-        assert_eq!(g.step(None, (10, 1)), None);
-        assert_eq!(g.step(None, (7, 1)), Some(Danger::Purse));
-        assert_eq!(g.step(None, (7, 1)), None);
-        assert_eq!(g.step(None, (7, 0)), Some(Danger::Purse), "a gem too");
+        assert_eq!(g.step(None, (10, 1), C), None);
+        assert_eq!(g.step(None, (7, 1), C), Some(Danger::Purse));
+        assert_eq!(g.step(None, (7, 1), C), None);
+        assert_eq!(g.step(None, (7, 0), C), Some(Danger::Purse), "a gem too");
+        // A hit on an empty purse knocks the crown off, with greed close since before the open.
+        let mut g = Guard::arm(true, (0, 0), C);
+        assert_eq!(g.step(Some(true), (0, 0), None), None, "unreadable: no change");
+        assert_eq!(g.step(Some(true), (0, 0), Some(false)), Some(Danger::Crown));
+        assert_eq!(g.step(Some(true), (0, 0), Some(false)), None);
+        // Opened without a crown (picked up later, then lost again).
+        let mut g = Guard::arm(false, (0, 0), Some(false));
+        assert_eq!(g.step(None, (0, 0), Some(true)), None);
+        assert_eq!(g.step(None, (0, 0), Some(false)), Some(Danger::Crown));
     }
 }
