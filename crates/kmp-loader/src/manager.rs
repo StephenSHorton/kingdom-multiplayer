@@ -478,7 +478,29 @@ enum Action {
     Toggle(String),
     Back,
 }
-static BUTTONS: Mutex<Vec<(usize, Action)>> = Mutex::new(Vec::new());
+/// (Button pointer, action, strong gchandle). The hooks match presses by pointer, so each entry
+/// holds its Button: a destroyed button's address is never reused by a game button while it is
+/// listed (a stale pointer would swallow that button's presses).
+static BUTTONS: Mutex<Vec<(usize, Action, usize)>> = Mutex::new(Vec::new());
+
+/// Lists our button `btn` for the hooks.
+unsafe fn add_button(rt: &Runtime, btn: Ptr, a: Action) {
+    let h = hold(rt, btn);
+    lock(&BUTTONS).push((btn as usize, a, h));
+}
+
+/// Stops listing the buttons whose action `gone` picks, and lets them go.
+unsafe fn drop_buttons(rt: &Runtime, gone: impl Fn(&Action) -> bool) {
+    let dropped: Vec<usize> = {
+        let mut b = lock(&BUTTONS);
+        let (out, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut *b).into_iter().partition(|(_, a, _)| gone(a));
+        *b = keep;
+        out.into_iter().map(|(_, _, h)| h).collect()
+    };
+    for h in dropped {
+        free(rt, h);
+    }
+}
 static QUEUE: Mutex<Vec<Action>> = Mutex::new(Vec::new());
 static SCREEN_OPEN: AtomicBool = AtomicBool::new(false);
 
@@ -559,7 +581,9 @@ unsafe fn inject(rt: &Runtime, u: &mut Ui, main_buttons: Ptr) -> Result<(), Stri
         invoke_inst(rt, ctr, "SetParent", &mut [col, &mut keep as *mut u8 as *mut c_void])?;
         let i = val::<i32>(rt, tr_of(rt, t), "GetSiblingIndex").unwrap_or(0) + 1;
         let _ = invoke_inst(rt, ctr, "SetSiblingIndex", &mut [&i as *const i32 as *mut c_void]);
-        lock(&BUTTONS).push((btn as usize, Action::Open));
+        // The entry this one replaces (its menu went) is no longer ours to match.
+        drop_buttons(rt, |a| *a == Action::Open);
+        add_button(rt, btn, Action::Open);
         Ok(c)
     })();
     crate::overlay::destroy(rt, holder);
@@ -830,7 +854,9 @@ unsafe fn open(rt: &Runtime, u: &mut Ui) -> Result<(), String> {
         for (i, l) in grid_nav(n, PER_COL).iter().enumerate() {
             set_nav(rt, sels[i], Nav { mode: NAV_EXPLICIT, up: sels[l[0]] as usize, down: sels[l[1]] as usize, left: sels[l[2]] as usize, right: sels[l[3]] as usize, ..Nav::default() });
         }
-        lock(&BUTTONS).extend(b);
+        for (p, a) in b {
+            add_button(rt, p as Ptr, a);
+        }
         Ok(())
     })();
     if let Err(e) = built {
@@ -864,12 +890,9 @@ unsafe fn describe(rt: &Runtime, u: &mut Ui) {
 
 unsafe fn close_screen(rt: &Runtime, sc: Screen, restore: bool) {
     let root = get(rt, sc.root);
-    {
-        let mut b = lock(&BUTTONS);
-        let mine: Vec<usize> = sc.rows.iter().map(|r| r.button).collect();
-        let back = comp(rt, get(rt, sc.back), "Button", false).map(|p| p as usize);
-        b.retain(|(p, _)| !mine.contains(p) && Some(*p) != back);
-    }
+    // Every row and Back belong to the one screen (also when the scene took it and its back
+    // button can no longer be looked up).
+    drop_buttons(rt, |a| *a != Action::Open);
     crate::overlay::destroy(rt, root);
     let mb = get(rt, sc.main_buttons);
     if restore && alive(rt, mb) {
@@ -997,7 +1020,7 @@ type CancelFn = unsafe extern "C-unwind" fn(Ptr, Ptr);
 /// A press on one of our buttons: queued for the next tick, and the button's own click (the
 /// game's listener it was cloned with) does not run.
 fn ours(this: Ptr) -> bool {
-    let a = catch_unwind(AssertUnwindSafe(|| lock(&BUTTONS).iter().find(|(p, _)| *p == this as usize).map(|(_, a)| a.clone()))).ok().flatten();
+    let a = catch_unwind(AssertUnwindSafe(|| lock(&BUTTONS).iter().find(|(p, _, _)| *p == this as usize).map(|(_, a, _)| a.clone()))).ok().flatten();
     match a {
         Some(a) => {
             HITS.fetch_add(1, Ordering::Relaxed);
