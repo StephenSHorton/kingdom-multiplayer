@@ -118,6 +118,21 @@ pub fn press(rows: &[Entry], key: &str) -> Result<(String, bool), String> {
     Ok((e.key.clone(), !e.on))
 }
 
+/// The kmp.toml keys a press writes. Coinfall and the director act only in campaigns that opted in,
+/// so switching one on also opts in new campaigns (`[coinfall]` / `[director] opt_in_new`): a file
+/// from an earlier version says `opt_in_new = false`, and On would otherwise change nothing.
+pub fn writes(key: &str, on: bool) -> Vec<(String, bool)> {
+    let mut w = vec![(key.to_string(), on)];
+    if on {
+        if key == format!("mods.{}", crate::coinfall::ID) {
+            w.push((format!("{}.opt_in_new", crate::coinfall::ID), true));
+        } else if key == format!("mods.{}", crate::mods::DIRECTOR) {
+            w.push((format!("{}.opt_in_new", crate::mods::DIRECTOR), true));
+        }
+    }
+    w
+}
+
 /// Rows whose state differs from what this launch started with: they count at the next start.
 pub fn pending(now: &[Entry], boot: &[Entry]) -> Vec<String> {
     now.iter().filter(|e| boot.iter().find(|b| b.key == e.key).is_none_or(|b| b.on != e.on)).map(|e| e.key.clone()).collect()
@@ -221,7 +236,9 @@ fn toggle(rt: &Runtime, key: &str) -> Result<(String, bool), String> {
     let c = read_config()?;
     let rows = rows_of(&c, &installed_packs());
     let (k, v) = press(&rows, key)?;
-    match crate::tomledit::write_bools(&toml_path(), &[(k.as_str(), v)], crate::config::DEFAULT_TEXT) {
+    let w = writes(&k, v);
+    let changes: Vec<(&str, bool)> = w.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    match crate::tomledit::write_bools(&toml_path(), &changes, crate::config::DEFAULT_TEXT) {
         Ok(_) => {
             WRITES.fetch_add(1, Ordering::Relaxed);
             *lock(&LAST_ERR) = None;
@@ -970,6 +987,10 @@ unsafe fn tick_inner(rt: &Runtime) {
         if !alive(rt, get(rt, u.entry)) {
             if let Err(e) = inject(rt, u, mb) {
                 note_error(u, format!("cannot add the Mods entry: {e}"));
+                // A screen still up would keep swallowing the menu's Cancel: it goes too.
+                if let Some(sc) = u.screen.take() {
+                    close_screen(rt, sc, true);
+                }
                 return;
             }
         }
@@ -1290,6 +1311,28 @@ mod tests {
     }
     fn pack() -> Vec<PackRow> {
         vec![PackRow { id: "steeds-extra".into(), name: "Extra steeds".into(), version: "0.1.0".into() }]
+    }
+
+    /// An earlier version's file: Coinfall off and new campaigns not opted in. Switching Coinfall
+    /// on in the screen must make new campaigns play it; the director alone likewise.
+    #[test]
+    fn switching_coinfall_or_the_director_on_opts_in_new_campaigns() {
+        let old = "[mods]\ncoinfall = false\n\n[coinfall]\nenabled = true\nopt_in_new = false\n\n[director]\nopt_in_new = false\n";
+        let apply = |text: &str, key: &str, on: bool| {
+            let w = writes(key, on);
+            let ch: Vec<(&str, bool)> = w.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+            String::from_utf8(crate::tomledit::set_bools(text.as_bytes(), &ch).unwrap()).unwrap()
+        };
+        let on = apply(old, "mods.coinfall", true);
+        let c = crate::config::Config::from_text(&on);
+        assert!(c.mod_enabled(crate::coinfall::ID) && c.coinfall.opt_in_new, "{on}");
+        // Off again leaves the opt-in as it is (it counts only with Coinfall on).
+        let c = crate::config::Config::from_text(&apply(&on, "mods.coinfall", false));
+        assert!(!c.mod_enabled(crate::coinfall::ID) && c.coinfall.opt_in_new);
+        let c = crate::config::Config::from_text(&apply(old, "mods.director", true));
+        assert!(c.mod_enabled(crate::mods::DIRECTOR) && c.director.opt_in_new && !c.coinfall.opt_in_new);
+        assert_eq!(writes("mods.counter", true), vec![("mods.counter".to_string(), true)]);
+        assert_eq!(writes("mods.director", false).len(), 1);
     }
 
     #[test]

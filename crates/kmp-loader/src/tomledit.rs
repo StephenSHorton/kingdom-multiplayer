@@ -103,6 +103,11 @@ fn word(v: bool) -> &'static [u8] {
 /// `section.key` with one dot (the `[mods]` and `[packs]` tables). Returns the new bytes, or why
 /// not. A file with the keys already right comes back unchanged.
 pub fn set_bools(old: &[u8], changes: &[(&str, bool)]) -> Result<Vec<u8>, String> {
+    // A UTF-16 save (Notepad's "Unicode") reads as nothing to config.rs, so the check below would
+    // pass while ASCII lines were appended to it: refused instead.
+    if old.starts_with(b"\xFF\xFE") || old.starts_with(b"\xFE\xFF") || old.contains(&0) {
+        return Err("the file is not plain text (UTF-16?); save it as UTF-8".into());
+    }
     let (bom, rest) = match old.strip_prefix(b"\xEF\xBB\xBF") {
         Some(r) => (&old[..3], r),
         None => (&old[..0], old),
@@ -291,6 +296,15 @@ mod tests {
         // A value that is not a bool: replacing it is fine as long as the result reads right.
         assert!(set_bools(b"[mods]\ncounter = 0\n", &[("mods.counter", false)]).is_ok());
         assert!(set_bools(b"[mods]\ncounter = true\n", &[("nodot", false)]).is_err());
+    }
+
+    #[test]
+    fn a_utf16_file_is_refused() {
+        let utf16: Vec<u8> = "\u{feff}[mods]\r\ncounter = true\r\n".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        assert!(set_bools(&utf16, &[("mods.counter", false)]).is_err());
+        let be: Vec<u8> = "\u{feff}a = 1\n".encode_utf16().flat_map(|u| u.to_be_bytes()).collect();
+        assert!(set_bools(&be, &[("mods.counter", false)]).is_err());
+        assert!(set_bools(b"a = 1\n\0", &[("mods.counter", false)]).is_err());
     }
 
     #[test]

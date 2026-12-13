@@ -165,7 +165,7 @@ and `[difficulty]` matter in a session.
 | `ctl_port` | `0` | Localhost control channel for the test rig and debug commands (127.0.0.1 only, 0 = off). |
 | `local_port` | `47390` | Where a second copy on this PC joins the first (127.0.0.1 only, 0 = off). |
 | `[mods] coinfall` | `true` | Coinfall, the draft-a-writ mode, in campaigns you start from now on (`[coinfall] opt_in_new`). Turns the threat director on too. |
-| `[mods] director` | not set (off) | `true`: the threat director without Coinfall. Also needs `[director] opt_in_new = true`. |
+| `[mods] director` | not set (off) | `true`: the threat director without Coinfall. Also needs `[director] opt_in_new = true`; switching it on in the **Mods** screen sets both (Coinfall likewise sets `[coinfall] opt_in_new`). |
 | `[mods] <mod>` | on | `false` turns another mod off: `counter`, `offscreen`, `content` (pack steeds), `riders`, `multiplayer`, `coop-rules`. In co-op everyone needs the same mods on. The **Mods** screen sets these. |
 | `[packs] <pack folder>` | on | `false` turns one installed content pack off. The **Mods** screen sets these. |
 | `[coinfall] opt_in_new` | `true` | Campaigns you start from now on play with Coinfall. Older ones stay as they are. |
