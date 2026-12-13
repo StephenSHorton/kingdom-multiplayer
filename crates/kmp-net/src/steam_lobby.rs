@@ -236,7 +236,25 @@ pub fn rejection_message(r: &crate::wire::Reject, cap: Option<u16>) -> String {
             return mods_message(&d);
         }
     }
+    if r.reason == crate::RejectReason::NotAccepting {
+        if let Some(m) = not_now_message(&r.detail) {
+            return m.into();
+        }
+    }
     reject_message(r.reason, cap)
+}
+
+/// `NotAccepting` with the host's word for what its game is doing (kmp-loader joinable.rs). The
+/// sentences are ours: a host cannot put text of its own on a joiner's screen.
+fn not_now_message(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "lost" => "Can't join: the host lost the crown. Try again in the next reign",
+        "cave" => "Can't join: the host is in a cave. Try again in a moment",
+        "sailing" => "Can't join: the host is at sea. Try again in a moment",
+        "loading" => "Can't join: the host's game is loading. Try again in a moment",
+        "leaving" => "Can't join: the host is leaving the campaign. Try again in a moment",
+        _ => return None,
+    })
 }
 
 pub fn reject_message(reason: crate::RejectReason, cap: Option<u16>) -> String {
@@ -730,6 +748,12 @@ mod tests {
         assert_eq!(m, "Can't join: mods differ from the host's (24 differ).");
         let two = crate::wire::ModsDiff { only_host: vec!["counter".into(), "riders".into()], only_client: vec!["content".into()], ..Default::default() };
         assert_eq!(mods_message(&two), "Can't join: mods differ. Host has: counter, riders. You have: content.");
+        for (word, want) in [("lost", "lost the crown"), ("cave", "cave"), ("sailing", "at sea"), ("loading", "loading"), ("leaving", "leaving")] {
+            let r = crate::wire::Reject { reason: crate::RejectReason::NotAccepting, detail: word.into() };
+            assert!(rejection_message(&r, None).contains(want), "{word}");
+        }
+        let odd = crate::wire::Reject { reason: crate::RejectReason::NotAccepting, detail: "<b>anything</b>".into() };
+        assert_eq!(rejection_message(&odd, None), "Can't join right now; try again in a moment");
         let bare = crate::wire::Reject { reason: crate::RejectReason::ModsMismatch, detail: String::new() };
         assert_eq!(rejection_message(&bare, None), "Can't join: mods differ from the host's");
         let full = crate::wire::Reject { reason: crate::RejectReason::Full, detail: "session full".into() };

@@ -954,6 +954,7 @@ pub unsafe fn install(rt: &Runtime) -> Result<usize, String> {
     report.push(install_shutdown_hook(rt));
     // M4: N-player host hooks (dispatch context, join scope, id remap, flag getters).
     report.extend(crate::nplayer::install(rt));
+    report.extend(crate::joinable::install(rt));
     // M6 rules + difficulty and the loading-screen riders are their own mods now (coop-rules,
     // riders; mods.rs), loaded right after this one.
     // M7: the player-facing Steam lobby flow + vanilla isolation.
@@ -1070,6 +1071,7 @@ unsafe fn install_shutdown_hook(rt: &Runtime) -> String {
 /// pointers are dead (live: the client's net thread faulted into Steam's unloaded crash handler).
 unsafe extern "C-unwind" fn h_steam_shutdown(mi: *const c_void) {
     if !STEAM_DOWN.swap(true, Ordering::AcqRel) {
+        let _ = catch_unwind(crate::sidecar::flush_before_quit);
         let _ = catch_unwind(AssertUnwindSafe(retire_for_shutdown));
     }
     tramp!(T_SHUTDOWN, ShutdownFn)(mi)
@@ -1691,6 +1693,7 @@ unsafe fn tick_autojoin(rt: &Runtime) {
         AutoStep::Wait => {}
         AutoStep::DropFailed => {
             let rejection = take_refused_session();
+            let not_now = rejection.clone().filter(|r| r.reason == kmp_net::RejectReason::NotAccepting);
             if let Some(r) = rejection.filter(|r| matches!(r.reason, kmp_net::RejectReason::ModsMismatch | kmp_net::RejectReason::ModVersion)) {
                 // Mods and the loader build are fixed for the life of the process: retrying cannot help.
                 AUTO_NEXT.store(u64::MAX, Ordering::Release);
@@ -1700,6 +1703,11 @@ unsafe fn tick_autojoin(rt: &Runtime) {
                 return;
             }
             AUTO_NEXT.store(now + AUTO_RETRY_MS, Ordering::Release);
+            // The first copy takes no players now: said once, then tried again without a word.
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if let Some(r) = not_now.filter(|_| !TOLD.swap(true, Ordering::AcqRel)) {
+                crate::steam_session::tell_player(rt, &kmp_net::steam_lobby::rejection_message(&r, None));
+            }
             info!("second copy: join 127.0.0.1:{port} ended before the game joined ({reason:?}); retry in {} s", AUTO_RETRY_MS / 1000);
         }
         AutoStep::LeaveGame => {
@@ -1865,11 +1873,27 @@ unsafe fn tick_go(rt: &Runtime) {
         _ => None,
     });
     let Some((waiting, busy, out)) = snapshot else { return };
+    let now = tick_ms();
     if waiting.is_empty() {
+        crate::joinable::refuse_waiting(false, now);
         return;
     }
-    let busy = busy || crate::nplayer::join_available(rt) != Some(true);
-    let now = tick_ms();
+    let open = crate::nplayer::join_available(rt) == Some(true);
+    // The host cannot take players (the reign ended, a cave, a sail): after a while say so to
+    // everyone who waits, instead of leaving them with no word.
+    if let Some(why) = crate::joinable::refuse_waiting(!open, now) {
+        if let Some(n) = lock(&NET).as_mut() {
+            for p in waiting {
+                if let Sess::Host(h) = &mut n.sess {
+                    let _ = h.kick(p, kmp_net::RejectReason::NotAccepting, why);
+                }
+                push_event(n, format!("peer {p}: told that this game takes no players now ({why})"));
+            }
+        }
+        crate::joinable::refuse_waiting(false, now);
+        return;
+    }
+    let busy = busy || !open;
     if let Some(p) = next_go(&waiting, busy, out, now) {
         if let Some(n) = lock(&NET).as_mut() {
             n.go_out = Some((p, now));
@@ -1884,6 +1908,8 @@ unsafe fn tick_go(rt: &Runtime) {
 unsafe fn tick_host(rt: &Runtime) {
     // Per-peer caught-up is now an edge inside the joiner's catch-up (nplayer.rs), not a mirror
     // of the one router flag; admissions of later peers and the swap invariant run here too.
+    let clients = lock(&NET).as_ref().is_some_and(|n| !n.np.slots.is_empty());
+    crate::joinable::tick_host(rt, clients);
     crate::nplayer::tick_host(rt);
     tick_go(rt);
     let next = lock(&NET).as_ref().and_then(|n| n.pending_accept.front().copied());
@@ -2195,7 +2221,8 @@ pub unsafe fn status_json(rt: &Runtime) -> Json {
         j.set("router", f);
     }
     let boss = static_obj(rt, "NetworkBigBoss", "get_Instance");
-    j.set("join_available", boss.and_then(|b| invoke_inst(rt, b, "get_joinAvailable", &mut []).ok()).and_then(|b| rt.unbox::<u8>(b)).map(|v| v != 0));
+    j.set("join_available", boss.and_then(|_| crate::nplayer::join_available(rt)));
+    j.set("joinable", crate::joinable::status_json(rt));
     let mut pos = Json::obj();
     for (name, two) in [("p1_x", false), ("p2_x", true)] {
         pos.set(name, player(rt, two).and_then(|p| pos_x(rt, p)).map(|x| x as f64));

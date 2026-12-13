@@ -125,6 +125,7 @@ pub fn msg_len(m: &[u8]) -> Option<usize> {
     let var = |o: usize| rd_i16(m, o).filter(|v| *v >= 0).map(|v| v as usize);
     let n = match code {
         30 | 31 => 5,
+        20 => 1,
         // 41 handshake ack, 42 catch-up request, 45 catch-up complete, 46 client ready, 84 world
         // sync request: code only. Sizes below are the ones seen in our captures
         // (kmp-fakeclient proto.rs walks every recorded capture.bin with the same table).
@@ -134,7 +135,15 @@ pub fn msg_len(m: &[u8]) -> Option<usize> {
         60 => 5,
         43 => 67,
         62 => 6,
-        // Pool spawn / despawn of a client-made object (coins a client drops).
+        // Host only: emblem, biome, dates, reign info, world sync chunk, challenge rank.
+        44 => 57,
+        50 => 15,
+        80 | 120 => 9,
+        83 => 22,
+        87 => 3 + var(1)?,
+        85 => 19 + i32::from_le_bytes(m.get(15..19)?.try_into().ok()?).max(0) as usize,
+        110 => pool_catchup_len(m)?,
+        // Pool spawn / despawn (from a client: of an object it made, a coin it drops).
         111 => 12,
         112 => 3,
         70 => 5 + var(3)?,
@@ -142,6 +151,44 @@ pub fn msg_len(m: &[u8]) -> Option<usize> {
         _ => return None,
     };
     (n <= m.len()).then_some(n)
+}
+
+/// One pool catch-up (110): `[code][i16 pool][i16 count][item]*count`, item = 12 bytes, a blob
+/// count and that many `[len][name][len][data]` pairs (kmp-fakeclient proto.rs has the same).
+fn pool_catchup_len(m: &[u8]) -> Option<usize> {
+    let mut p = 5;
+    for _ in 0..rd_i16(m, 3).filter(|c| *c >= 0)? {
+        let n = *m.get(p + 12)?;
+        p += 13;
+        for _ in 0..2 * n as usize {
+            p += 2 + rd_i16(m, p)? as u16 as usize;
+        }
+    }
+    Some(p)
+}
+
+/// What is left of a packet after a managed exception: the messages that start at or after the
+/// reader's position `pos` (a message is read whole before it is dispatched, so the one that
+/// threw ends there), as a packet of their own. None when nothing is left, or when a message the
+/// walk does not know hides where the next one starts (`Err` = how many messages are then lost).
+pub fn rest_after(data: &[u8], pos: usize) -> Result<Option<Vec<u8>>, usize> {
+    let count = rd_i16(data, 0).unwrap_or(0).max(0) as usize;
+    let (spans, complete) = walk(data);
+    match spans.iter().position(|s| s.0 >= pos.max(3)) {
+        Some(i) => {
+            let mut v = ((count - i) as i16).to_le_bytes().to_vec();
+            v.extend_from_slice(&data[spans[i].0..]);
+            Ok(Some(v))
+        }
+        None if complete => Ok(None),
+        // Right behind the last message the walk knows: the unknown one is the next.
+        None if spans.len() < count && spans.last().is_some_and(|s| s.0 + s.1 == pos) => {
+            let mut v = ((count - spans.len()) as i16).to_le_bytes().to_vec();
+            v.extend_from_slice(&data[pos..]);
+            Ok(Some(v))
+        }
+        None => Err(count.saturating_sub(spans.len() + 1)),
+    }
 }
 
 /// Walks a packet `[i16 count][msg]...` through known codes. Returns the message spans walked and
@@ -227,8 +274,9 @@ const HOLD_MAX: usize = 512;
 /// A puppet that is not READY this long after its first held message is not coming: its held
 /// pickups become despawns. Longer than a join, during which the host is paused.
 const HOLD_EXPIRE_MS: u64 = 60_000;
-/// Most client-made spawns/despawns kept for a joiner.
-const GAP_MAX: usize = 1024;
+/// Most messages kept for a joiner between its world sync and its catch-up. Only state messages
+/// are dropped past it, never a spawn or despawn (these stop at four times as many).
+const GAP_MAX: usize = 4096;
 
 /// The pool id of a spawn (111) or despawn (112) message.
 fn pool_id(m: &[u8]) -> Option<i16> {
@@ -291,6 +339,10 @@ pub struct NpStats {
     pub leaves: u64,
     /// Client pool spawn/despawn messages relayed to the other clients.
     pub relayed_pool: u64,
+    /// Messages kept for a joiner between its world sync and its catch-up.
+    pub gap_msgs: u64,
+    /// Other world messages broadcast in that time, which it does not get: (code, count).
+    pub gap_passed: Vec<(u8, u64)>,
 }
 
 #[derive(Default)]
@@ -310,9 +362,12 @@ pub struct NpNet {
     pub held: HashMap<(u16, i16), Vec<Vec<u8>>>,
     /// When each `held` queue got its first message (ms).
     held_since: HashMap<(u16, i16), u64>,
-    /// Pool spawns/despawns other clients made since the joiner's world sync: its snapshot may
-    /// predate them and broadcasts do not reach it yet. Sent when it is caught up.
+    /// Every pooled object spawned or despawned since the joiner's world sync, by the host or by
+    /// another client, and the messages about the objects spawned since: its snapshot may predate
+    /// them and broadcasts do not reach it yet. Sent, in order, when it is caught up.
     join_gap: Vec<Vec<u8>>,
+    /// Ids spawned (and still there) in `join_gap`.
+    gap_ids: HashSet<i16>,
     /// Peers that have been sent their world sync (code 85); world traffic waits for it.
     pub wsync_sent: HashSet<u16>,
     /// Peers that left (kmp), for the main thread's per-peer teardown.
@@ -440,10 +495,38 @@ impl NpNet {
         self.held.remove(&(p, w)).unwrap_or_default()
     }
 
+    /// Keeps one broadcast message for the joiner if it is about an object spawned or despawned
+    /// since its world sync. True = kept: the joiner must not get it now (with nobody else caught
+    /// up a broadcast would go straight to it, into a world it has not built yet).
+    fn gap_take(&mut self, m: &[u8]) -> bool {
+        if !self.joining.is_some_and(|j| self.wsync_sent.contains(&j)) {
+            return false;
+        }
+        let n = self.join_gap.len();
+        match (m.first(), pool_id(m)) {
+            (Some(111), Some(id)) if n < 4 * GAP_MAX => {
+                self.gap_ids.insert(id);
+            }
+            (Some(112), Some(id)) if n < 4 * GAP_MAX => {
+                self.gap_ids.remove(&id);
+            }
+            (Some(100), _) if rd_i16(m, 1).is_some_and(|id| self.gap_ids.contains(&id)) => {
+                if n >= GAP_MAX {
+                    return true;
+                }
+            }
+            _ => return false,
+        }
+        self.join_gap.push(m.to_vec());
+        self.st.gap_msgs += 1;
+        true
+    }
+
     /// The joiner is caught up: the pool messages it missed. A replayed spawn follows a despawn
     /// of its id, because the snapshot may already hold that object.
     fn take_join_gap(&mut self) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
+        self.gap_ids.clear();
         for m in std::mem::take(&mut self.join_gap) {
             if let (111, Some(id)) = (m[0], pool_id(&m)) {
                 out.push(despawn_msg(id));
@@ -499,7 +582,12 @@ impl NpNet {
     /// broadcast PLAYER_MODEL messages (about the real P2) reach only slot-1 clients.
     fn keep_for(&mut self, p: u16, code: u8, scope: Scope) -> bool {
         if code == 85 {
-            self.wsync_sent.insert(p);
+            // A new snapshot: what was kept before it (or for a joiner that gave up) is in it.
+            if self.wsync_sent.insert(p) {
+                self.join_gap.clear();
+                self.gap_ids.clear();
+                GAP_OPEN.store(true, Ordering::Release);
+            }
             return true;
         }
         if self.joining == Some(p) && !self.wsync_sent.contains(&p) && matches!(code, 90 | 100 | 110 | 111 | 112) {
@@ -578,8 +666,8 @@ impl NpNet {
                         self.st.relayed_pool += 1;
                     }
                 }
-                if self.joining.is_some_and(|j| j != from && self.wsync_sent.contains(&j)) && self.join_gap.len() < GAP_MAX {
-                    self.join_gap.push(m.to_vec());
+                if self.joining != Some(from) {
+                    self.gap_take(m);
                 }
                 continue;
             }
@@ -608,6 +696,13 @@ impl NpNet {
     }
 }
 
+/// Host: a joiner is between its world sync and its catch-up. The game announces no object it
+/// spawns then (`Pool.AttemptSpawnSync` sends only to a client that has caught up, and the spawns
+/// it does keep wait for a replay that never runs, N-PLAYER section 1.3): live, a first joiner
+/// never saw a Troll and an archer of the wave that came in with it. With another client in, only
+/// what is spawned inside the joiner's own join scope is lost that way. [`WorldSend`] makes the
+/// game send all of them, and [`NpNet::gap_take`] keeps them for the joiner.
+static GAP_OPEN: AtomicBool = AtomicBool::new(false);
 /// Host routing on (a first peer exists). Read on hot paths.
 pub static ROUTING: AtomicBool = AtomicBool::new(false);
 /// Host: at least one peer is caught up (the flag getters may answer for it).
@@ -1029,6 +1124,66 @@ static T_CAUGHT: AtomicUsize = AtomicUsize::new(0);
 static T_P2STATE: AtomicUsize = AtomicUsize::new(0);
 static T_FINAL: AtomicUsize = AtomicUsize::new(0);
 static M_RECEIVE: AtomicUsize = AtomicUsize::new(0);
+static T_READER: AtomicUsize = AtomicUsize::new(0);
+/// `NetworkReader._reader.m_Context.m_ReadByteIndex`, from the object.
+static OFF_READ_POS: AtomicUsize = AtomicUsize::new(0);
+/// Packets whose dispatch went on behind a message that threw, and messages lost all the same.
+pub static C_PKT_RESUMED: AtomicU64 = AtomicU64::new(0);
+pub static C_MSGS_LOST: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    /// Where [`dispatch_all`] wants the next packet's `NetworkReader` (its own stack slot, so the
+    /// game's garbage collector, which scans stacks, keeps the object).
+    static READER: Cell<*mut Ptr> = const { Cell::new(std::ptr::null_mut()) };
+}
+type ReaderCtorFn = unsafe extern "C-unwind" fn(Ptr, Ptr, i32, *const c_void);
+
+/// `NetworkReader(ref byte[], int)`: made by `SteamNetworkConnection.Receive` only, one a packet.
+unsafe extern "C-unwind" fn h_reader(this: Ptr, buf: Ptr, n: i32, mi: *const c_void) {
+    let slot = READER.with(|r| r.replace(std::ptr::null_mut()));
+    if !slot.is_null() {
+        std::ptr::write_volatile(slot, this);
+    }
+    tramp!(T_READER, ReaderCtorFn)(this, buf, n, mi)
+}
+
+/// Receive's whole loop runs inside one call, so a managed exception in one message cost every
+/// message behind it in the packet: live (run-1797107078) a call on an object the game had
+/// already destroyed threw, and the spawn of a Troll a few messages later was never seen by that
+/// client. Runs `once` (Receive on `bytes`), and after each exception again on what is left
+/// behind the message that threw. The buffer is the connection's own receive buffer.
+unsafe fn dispatch_all(bytes: Ptr, n: i32, mut once: impl FnMut(i32) -> bool) {
+    let mut n = n;
+    loop {
+        let mut reader: Ptr = std::ptr::null_mut();
+        READER.with(|r| r.set(&mut reader));
+        let threw = once(n);
+        READER.with(|r| r.set(std::ptr::null_mut()));
+        if !threw || n < 2 || bytes.is_null() {
+            return;
+        }
+        let reader = std::ptr::read_volatile(&reader);
+        let off = OFF_READ_POS.load(Ordering::Relaxed);
+        let cap = (*((bytes as usize + 0x18) as *const usize)).min(n as usize);
+        let data = std::slice::from_raw_parts_mut((bytes as usize + 0x20) as *mut u8, cap);
+        let pos = if reader.is_null() || off == 0 { 0 } else { *((reader as usize + off) as *const i32) };
+        match rest_after(data, pos.max(0) as usize) {
+            // Always shorter: the message that threw is gone.
+            Ok(Some(rest)) if pos > 2 && rest.len() < data.len() => {
+                C_PKT_RESUMED.fetch_add(1, Ordering::Relaxed);
+                let _ = catch_unwind(|| info!("np: packet of {} bytes goes on behind the message that threw (byte {pos}): {} left", data.len(), rest.len()));
+                data[..rest.len()].copy_from_slice(&rest);
+                n = rest.len() as i32;
+            }
+            Ok(None) => return,
+            r => {
+                let lost = r.err().unwrap_or(0);
+                C_MSGS_LOST.fetch_add(lost.max(1) as u64, Ordering::Relaxed);
+                let _ = catch_unwind(|| warn!("np: cannot tell where the next message starts (byte {pos} of {}): about {lost} message(s) lost", data.len()));
+                return;
+            }
+        }
+    }
+}
 static M_CATCHUP: AtomicUsize = AtomicUsize::new(0);
 static M_WSYNC: AtomicUsize = AtomicUsize::new(0);
 pub static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -1099,6 +1254,11 @@ fn note_exc(e: &str) {
 /// Runs `method` on `this` through `il2cpp_runtime_invoke` (a managed exception comes back as a
 /// value, so the swap is always undone) under `ctx`. The hook sees `bypass` and calls through.
 unsafe fn scoped_invoke(rt: &Runtime, plan: (Ctx, Option<Ptr>), bypass: u8, method: Ptr, this: Ptr, args: &mut [*mut c_void]) -> Result<Ptr, String> {
+    scoped_invoke_ex(rt, plan, bypass, method, this, args).map(|r| r.0)
+}
+
+/// [`scoped_invoke`], with whether the method threw.
+unsafe fn scoped_invoke_ex(rt: &Runtime, plan: (Ctx, Option<Ptr>), bypass: u8, method: Ptr, this: Ptr, args: &mut [*mut c_void]) -> Result<(Ptr, bool), String> {
     let guard = match catch_unwind(AssertUnwindSafe(|| enter_guard(rt, plan.0, plan.1))) {
         Ok(g) => g,
         Err(_) => return Err("enter panicked".into()),
@@ -1118,7 +1278,8 @@ unsafe fn scoped_invoke(rt: &Runtime, plan: (Ctx, Option<Ptr>), bypass: u8, meth
             C_EXC_RELOGGED.fetch_add(1, Ordering::Relaxed);
         }
     }
-    Ok(r.unwrap_or(std::ptr::null_mut()))
+    let threw = r.is_err();
+    Ok((r.unwrap_or(std::ptr::null_mut()), threw))
 }
 
 unsafe extern "C-unwind" fn h_receive(this: Ptr, bytes: Ptr, n: i32, mi: *const c_void) {
@@ -1137,27 +1298,42 @@ unsafe extern "C-unwind" fn h_receive(this: Ptr, bytes: Ptr, n: i32, mi: *const 
     let plan = catch_unwind(receive_plan).ok().flatten();
     let m = M_RECEIVE.load(Ordering::Acquire) as Ptr;
     if let (Some(plan), Some(s), false) = (plan, crate::shared(), m.is_null()) {
-        let mut nn = n;
-        if scoped_invoke(&s.rt, plan, BY_RECEIVE, m, this, &mut [bytes, &mut nn as *mut i32 as *mut c_void]).is_ok() {
+        let mut entered = true;
+        let mut first = true;
+        dispatch_all(bytes, n, |mut nn| match scoped_invoke_ex(&s.rt, plan, BY_RECEIVE, m, this, &mut [bytes, &mut nn as *mut i32 as *mut c_void]) {
+            Ok((_, threw)) => {
+                first = false;
+                threw
+            }
+            // Only the first run may fall back to the plain call below: after it the buffer holds
+            // the rest of the packet, not `n` bytes of it.
+            Err(_) => {
+                entered = !first;
+                false
+            }
+        });
+        if entered {
             return;
         }
     }
     // Client: Receive runs inside the async UNetRouter.PollMessages, and one managed exception there
     // ends that task for good (no more reads, no batch flush, so no sends: the host times us out).
-    // Run it through il2cpp_runtime_invoke so a throw costs the rest of this packet, not the session.
+    // Run it through il2cpp_runtime_invoke so a throw costs the message that threw, not the session.
     let client = coop::CLIENT.load(Ordering::Acquire) && coop::session_active();
     if let (true, Some(s), false) = (client, crate::shared(), m.is_null()) {
-        let mut nn = n;
-        BYPASS.with(|b| b.set(BY_RECEIVE));
-        let r = s.rt.invoke_ex(m, this, &mut [bytes, &mut nn as *mut i32 as *mut c_void]);
-        BYPASS.with(|b| b.set(0));
-        if let Err((e, exc)) = &r {
-            C_CLIENT_RECV_EXC.fetch_add(1, Ordering::Relaxed);
-            let _ = catch_unwind(|| note_exc(e));
-            if s.rt.log_exception(*exc) {
-                C_EXC_RELOGGED.fetch_add(1, Ordering::Relaxed);
+        dispatch_all(bytes, n, |mut nn| {
+            BYPASS.with(|b| b.set(BY_RECEIVE));
+            let r = s.rt.invoke_ex(m, this, &mut [bytes, &mut nn as *mut i32 as *mut c_void]);
+            BYPASS.with(|b| b.set(0));
+            if let Err((e, exc)) = &r {
+                C_CLIENT_RECV_EXC.fetch_add(1, Ordering::Relaxed);
+                let _ = catch_unwind(|| note_exc(e));
+                if s.rt.log_exception(*exc) {
+                    C_EXC_RELOGGED.fetch_add(1, Ordering::Relaxed);
+                }
             }
-        }
+            r.is_err()
+        });
         return;
     }
     tramp!(T_RECEIVE, ReceiveFn)(this, bytes, n, mi)
@@ -1261,15 +1437,102 @@ fn check_window(slot: u8, id: i16) -> bool {
 pub(crate) fn session_ended() {
     ROUTING.store(false, Ordering::Release);
     ANY_CAUGHT.store(false, Ordering::Release);
+    GAP_OPEN.store(false, Ordering::Release);
     crate::riders::session_ended();
 }
 
 fn getter_override() -> bool {
-    let on = coop::session_active() && ROUTING.load(Ordering::Relaxed) && ANY_CAUGHT.load(Ordering::Relaxed) && !in_join_scope();
+    let on = coop::session_active() && ROUTING.load(Ordering::Relaxed) && (FORCE_SEND.with(|f| f.get()) || (ANY_CAUGHT.load(Ordering::Relaxed) && !in_join_scope()));
     if on {
         C_GETTER_OVERRIDE.fetch_add(1, Ordering::Relaxed);
     }
     on
+}
+
+thread_local! {
+    /// Inside a [`WorldSend`]: "has the client caught up" is yes.
+    static FORCE_SEND: Cell<bool> = const { Cell::new(false) };
+}
+/// While a joiner's gap is open: what the game sends inside goes to everyone (the joiner's copy is
+/// kept for it), also from inside the join scope.
+struct WorldSend {
+    prev: bool,
+}
+impl WorldSend {
+    fn begin(wanted: impl FnOnce() -> bool) -> Option<WorldSend> {
+        if !GAP_OPEN.load(Ordering::Acquire) || !wanted() {
+            return None;
+        }
+        CTX.with(|c| c.borrow_mut().push(Ctx { peer: 0, slot: 0, join: false, reply: false }));
+        Some(WorldSend { prev: FORCE_SEND.with(|f| f.replace(true)) })
+    }
+}
+impl Drop for WorldSend {
+    fn drop(&mut self) {
+        let _ = FORCE_SEND.try_with(|f| f.set(self.prev));
+        let _ = CTX.try_with(|c| c.borrow_mut().pop());
+    }
+}
+
+static T_PB_SPAWN: AtomicUsize = AtomicUsize::new(0);
+static T_PB_DESPAWN: AtomicUsize = AtomicUsize::new(0);
+static T_HDR_REMOTE: AtomicUsize = AtomicUsize::new(0);
+static T_SPAWN_SYNC: AtomicUsize = AtomicUsize::new(0);
+static T_DESPAWN_OR: AtomicUsize = AtomicUsize::new(0);
+/// `CRPCHeader.netID`, from the object.
+static OFF_HDR_ID: AtomicUsize = AtomicUsize::new(0);
+type PbSpawnFn = unsafe extern "C-unwind" fn(Ptr, *const c_void, *const c_void);
+type HdrRemoteFn = unsafe extern "C-unwind" fn(Ptr, i32, *const c_void);
+type SpawnSyncFn = unsafe extern "C-unwind" fn(Ptr, Ptr, i16, u8, u8, *const c_void) -> Ptr;
+type DespawnOrFn = unsafe extern "C-unwind" fn(Ptr, f32, *const c_void);
+
+/// `Pool.AttemptSpawnSync(newObj, NetIDOverride, syncReceipt, activateAfterRegistration)`: registers
+/// a pooled object and announces it to a client that has caught up, then wakes it.
+unsafe extern "C-unwind" fn h_spawn_sync(this: Ptr, obj: Ptr, id: i16, receipt: u8, activate: u8, mi: *const c_void) -> Ptr {
+    let _f = catch_unwind(|| WorldSend::begin(|| true)).ok().flatten();
+    tramp!(T_SPAWN_SYNC, SpawnSyncFn)(this, obj, id, receipt, activate, mi)
+}
+
+/// `Pool.DespawnOrDestroy(clone, delay)` (static): the one despawn that asks whether the client caught up.
+unsafe extern "C-unwind" fn h_despawn_or(obj: Ptr, delay: f32, mi: *const c_void) {
+    let _f = catch_unwind(|| WorldSend::begin(|| true)).ok().flatten();
+    tramp!(T_DESPAWN_OR, DespawnOrFn)(obj, delay, mi)
+}
+
+/// `NetworkPostbox.SendPoolSpawn(PoolSpawn)` (a struct over 8 bytes: by pointer).
+unsafe extern "C-unwind" fn h_pool_send_spawn(this: Ptr, s: *const c_void, mi: *const c_void) {
+    let _f = catch_unwind(|| {
+        WorldSend::begin(|| {
+            // Known at once: the object's first state messages follow before this one is flushed.
+            if let Some(n) = lock(&NET).as_mut().filter(|_| !s.is_null()) {
+                n.np.gap_ids.insert(*((s as usize + 2) as *const i16));
+            }
+            true
+        })
+    })
+    .ok()
+    .flatten();
+    tramp!(T_PB_SPAWN, PbSpawnFn)(this, s, mi)
+}
+
+/// `NetworkPostbox.SendPoolDespawn(PoolDespawn)` (a 2-byte struct: the net id).
+unsafe extern "C-unwind" fn h_pool_send_despawn(this: Ptr, id: i16, mi: *const c_void) {
+    let _f = catch_unwind(|| WorldSend::begin(|| true)).ok().flatten();
+    tramp!(T_PB_DESPAWN, PoolDespawnFn)(this, id, mi)
+}
+
+/// `CRPCHeader.CallMethodRemotely(int)`: the state messages of an object spawned in the gap.
+unsafe extern "C-unwind" fn h_hdr_remote(this: Ptr, f: i32, mi: *const c_void) {
+    let _f = catch_unwind(|| {
+        WorldSend::begin(|| {
+            let off = OFF_HDR_ID.load(Ordering::Relaxed);
+            let id = if off == 0 || this.is_null() { return false } else { *((this as usize + off) as *const i32) };
+            lock(&NET).as_ref().is_some_and(|n| n.np.gap_ids.contains(&(id as i16)))
+        })
+    })
+    .ok()
+    .flatten();
+    tramp!(T_HDR_REMOTE, HdrRemoteFn)(this, f, mi)
 }
 
 unsafe extern "C-unwind" fn h_present(mi: *const c_void) -> bool {
@@ -1345,7 +1608,22 @@ pub unsafe fn install(rt: &Runtime) -> Vec<String> {
             None => error!("np: UNetRouter+<SendWorldSyncRoutine> not found"),
         }
     }
+    if let Some(c) = k("NetworkReader") {
+        hook(c, "NetworkReader", ".ctor", 2, h_reader as *const () as usize, &T_READER, None);
+        // DataStreamReader { byte* m_BufferPtr; Context { int m_ReadByteIndex, ... } } at `_reader`.
+        if let Some(f) = rt.field(c, "_reader") {
+            OFF_READ_POS.store((rt.api.il2cpp_field_get_offset)(f) + 8, Ordering::Relaxed);
+        }
+    }
+    if let Some(c) = k("CRPCHeader") {
+        hook(c, "CRPCHeader", "CallMethodRemotely", 1, h_hdr_remote as *const () as usize, &T_HDR_REMOTE, None);
+        if let Some(f) = rt.field(c, "netID") {
+            OFF_HDR_ID.store((rt.api.il2cpp_field_get_offset)(f), Ordering::Relaxed);
+        }
+    }
     if let Some(c) = k("NetworkPostbox") {
+        hook(c, "NetworkPostbox", "SendPoolSpawn", 1, h_pool_send_spawn as *const () as usize, &T_PB_SPAWN, None);
+        hook(c, "NetworkPostbox", "SendPoolDespawn", 1, h_pool_send_despawn as *const () as usize, &T_PB_DESPAWN, None);
         hook(c, "NetworkPostbox", "RecvCRPCDynamic", 2, h_crpc as *const () as usize, &T_CRPC, None);
         hook(c, "NetworkPostbox", "FinalCatchup", 0, h_final as *const () as usize, &T_FINAL, None);
     }
@@ -1444,8 +1722,15 @@ pub fn route_send(ch: i32, data: &[u8]) -> Option<bool> {
         let mut per: HashMap<u16, Vec<Vec<u8>>> = HashMap::new();
         for (o, l, sc) in &parts {
             let m = &data[*o..*o + *l];
+            let kept = *sc == Scope::Bcast && n.np.gap_take(m);
+            if *sc == Scope::Bcast && !kept && matches!(m[0], 70 | 90 | 100) && n.np.joining.is_some_and(|j| n.np.wsync_sent.contains(&j)) {
+                match n.np.st.gap_passed.iter_mut().find(|x| x.0 == m[0]) {
+                    Some(x) => x.1 += 1,
+                    None => n.np.st.gap_passed.push((m[0], 1)),
+                }
+            }
             for p in n.np.recipients(*sc) {
-                if !n.np.keep_for(p, m[0], *sc) {
+                if (kept && n.np.joining == Some(p)) || !n.np.keep_for(p, m[0], *sc) {
                     continue;
                 }
                 if let Some(v) = n.np.rewrite_or_hold(p, m) {
@@ -1655,10 +1940,11 @@ unsafe fn on_caught_up(rt: &Runtime, k: u16) {
             return;
         }
         n.np.joining = None;
+        GAP_OPEN.store(false, Ordering::Release);
         // First thing it gets as a caught-up peer, under the lock every other send takes.
         let gap = n.np.take_join_gap();
         if !gap.is_empty() {
-            coop::push_event(n, format!("peer {k}: {} pool message(s) from its join replayed", gap.len()));
+            coop::push_event(n, format!("peer {k}: {} message(s) about objects spawned or gone during its join replayed", gap.len()));
         }
         send_game(n, k, &gap, "join gap");
         n.np.caught.insert(k);
@@ -1817,8 +2103,7 @@ unsafe fn admit_next(rt: &Runtime) {
 }
 
 pub(crate) unsafe fn join_available(rt: &Runtime) -> Option<bool> {
-    let boss = coop::static_obj(rt, "NetworkBigBoss", "get_Instance")?;
-    invoke_inst(rt, boss, "get_joinAvailable", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)).map(|v| v != 0)
+    crate::joinable::available(rt)
 }
 
 /// Host: tells peer `k` it may enter the game's lobby now.
@@ -2881,6 +3166,8 @@ pub unsafe fn install_m5(rt: &Runtime) -> Vec<String> {
     hook("NetworkPostbox", "RefreshStorage", 0, h_refresh as *const () as usize, &T_REFRESH);
     hook("Pool", "RegisterPoolInstance", 2, h_poolreg as *const () as usize, &T_POOLREG);
     hook("NetworkPostbox", "IsHostNetId", 1, h_ishostid as *const () as usize, &T_ISHOSTID);
+    hook("Pool", "AttemptSpawnSync", 4, h_spawn_sync as *const () as usize, &T_SPAWN_SYNC);
+    hook("Pool", "DespawnOrDestroy", 2, h_despawn_or as *const () as usize, &T_DESPAWN_OR);
     hook("Pool", "FastSpawn", 5, h_fastspawn as *const () as usize, &T_FASTSPAWN);
     hook("NetworkBigBoss", "HandleRecvPoolDespawn", 1, h_pool_despawn as *const () as usize, &T_POOLDESPAWN);
     hook("Wallet", "TryToGrabCurrency", 1, h_pickup as *const () as usize, &T_PICKUP);
@@ -2961,6 +3248,8 @@ unsafe fn process_leaves(rt: &Runtime) {
             if was_joining {
                 n.np.joining = None;
                 n.np.join_gap.clear();
+                n.np.gap_ids.clear();
+                GAP_OPEN.store(false, Ordering::Release);
             }
             // The others' puppets of this player are gone: hold traffic about its block for them
             // again until a rejoin's puppet is ready (else the new Pk's first CRPCs reach clients
@@ -3015,6 +3304,7 @@ unsafe fn process_leaves(rt: &Runtime) {
                 n.np.joining = None;
                 n.np.admit_queue.clear();
             }
+            GAP_OPEN.store(false, Ordering::Release);
             ROUTING.store(false, Ordering::Release);
             ANY_CAUGHT.store(false, Ordering::Release);
             continue;
@@ -3277,6 +3567,19 @@ fn cmd_ids(req: &Json) -> Json {
             }
             out.set(dict, Json::obj().with("count", count).with("ids_in_range", hits));
         }
+        // What this game shows: the dynamic objects in range that are in the scene now.
+        if req.bool("active") == Some(true) {
+            let mut v = Vec::new();
+            for id in from..=to {
+                let Some(go) = object_for_id(rt, id as i16) else { continue };
+                if !unity_alive(rt, go) {
+                    v.push(Json::from(format!("{id}:<destroyed>")));
+                } else if invoke_inst(rt, go, "get_activeInHierarchy", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)) == Some(1) {
+                    v.push(Json::from(format!("{id}:{}", go_name(rt, go))));
+                }
+            }
+            out.set("active", v);
+        }
         for f in ["NextDynamicID", "NextSemiStaticID"] {
             out.set(f, rt.get_field::<i16>(pb, f).map(|v| v as i32));
         }
@@ -3287,6 +3590,27 @@ fn cmd_ids(req: &Json) -> Json {
         }
         out
     }
+}
+
+/// `inject {slot, hex}` (host, test only): one batch of raw game messages to that slot's player,
+/// as if the game had sent them (a message that throws there, followed by others).
+fn cmd_inject(req: &Json) -> Json {
+    let Some(slot) = req.num("slot").map(|s| s as u8) else { return err("need slot") };
+    let hex: Vec<u8> = req.str("hex").unwrap_or("").bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let body: Option<Vec<u8>> = hex.chunks(2).map(|c| std::str::from_utf8(c).ok().and_then(|s| u8::from_str_radix(s, 16).ok())).collect();
+    let Some(body) = body.filter(|b| !b.is_empty() && hex.len() % 2 == 0) else { return err("need hex: whole messages, without the count") };
+    let mut pkt = vec![0x7f, 0x7f];
+    pkt.extend_from_slice(&body);
+    let (spans, _) = walk(&pkt);
+    if spans.iter().map(|s| s.1).sum::<usize>() != body.len() {
+        return err("the messages do not parse");
+    }
+    let msgs: Vec<Vec<u8>> = spans.iter().map(|(o, l)| pkt[*o..*o + *l].to_vec()).collect();
+    let mut g = lock(&NET);
+    let Some(n) = g.as_mut().filter(|n| matches!(n.sess, Sess::Host(_))) else { return err("not a host") };
+    let Some(p) = n.np.slots.iter().find(|x| *x.1 == slot).map(|x| *x.0) else { return err("no player in that slot") };
+    send_game(n, p, &msgs, "inject");
+    Json::obj().with("peer", p).with("messages", msgs.len())
 }
 
 /// `throwtest`: runs a managed method that throws (Int32.Parse of a non-number) through the
@@ -3310,7 +3634,8 @@ pub fn register_commands() {
         crate::ctl::Command { name: "pay", main_thread: true, handler: cmd_pay, help: "{ms?}: hold the local monarch's pay key (Player.UpdatePayState input) for ms" },
         crate::ctl::Command { name: "coins", main_thread: true, handler: cmd_coins, help: "every DroppableCurrency: x, fake, policy, droppedBy, dropper (recruit debugging)" },
         crate::ctl::Command { name: "payables", main_thread: true, handler: cmd_payables, help: "{class?, n?}: nearest Payable objects to the local monarch" },
-        crate::ctl::Command { name: "ids", main_thread: true, handler: cmd_ids, help: "{from?, to?}: registered NetworkPostbox ids in a range + id counters" },
+        crate::ctl::Command { name: "ids", main_thread: true, handler: cmd_ids, help: "{from?, to?, active?}: registered NetworkPostbox ids in a range + id counters; active: also id:name of the dynamic ones in the scene" },
+        crate::ctl::Command { name: "inject", main_thread: false, handler: cmd_inject, help: "{slot, hex}: host: raw game messages to one player in one packet (tests a message that throws there)" },
         crate::ctl::Command { name: "throwtest", main_thread: true, handler: cmd_throwtest, help: "throw a managed exception through the scoped dispatch (re-log check)" },
     ] {
         crate::ctl::register(c);
@@ -3403,6 +3728,10 @@ pub(crate) fn net_json(n: &coop::Net) -> Json {
             .with("id_window_violations", np.st.id_window_violations)
             .with("leaves", np.st.leaves)
             .with("relayed_pool", np.st.relayed_pool)
+            .with("join_gap_msgs", np.st.gap_msgs)
+            .with("join_gap_passed", np.st.gap_passed.iter().map(|(c, n)| Json::from(format!("{c}:{n}"))).collect::<Vec<_>>())
+            .with("packets_resumed", C_PKT_RESUMED.load(Ordering::Relaxed))
+            .with("messages_lost", C_MSGS_LOST.load(Ordering::Relaxed))
             .with("exceptions_relogged", C_EXC_RELOGGED.load(Ordering::Relaxed))
             .with("stale_send_records", C_STALE_CUR.load(Ordering::Relaxed))
             .with("skin_picks_slot2plus", C_SKIN_SLOT2.load(Ordering::Relaxed))
@@ -3612,6 +3941,64 @@ mod tests {
         assert_eq!(free_id(18396, a, b, taken), Some(16003)); // remembered in another window
         assert_eq!(free_id(18394, a, b, |id| id == 18394 || taken(id)), Some(16003)); // wraps
         assert_eq!(free_id(a, a, b, |_| true), None);
+    }
+
+    /// Live 3-player run 1797107078: message 48 of 108 (a call on a destroyed object) threw, and
+    /// the spawn at 54 was lost with the rest of the packet.
+    #[test]
+    fn a_message_that_throws_costs_only_itself() {
+        let bad = vec![100, 100, 0, 13, 0, 0];
+        let pos = vec![100, 0x0a, 0x04, 18, 3, 0, 1, 2, 3];
+        let spawn = vec![111, 21, 0, 0x39, 0x06, 0xaf, 0xe7, 0x23, 0, 0, 0, 0];
+        let pkt = assemble(&[pos.clone(), bad.clone(), spawn.clone(), pos.clone()]);
+        let end_of_bad = 2 + pos.len() + bad.len();
+        assert_eq!(rest_after(&pkt, end_of_bad), Ok(Some(assemble(&[spawn.clone(), pos.clone()]))));
+        // A reader that stopped inside the bad message: the next whole message.
+        assert_eq!(rest_after(&pkt, end_of_bad - 2), Ok(Some(assemble(&[spawn.clone(), pos.clone()]))));
+        // The last message threw: nothing left. So does a packet of one.
+        assert_eq!(rest_after(&pkt, pkt.len()), Ok(None));
+        assert_eq!(rest_after(&assemble(&[bad.clone()]), 8), Ok(None));
+        // An unknown code further on goes along as it is; the count covers it.
+        let odd = assemble(&[bad.clone(), spawn.clone(), vec![0x99, 1, 2]]);
+        assert_eq!(rest_after(&odd, 8), Ok(Some(assemble(&[spawn.clone(), vec![0x99, 1, 2]]))));
+        let next_odd = assemble(&[bad.clone(), vec![0x99, 1, 2]]);
+        assert_eq!(rest_after(&next_odd, 8), Ok(Some(assemble(&[vec![0x99, 1, 2]]))));
+        // The unknown one itself threw: where the next starts is not known.
+        let hidden = assemble(&[bad, vec![0x99, 1, 2], spawn]);
+        assert_eq!(rest_after(&hidden, 11), Err(1));
+    }
+
+    #[test]
+    fn host_spawns_during_a_join_are_kept_for_the_joiner() {
+        let mut np = NpNet { cap: 8, joining: Some(3), ..Default::default() };
+        np.slots.insert(3, 2);
+        np.admitted.insert(3);
+        let spawn = vec![111, 21, 0, 0x39, 0x06, 0, 0, 0, 0, 0, 0, 0];
+        let init = vec![100, 0x39, 0x06, 11, 1, 0, 0];
+        let other = vec![100, 0x3a, 0x06, 11, 1, 0, 0];
+        let gone = despawn_msg(0x063b);
+        assert!(!np.gap_take(&spawn), "before its world sync the snapshot will have it");
+        assert!(np.keep_for(3, 85, Scope::Only(3)));
+        assert!(np.gap_take(&spawn) && np.gap_take(&init) && np.gap_take(&gone));
+        assert!(!np.gap_take(&other), "an object the snapshot has");
+        assert!(np.gap_take(&despawn_msg(0x0639)) && !np.gap_take(&init), "gone again");
+        assert_eq!(np.take_join_gap(), vec![despawn_msg(0x0639), spawn.clone(), init.clone(), gone, despawn_msg(0x0639)]);
+        // Nothing of a join that failed is left for the next one's snapshot.
+        assert!(np.gap_take(&spawn));
+        np.wsync_sent.remove(&3);
+        assert!(np.keep_for(3, 85, Scope::Only(3)) && np.keep_for(3, 85, Scope::Only(3)));
+        assert!(np.take_join_gap().is_empty() && !np.gap_take(&init));
+        // State messages stop at the cap, spawns do not.
+        assert!(np.gap_take(&spawn));
+        while np.join_gap.len() < GAP_MAX {
+            assert!(np.gap_take(&init));
+        }
+        assert!(np.gap_take(&init));
+        assert_eq!(np.join_gap.len(), GAP_MAX);
+        assert!(np.gap_take(&spawn));
+        assert_eq!(np.join_gap.len(), GAP_MAX + 1);
+        np.joining = None;
+        assert!(!np.gap_take(&spawn));
     }
 
     /// Coins a client drops while another one joins reach the joiner when it is caught up.

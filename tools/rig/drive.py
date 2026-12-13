@@ -117,9 +117,6 @@ def join(n, skin_offset=0, host_loaded=False):
         if not wait_count(i, r"newgame done", 1, deadline_s=240):
             return 1
     log("all campaigns running")
-    # A fresh campaign can turn itself unjoinable just after "newgame done" (seen on master too):
-    # a host that started before that stays unjoinable.
-    time.sleep(5)
     log(f"host: {cmd(0, {'cmd': 'host', 'port': 47300})}")
     for k in range(1, n):
         before = count(k, r"Successfully caught up to host!", True)
@@ -143,9 +140,6 @@ def refusals(times, host_loaded=False):
     for i in range(1 if host_loaded else 0, 3):
         if not wait_count(i, r"newgame done", 1, deadline_s=240):
             return 1
-    # Seen once (STATUS run-1797098166, cause not confirmed): two hosts that hosted about 0.5 s after
-    # their fresh campaign started stayed unjoinable. Wait a little so this scenario does not meet it.
-    time.sleep(10)
     log(f"host i0: {cmd(0, {'cmd': 'host', 'port': 47300})}")
     log(f"host i2 (the other build): {cmd(2, {'cmd': 'host', 'port': 47301})}")
     for k in range(times):

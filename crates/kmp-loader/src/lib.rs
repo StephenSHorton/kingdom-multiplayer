@@ -24,6 +24,7 @@ pub mod detour;
 pub mod director;
 mod exports;
 pub mod il2cpp;
+pub mod joinable;
 /// JSON lives in its own crate (kmp-json) so the rig and the MCP views share it.
 pub use kmp_json as json;
 pub mod mods;
