@@ -120,7 +120,7 @@ impl PadButton {
     }
     /// Rewired `GamepadTemplate` element id (`elementId_center1`, `_leftStickButton`,
     /// `_rightStickButton`).
-    fn element_id(self) -> Option<i32> {
+    pub(crate) fn element_id(self) -> Option<i32> {
         match self {
             PadButton::None => None,
             PadButton::View => Some(14),
@@ -194,7 +194,7 @@ static PAD_FAKE_ANY_FOCUS: AtomicBool = AtomicBool::new(false);
 
 /// A fresh press of Tab alone in this game's window. Shift+Tab (Steam overlay), Alt+Tab and
 /// Ctrl+Tab are not ours, and neither is a Tab still held while the focus comes back.
-fn fresh_press(held: bool, was_held: bool, modifier: bool, focused: bool) -> bool {
+pub(crate) fn fresh_press(held: bool, was_held: bool, modifier: bool, focused: bool) -> bool {
     held && !was_held && !modifier && focused
 }
 
@@ -275,8 +275,8 @@ static LAST_IGNORED: Mutex<Option<String>> = Mutex::new(None);
 
 /// What the pad read found: the button held on any pad, and how far the read got.
 #[derive(Default)]
-struct PadRead {
-    held: bool,
+pub(crate) struct PadRead {
+    pub(crate) held: bool,
     /// (Rewired player, joysticks it owns, (class, hardware name, has a gamepad template, button value) per joystick).
     players: Vec<(i32, Option<usize>, Vec<(String, Option<String>, bool, Option<bool>)>)>,
     error: Option<String>,
@@ -327,7 +327,7 @@ unsafe fn list_of(rt: &Runtime, list: Ptr, max: usize) -> Option<Vec<Ptr>> {
 /// every pad Rewired knows; a joystick without that template (a wheel, an unknown device) is
 /// skipped.
 /// `detail`: also each player's pads with class and hardware name (ctl only, not the 10 ms read).
-unsafe fn pad_held(rt: &Runtime, element: i32, detail: bool) -> PadRead {
+pub(crate) unsafe fn pad_held(rt: &Runtime, element: i32, detail: bool) -> PadRead {
     let mut r = PadRead::default();
     let Some(players) = rt.call_static("Rewired_Core.dll", "Rewired", "ReInput", "get_players", &mut []).ok().filter(|p| !p.is_null()) else {
         r.error = Some("ReInput.players unreadable (Rewired not up)".into());
@@ -501,6 +501,11 @@ static ICONS: Mutex<Vec<(&'static str, usize, String)>> = Mutex::new(Vec::new())
 
 fn cfg() -> CounterConfig {
     lock(&CFG).unwrap_or_default()
+}
+
+/// The counter's controller button (Coinfall's reopen button keeps off it).
+pub(crate) fn pad_button() -> PadButton {
+    cfg().pad_button
 }
 
 // ------------------------------------------------------------------ reading the kingdom

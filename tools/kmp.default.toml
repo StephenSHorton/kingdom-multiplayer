@@ -79,6 +79,11 @@ coinfall = true
 enabled = true
 # true: every campaign you START from now on plays with Coinfall. Campaigns you already have stay as they are.
 opt_in_new = true
+# The game does not pause for a draft. Sprint puts it away; this key or controller button brings it
+# back ("none" for neither: walking back inside the walls brings it back instead).
+reopen_key = "e"
+# "r3" (right stick click), "l3", "view" or "none".
+reopen_pad = "r3"
 
 [director]
 # Settings for the threat director; they count only when it is on.

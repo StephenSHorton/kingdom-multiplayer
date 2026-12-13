@@ -35,6 +35,7 @@ mod fields;
 mod game;
 mod input;
 mod net;
+mod reopen;
 mod save;
 pub(crate) mod ui;
 
@@ -67,11 +68,15 @@ pub struct Settings {
     pub enabled: bool,
     /// A new campaign (no sidecar yet, reign day 1) opts in by itself.
     pub opt_in_new: bool,
+    /// The key that brings a minimized draft back (virtual-key code; None = no key).
+    pub reopen_key: Option<i32>,
+    /// The controller button that does the same.
+    pub reopen_pad: crate::counter::PadButton,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { enabled: true, opt_in_new: true }
+        Settings { enabled: true, opt_in_new: true, reopen_key: reopen::DEFAULT_KEY, reopen_pad: reopen::DEFAULT_PAD }
     }
 }
 
@@ -81,7 +86,12 @@ pub const DEFAULT_TEXT: &str = "\n[coinfall]\n\
 # It brings the threat director: the difficulty step of the drafts is [director] tier.\n\
 enabled = true\n\
 # true: every campaign you START from now on plays Coinfall; campaigns you have stay as they are.\n\
-opt_in_new = true\n";
+opt_in_new = true\n\
+# Sprint puts a draft away and the game goes on; this key or controller button brings it back\n\
+# (\"none\" = no key or button: walking back inside the walls brings it back instead).\n\
+reopen_key = \"e\"\n\
+# \"r3\" (right stick click), \"l3\", \"view\" or \"none\".\n\
+reopen_pad = \"r3\"\n";
 
 impl Settings {
     pub fn is_key(k: &str) -> bool {
@@ -93,6 +103,14 @@ impl Settings {
         match (k.strip_prefix("coinfall.").unwrap_or(k), v) {
             ("enabled", Value::Bool(b)) => self.enabled = *b,
             ("opt_in_new", Value::Bool(b)) => self.opt_in_new = *b,
+            ("reopen_key", Value::Str(s)) => match reopen::parse_key(s) {
+                Some(k) => self.reopen_key = k,
+                None => return false,
+            },
+            ("reopen_pad", Value::Str(s)) => match crate::counter::PadButton::parse(s) {
+                Some(b) => self.reopen_pad = b,
+                None => return false,
+            },
             // Older files have it. Not used: the director runs with Coinfall and its tier is the step.
             ("step", Value::Int(_)) if k.starts_with("coinfall.") => {}
             _ => return false,
@@ -100,7 +118,7 @@ impl Settings {
         true
     }
     fn json(&self) -> Json {
-        Json::obj().with("enabled", self.enabled).with("opt_in_new", self.opt_in_new)
+        Json::obj().with("enabled", self.enabled).with("opt_in_new", self.opt_in_new).with("reopen_key", reopen::key_name(self.reopen_key)).with("reopen_pad", self.reopen_pad.name())
     }
 }
 
@@ -450,9 +468,21 @@ struct Live {
     open: bool,
     /// Opened by a test command: shown at any hour, anywhere.
     forced: bool,
-    /// Put aside by the player until the monarch leaves and comes back, or the next dawn.
+    /// Minimized (sprint, the reopen control or danger): it comes back with the reopen control,
+    /// or the next dawn. With no reopen control set, also when the monarch leaves the borders and
+    /// comes back.
     closed: bool,
     away: bool,
+    /// The draft could be on screen now (it waits, daylight, the monarch has the keys), and how
+    /// many screens wait for this player. Read each poll; the badge and the reopen control use it.
+    can_open: bool,
+    waiting: usize,
+    /// Watches the open draft for danger; the next greed look (ms).
+    guard: reopen::Guard,
+    next_look: u64,
+    /// Minimizes by cause, and the last one.
+    minimized: BTreeMap<&'static str, u32>,
+    last_minimize: Option<String>,
     /// The game is in play and the monarch has the keys.
     playable: bool,
     mode: Mode,
@@ -814,12 +844,24 @@ impl Table<'_> {
     fn busy(&self, screen: u32) -> Option<&ActMsg> {
         self.sent.iter().filter(|x| !x.cut).map(|x| &x.msg).find(|m| m.screen == screen)
     }
-    /// The screen to show: our own first, then the crew's while we have not voted on it. One we
-    /// already answered is gone at once, not when the host's answer arrives.
+    fn answered(&self, s: &Screen) -> bool {
+        self.busy(s.id).is_some_and(|m| m.act.closes())
+    }
+    /// The screens waiting for this player, in the order they are shown: our own first, then the
+    /// crew's while we have not voted on it. One we already answered is gone at once, not when the
+    /// host's answer arrives.
+    fn open_screens(&self) -> impl Iterator<Item = &Screen> + '_ {
+        let own = self.r.screens().iter().filter(|s| s.owner == Owner::Player(self.me) && !self.answered(s));
+        let crew = self.r.screens().iter().find(|s| s.owner == Owner::Crew).filter(|s| !self.answered(s) && !self.vote.as_ref().is_some_and(|v| v.screen == s.id && v.voted));
+        own.chain(crew)
+    }
+    /// The screen to show.
     fn front(&self) -> Option<&Screen> {
-        let answered = |s: &&Screen| self.busy(s.id).is_some_and(|m| m.act.closes());
-        let own = self.r.screens().iter().filter(|s| !answered(s)).find(|s| s.owner == Owner::Player(self.me));
-        own.or_else(|| self.r.screens().iter().find(|s| s.owner == Owner::Crew).filter(|s| !answered(s) && !self.vote.as_ref().is_some_and(|v| v.screen == s.id && v.voted)))
+        self.open_screens().next()
+    }
+    /// How many screens wait (the badge's number).
+    fn waiting(&self) -> usize {
+        self.open_screens().count()
     }
     fn price(&self, s: &Screen, act: Act, purse: (u32, u32)) -> Result<Cost, String> {
         price(self.r, s, act, self.me, self.vote.as_ref(), purse.0)
@@ -1193,27 +1235,65 @@ unsafe fn hear(rt: &Runtime, l: &mut Live) {
     }
 }
 
+/// Takes the screen off and gives the monarch its keys back. The choice under way (selection and
+/// mode) stays for the next time the same screen is shown.
 unsafe fn close(rt: &Runtime, l: &mut Live) {
     l.open = false;
-    l.mode = Mode::Choose;
     input::take(None);
     ui::hide(rt);
+}
+
+/// Shows the waiting draft. The keys start deaf until they are all up, and the danger watch starts
+/// from the world as it is now.
+unsafe fn open(rt: &Runtime, l: &mut Live, why: &str) {
+    l.open = true;
+    l.closed = false;
+    l.pad = input::Pad::default();
+    l.guard = reopen::Guard::arm(reopen::greed_near(rt), game::purse(rt));
+    l.next_look = tick_ms() + POLL_MS;
+    info!("coinfall: draft shown ({why})");
+}
+
+/// Puts the draft away until the reopen control or the next dawn: the game goes on at once.
+unsafe fn minimize(rt: &Runtime, l: &mut Live, why: &'static str) {
+    info!("coinfall: draft minimized ({why})");
+    *l.minimized.entry(why).or_default() += 1;
+    l.last_minimize = Some(why.to_string());
+    l.closed = true;
+    l.away = false;
+    close(rt, l);
 }
 
 /// Every frame while a screen is up: keys to choices, choices to the engine.
 unsafe fn screen_tick(rt: &Runtime, l: &mut Live) {
     let now = tick_ms();
-    let Some(t) = table(l) else { return close(rt, l) };
-    let Some(s) = t.front().cloned() else {
+    let front = match table(l) {
+        Some(t) => t.front().cloned(),
+        None => return close(rt, l),
+    };
+    let Some(s) = front else {
         info!("coinfall: draft done");
+        l.can_open = false;
+        l.waiting = 0;
         return close(rt, l);
     };
-    let busy = t.busy(s.id).is_some();
-    let (v, choices) = view(&t, &s, l.mode, game::purse(rt));
     if l.screen != s.id {
         l.screen = s.id;
         l.sel = 0;
+        l.mode = Mode::Choose;
         l.pad = input::Pad::default();
+    }
+    let purse = game::purse(rt);
+    let Some(t) = table(l) else { return close(rt, l) };
+    let busy = t.busy(s.id).is_some();
+    let (v, choices) = view(&t, &s, l.mode, purse);
+    // Danger: coins out of the purse every frame, greed four times a second.
+    let near = (now >= l.next_look).then(|| {
+        l.next_look = now + POLL_MS;
+        reopen::greed_near(rt)
+    });
+    if let Some(d) = l.guard.step(near, purse) {
+        return minimize(rt, l, d.name());
     }
     l.sel = l.sel.min(choices.len().saturating_sub(1));
     if !ui::show(rt, &v, l.sel, l.pad.filled(now, ui::HOLD_COINS)) {
@@ -1225,16 +1305,13 @@ unsafe fn screen_tick(rt: &Runtime, l: &mut Live) {
     match l.pad.step(k, now) {
         input::Act::None => {}
         input::Act::Step(d) => l.sel = (l.sel as i32 + d).clamp(0, choices.len() as i32 - 1) as usize,
-        input::Act::Close => {
-            info!("coinfall: the player put the draft aside");
-            l.closed = true;
-            l.away = false;
-            close(rt, l);
-        }
+        input::Act::Close => minimize(rt, l, "sprint"),
         input::Act::Commit => {
             let Some(p) = choices.get(l.sel).copied().flatten().filter(|_| !busy) else { return };
             let mode = l.mode;
             l.last_error = choose(rt, l, p).err();
+            // The draft's own price is not a loss.
+            l.guard.rebase(game::purse(rt));
             if let Some(e) = &l.last_error {
                 warn!("coinfall: {p:?} refused: {e}");
             }
@@ -1257,6 +1334,8 @@ unsafe fn stand_down(rt: &Runtime, l: &mut Live, why: &str) {
         fields::restore_all(rt);
     }
     l.facts = None;
+    l.can_open = false;
+    l.waiting = 0;
     if l.open {
         close(rt, l);
     }
@@ -1290,6 +1369,7 @@ fn enter(l: &mut Live, key: &str, f: &game::Facts) {
     l.facts = None;
     l.closed = false;
     l.forced = false;
+    l.can_open = false;
     l.screen = 0;
 }
 
@@ -1310,7 +1390,7 @@ unsafe fn poll_client(rt: &Runtime, l: &mut Live) {
     let (day, show) = (st.day, st.show);
     let forced = l.mirror.offer.as_ref().is_some_and(|o| o.forced);
     let here = crate::coop::is_client(rt) && crate::coop::kingdom(rt).is_some() && crate::debug::local_monarch(rt).is_some();
-    let seen = table(l).filter(|t| here && t.r.is_present(t.me)).map(|t| (t.front().is_some(), effects::tireless_at_home(t.r, t.me), t.me));
+    let seen = table(l).filter(|t| here && t.r.is_present(t.me)).map(|t| (t.waiting(), effects::tireless_at_home(t.r, t.me), t.me));
     let Some((waiting, tireless, me)) = seen else { return stand_down(rt, l, "co-op client: not at the host's table yet") };
     if !ACTING.swap(true, Ordering::AcqRel) {
         info!("coinfall: at the host's table as slot {me} (day {day})");
@@ -1327,25 +1407,60 @@ unsafe fn poll_client(rt: &Runtime, l: &mut Live) {
     stage(rt, l, waiting, show || forced, forced);
 }
 
-/// Shows or puts away the draft.
-unsafe fn stage(rt: &Runtime, l: &mut Live, waiting: bool, right_time: bool, forced: bool) {
+/// Shows or puts away the draft, four times a second. `waiting` = screens waiting for this player.
+unsafe fn stage(rt: &Runtime, l: &mut Live, waiting: usize, right_time: bool, forced: bool) {
     let playable = crate::overlay::not_playable_reason(rt).is_none() && input::fed(crate::debug::local_monarch(rt));
     l.playable = playable;
-    if l.closed {
+    l.waiting = waiting;
+    l.can_open = waiting > 0 && playable && right_time;
+    let s = settings();
+    if l.closed && s.reopen_key.is_none() && reopen_pad(&s) == crate::counter::PadButton::None {
+        // No reopen control: the old rule, the monarch leaves the borders and comes back.
         let home = game::at_home(rt);
         l.away |= !home;
         l.closed = !(l.away && home);
     }
-    if l.open && !(waiting && playable && right_time) {
-        info!("coinfall: draft put away ({})", if !waiting { "done" } else if !playable { "the monarch does not have the keys" } else { "dusk: it waits for the next dawn" });
+    if l.open && !l.can_open {
+        info!("coinfall: draft put away ({})", if waiting == 0 { "done" } else if !playable { "the monarch does not have the keys" } else { "dusk: it waits for the next dawn" });
         close(rt, l);
-    } else if !l.open && waiting && playable && right_time && !l.closed && (forced || (game::at_home(rt) && !ui::day_banner_up(rt))) {
-        l.open = true;
-        l.mode = Mode::Choose;
-        l.sel = 0;
-        l.pad = input::Pad::default();
-        info!("coinfall: draft shown");
+    } else if !l.open && l.can_open && !l.closed && (forced || (game::at_home(rt) && !ui::day_banner_up(rt))) {
+        // Never thrown in front of a player with greed at hand: it waits for them to go.
+        if !reopen::greed_near(rt) {
+            open(rt, l, if forced { "test command" } else { "daylight, inside the borders" });
+        }
     }
+}
+
+/// The reopen control, every frame while a draft could be shown: it brings the waiting draft back
+/// anywhere in daylight (also one that never opened because the monarch was outside the borders),
+/// or minimizes the open one.
+unsafe fn reopen_tick(rt: &Runtime, l: &mut Live) {
+    if !ACTING.load(Ordering::Acquire) || !(l.open || l.can_open) {
+        return reopen::disarm();
+    }
+    let s = settings();
+    let Some(src) = reopen::pressed(rt, s.reopen_key, s.reopen_pad) else { return };
+    if l.open {
+        minimize(rt, l, src);
+    } else {
+        open(rt, l, src);
+    }
+}
+
+/// The reopen button that counts: none when it is the villager counter's.
+fn reopen_pad(s: &Settings) -> crate::counter::PadButton {
+    if s.reopen_pad == crate::counter::pad_button() {
+        crate::counter::PadButton::None
+    } else {
+        s.reopen_pad
+    }
+}
+
+/// The badge: screens waiting while the draft is minimized and could be brought back now.
+unsafe fn badge_tick(rt: &Runtime, l: &Live) {
+    let s = settings();
+    let want = (ACTING.load(Ordering::Acquire) && !l.open && l.can_open && l.waiting > 0).then(|| ui::Badge { count: l.waiting, controls: reopen::controls_label(s.reopen_key, reopen_pad(&s)) });
+    ui::badge(rt, want.as_ref());
 }
 
 unsafe fn poll(rt: &Runtime, l: &mut Live) {
@@ -1455,7 +1570,7 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
         game::rest_steed(rt);
     }
     l.forced &= !c.reign.screens().is_empty();
-    let waiting = table(l).is_some_and(|t| t.front().is_some());
+    let waiting = table(l).map_or(0, |t| t.waiting());
     stage(rt, l, waiting, l.forced || right_time(&f), l.forced);
 }
 
@@ -1482,6 +1597,8 @@ unsafe fn tick(rt: &Runtime) {
     if l.open {
         screen_tick(rt, l);
     }
+    reopen_tick(rt, l);
+    badge_tick(rt, l);
     if ACTING.load(Ordering::Acquire) && !fields::step(rt) && now >= NEXT_SWEEP.load(Ordering::Acquire) {
         NEXT_SWEEP.store(now + SWEEP_MS, Ordering::Release);
         if let (Some(c), Some(f)) = (&l.camp, l.facts) {
@@ -1533,7 +1650,7 @@ impl crate::mods::Mod for CoinfallMod {
             Command { name: "draft", main_thread: true, handler: cmd_draft, help: "{writs?: [ids], slot?, crew?}: opens a draft now and shows it at any hour, on every player's screen; writs = put these on the front screen instead of the drawn ones (or on the screen of the player in slot, or on the crew's)" },
             Command { name: "act", main_thread: true, handler: cmd_act, help: "{do: pick|reroll|banish|gamble|skip, k?}: a choice on this player's front screen without the keys (costs are charged; on a crew screen in co-op pick and skip are votes; a client's goes to the host, see table.answers)" },
             Command { name: "grant", main_thread: true, handler: cmd_grant, help: "{writ, seals?, slot?}: adds seals of a writ to the monarch in slot (default: this one) or the kingdom" },
-            Command { name: "press", main_thread: false, handler: cmd_press, help: "{dir?: -1|0|1, pay?, sprint?, ms?}: test only: keys held where Player.Update hands the monarch its input, while a draft is open" },
+            Command { name: "press", main_thread: false, handler: cmd_press, help: "{dir?: -1|0|1, pay?, sprint?, ms?, reopen?, any_focus?}: test only: keys held where Player.Update hands the monarch its input, while a draft is open; reopen = the reopen key/button reads as held for 150 ms through the same edge and focus/play/Mods screen checks as a real press (any_focus: all but the focus check)" },
         ] {
             ctl::register(c);
         }
@@ -1641,9 +1758,12 @@ fn cmd_state(req: &Json) -> Json {
         }
         j.set("table", Json::obj().with("sent", l.sent.len()).with("answers", Json::obj().with("done", l.answers.0).with("refused", l.answers.1).with("paid_back", l.answers.2)).with("ignored", l.ignored).with("told", l.told.len()));
         j.set("not_playable", unsafe { crate::overlay::not_playable_reason(&sh.rt) });
-        j.set("draft", ui::state_json().with("open", l.open).with("put_aside", l.closed).with("playable", l.playable).with("mode", format!("{:?}", l.mode)).with("sel", l.sel).with("picks", l.picks).with("last_error", l.last_error.clone()));
+        let minimized = Json::Obj(l.minimized.iter().map(|(k, n)| (k.to_string(), Json::from(*n))).collect());
+        j.set("draft", ui::state_json().with("open", l.open).with("put_aside", l.closed).with("can_open", l.can_open).with("waiting", l.waiting).with("minimized", minimized).with("last_minimize", l.last_minimize.clone()).with("badge", ui::badge_json()).with("playable", l.playable).with("mode", format!("{:?}", l.mode)).with("sel", l.sel).with("picks", l.picks).with("last_error", l.last_error.clone()));
     });
     j.set("input", input::json());
+    let s = settings();
+    j.set("reopen", reopen::json(s.reopen_key, reopen_pad(&s)));
     j.set("paid", Json::obj().with("coins", game::C_COINS.load(Ordering::Relaxed)).with("gems", game::C_GEMS.load(Ordering::Relaxed)));
     if req.bool("fields") == Some(true) {
         j.set("fields", fields::json(&sh.rt));
@@ -1750,6 +1870,10 @@ fn cmd_grant(req: &Json) -> Json {
 }
 
 fn cmd_press(req: &Json) -> Json {
+    if req.bool("reopen") == Some(true) {
+        reopen::fake(150, req.bool("any_focus") == Some(true));
+        return Json::obj().with("ms", 150).with("reopen", true);
+    }
     let d = req.num("dir").unwrap_or(0.0);
     let dir = if d > 0.0 { 1 } else if d < 0.0 { -1 } else { 0 };
     let ms = req.num("ms").unwrap_or(120.0).clamp(1.0, 10_000.0) as u64;
@@ -1877,6 +2001,43 @@ mod tests {
             assert!(Settings::is_key(k) && s.apply(k, v), "{k}");
         }
         assert_eq!(s, Settings::default());
+    }
+
+    #[test]
+    fn the_reopen_controls_are_e_and_r3_unless_kmp_toml_says_otherwise() {
+        use crate::config::Value;
+        use crate::counter::PadButton;
+        let mut s = Settings::default();
+        assert_eq!((s.reopen_key, s.reopen_pad), (Some(0x45), PadButton::R3));
+        assert!(s.apply("coinfall.reopen_key", &Value::Str("q".into())) && s.reopen_key == Some(0x51));
+        assert!(s.apply("coinfall.reopen_key", &Value::Str("none".into())) && s.reopen_key.is_none());
+        assert!(!s.apply("coinfall.reopen_key", &Value::Str("s".into())), "the game's pay key");
+        assert!(!s.apply("coinfall.reopen_key", &Value::Bool(true)));
+        assert!(s.apply("coinfall.reopen_pad", &Value::Str("L3".into())) && s.reopen_pad == PadButton::L3);
+        assert!(s.apply("coinfall.reopen_pad", &Value::Str("none".into())) && s.reopen_pad == PadButton::None);
+        assert!(!s.apply("coinfall.reopen_pad", &Value::Str("a".into())));
+        assert_eq!(s.reopen_key, None, "a refused value changes nothing");
+    }
+
+    /// The badge counts what the screen would show, one after the other: our own screens, then the
+    /// crew's until we voted on it.
+    #[test]
+    fn the_badge_counts_the_screens_waiting_for_this_player() {
+        let mut c = crew_of_three();
+        let t = |c: &Camp, me: usize| Table { r: &c.reign, me, vote: c.vote_view(me), threat: false, sent: &[] }.waiting();
+        assert_eq!((t(&c, 0), t(&c, 1), t(&c, 2)), (2, 2, 2), "own screen and the crew's");
+        assert!(c.answer(2, &act(&c, 1, Owner::Crew, Act::Pick, 0, 1), 5).1);
+        assert_eq!((t(&c, 0), t(&c, 1)), (2, 1), "Ann voted");
+        assert!(c.answer(2, &act(&c, 2, ANN, Act::Pick, 0, 0), 5).1);
+        assert_eq!(t(&c, 1), 0);
+        let me = Table { r: &c.reign, me: 1, vote: c.vote_view(1), threat: false, sent: &[] };
+        assert_eq!(me.front().map(|s| s.id), None);
+        // A client's own choice on its way to the host takes the screen off at once.
+        let own = screen_for(&c, BO);
+        let sent = [Sent { camp: String::new(), msg: ActMsg { n: 1, screen: own.id, act: Act::Pick, writ: None, paid: Cost::default() }, at: 0, cut: false }];
+        let bo = Table { r: &c.reign, me: 2, vote: c.vote_view(2), threat: false, sent: &sent };
+        assert_eq!(bo.waiting(), 1);
+        assert_eq!(bo.front().map(|s| s.owner), Some(Owner::Crew));
     }
 
     /// Every field a writ in the pool or a Banner bonus can change is in the runtime contract.

@@ -832,3 +832,7 @@ method opt UnityEngine.CoreModule.dll UnityEngine Transform SetSiblingIndex 1
 method opt UnityEngine.CoreModule.dll UnityEngine Transform get_parent 0
 method opt UnityEngine.CoreModule.dll UnityEngine GameObject GetComponents 1
 method opt UnityEngine.CoreModule.dll UnityEngine GameObject get_activeInHierarchy 0
+# --- Coinfall minimize/reopen (coinfall/reopen.rs): the danger range is the builders' flee range; the badge sizes to its text
+field  opt Assembly-CSharp.dll - Worker fleeRange
+field  opt Assembly-CSharp.dll - Worker fleeRangeOutsideKingdom
+method opt UnityEngine.UI.dll UnityEngine.UI Text get_preferredWidth 0

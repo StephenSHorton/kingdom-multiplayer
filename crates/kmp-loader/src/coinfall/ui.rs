@@ -493,6 +493,142 @@ pub unsafe fn hide(rt: &Runtime) {
     }
 }
 
+// ------------------------------------------------------------------ the badge
+
+/// What the badge of a minimized draft says: screens waiting, and the reopen key/button.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Badge {
+    pub count: usize,
+    pub controls: String,
+}
+
+/// The corner's margin, in canvas units.
+const BADGE_MARGIN: i32 = 4;
+/// The tallest picture the badge takes: the crown if it is this small, else the coin.
+const BADGE_ICON_MAX_H: i32 = 14;
+
+struct BuiltBadge {
+    badge: Badge,
+    root: usize,
+    scale: Scale,
+    size: (i32, i32),
+    icon: &'static str,
+}
+
+static BADGE: Mutex<Option<BuiltBadge>> = Mutex::new(None);
+static BADGE_ERR: Mutex<Option<String>> = Mutex::new(None);
+
+/// One line of the popup's small font, from its left edge. Returns its width in whole units.
+#[allow(clippy::too_many_arguments)]
+unsafe fn label(rt: &Runtime, k: &Kit, name: &str, parent: Ptr, s: &str, tint: Tint, x: i32, y: i32) -> Result<i32, String> {
+    let (_, tr, t) = node(rt, k, name, parent, Some("Text"), x, y, 200, 10)?;
+    invoke_inst(rt, t, "set_font", &mut [k.font])?;
+    set(rt, t, "set_fontSize", k.small)?;
+    set(rt, t, "set_supportRichText", 0u8)?;
+    set(rt, t, "set_alignment", 0i32)?; // UpperLeft
+    set(rt, t, "set_horizontalOverflow", 1i32)?; // Overflow
+    set(rt, t, "set_verticalOverflow", 1i32)?;
+    set(rt, t, "set_color", k.color(tint))?;
+    set(rt, t, "set_raycastTarget", 0u8)?;
+    invoke_inst(rt, t, "set_text", &mut [rt.new_string(s)])?;
+    let w = val::<f32>(rt, t, "get_preferredWidth").map(|w| w.ceil() as i32).unwrap_or(6 * s.len() as i32);
+    set(rt, tr, "set_sizeDelta", [w as f32, 10.0])?;
+    Ok(w)
+}
+
+/// The badge's content from its left edge: the picture, the number, the controls. Returns the
+/// panel's size.
+unsafe fn badge_fill(rt: &Runtime, k: &Kit, b: &Badge, root: Ptr, panel: Ptr, pic: Option<(Ptr, i32, i32)>) -> Result<(i32, i32), String> {
+    let h = pic.map_or(ACTION_H, |p| (p.2 + 14).max(ACTION_H));
+    let ty = (h - 10) / 2 + 1;
+    let mut x = 9;
+    if let Some((s, iw, ih)) = pic {
+        image(rt, k, "picture", root, s, false, x, (h - ih) / 2, iw, ih)?;
+        x += iw + 3;
+    }
+    x += label(rt, k, "count", root, &b.count.to_string(), Tint::Plain, x, ty)?;
+    if !b.controls.is_empty() {
+        x += 4;
+        x += label(rt, k, "controls", root, &b.controls, Tint::Gold, x, ty)?;
+    }
+    let w = x + 9;
+    set(rt, panel, "set_sizeDelta", [w as f32, h as f32])?;
+    Ok((w, h))
+}
+
+unsafe fn badge_build(rt: &Runtime, b: &Badge) -> Result<BuiltBadge, String> {
+    let k = kit(rt)?;
+    let canvas = twin_canvas(rt, &k)?;
+    let root_h = hold(rt, obj(rt, canvas, "get_gameObject")?);
+    // The crown of the game's loading screen when it is small enough, else its coin.
+    let crown = icon(rt, None).filter(|i| i.2 <= BADGE_ICON_MAX_H);
+    let (pic, name) = match crown {
+        Some(c) => (Some(c), "crown_loading_0"),
+        None => (coin(rt), "coin_spin_0"),
+    };
+    let made = node(rt, &k, "draft badge", canvas, None, BADGE_MARGIN, BADGE_MARGIN, 2, 2).and_then(|(_, root, _)| {
+        // The panel first, so it is drawn under the rest; sized once the text is measured.
+        let (_, panel) = image(rt, &k, "panel", root, k.panel, true, 0, 0, ACTION_H, ACTION_H)?;
+        badge_fill(rt, &k, b, root, panel, pic)
+    });
+    match made {
+        Ok(size) => Ok(BuiltBadge { badge: b.clone(), root: root_h, scale: k.scale, size, icon: name }),
+        Err(e) => {
+            crate::overlay::destroy(rt, get(rt, root_h));
+            free(rt, root_h);
+            Err(e)
+        }
+    }
+}
+
+unsafe fn badge_drop(rt: &Runtime, b: BuiltBadge) {
+    crate::overlay::destroy(rt, get(rt, b.root));
+    free(rt, b.root);
+}
+
+/// Shows the badge of a minimized draft in the top-left corner, or takes it away (None). Built
+/// again only when what it says or the scale changed.
+pub unsafe fn badge(rt: &Runtime, want: Option<&Badge>) {
+    let mut g = lock(&BADGE);
+    let Some(want) = want else {
+        if let Some(b) = g.take() {
+            badge_drop(rt, b);
+        }
+        return;
+    };
+    let now = overlay_object(rt).and_then(|o| scale(rt, o)).ok();
+    if g.as_ref().is_some_and(|b| b.badge == *want && Some(b.scale) == now && crate::overlay::alive(rt, get(rt, b.root))) {
+        return;
+    }
+    if let Some(b) = g.take() {
+        badge_drop(rt, b);
+    }
+    match badge_build(rt, want) {
+        Ok(b) => {
+            *g = Some(b);
+            *lock(&BADGE_ERR) = None;
+        }
+        Err(e) => {
+            let mut l = lock(&BADGE_ERR);
+            if l.as_deref() != Some(e.as_str()) {
+                warn!("coinfall: the draft badge cannot be drawn: {e}");
+            }
+            *l = Some(e);
+        }
+    }
+}
+
+pub fn badge_json() -> Json {
+    let g = lock(&BADGE);
+    Json::obj()
+        .with("shown", g.is_some())
+        .with("count", g.as_ref().map(|b| b.badge.count))
+        .with("controls", g.as_ref().map(|b| b.badge.controls.clone()))
+        .with("picture", g.as_ref().map(|b| b.icon))
+        .with("rect", g.as_ref().map(|b| Json::from(vec![Json::from(BADGE_MARGIN), Json::from(BADGE_MARGIN), Json::from(b.size.0), Json::from(b.size.1)])))
+        .with("error", lock(&BADGE_ERR).clone())
+}
+
 pub fn state_json() -> Json {
     let g = lock(&B);
     Json::obj()
