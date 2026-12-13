@@ -761,6 +761,9 @@ method opt UnityEngine.UI.dll UnityEngine.UI CanvasScaler get_referencePixelsPer
 method opt UnityEngine.CoreModule.dll UnityEngine Screen get_width 0
 method opt UnityEngine.CoreModule.dll UnityEngine Screen get_height 0
 # --- sessions: joinable, joins in a wave, every game save (12-12)
+# Also resolved at runtime and not checkable here: Game+<_Run>d__* MoveNext (joinable.rs, the caller of a
+# segment call), NetworkReader .ctor(ref byte[], int) (nplayer.rs), GlobalSaveData+<Save>d__* MoveNext and its
+# fields <>1__state, <>4__this, <newSaveHash>5__2, GlobalSaveData+<>c__DisplayClass*.<SaveAsync>b__0 (sidecar.rs)
 method opt Assembly-CSharp.dll - NetworkBigBoss EnterUnjoinableSegment 0
 method opt Assembly-CSharp.dll - NetworkBigBoss ExitUnjoinableSegment 0
 method opt Assembly-CSharp.dll - NetworkBigBoss Server_OnStart 0

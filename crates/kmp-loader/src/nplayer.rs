@@ -1260,10 +1260,16 @@ unsafe extern "C-unwind" fn h_receive(this: Ptr, bytes: Ptr, n: i32, mi: *const 
     let m = M_RECEIVE.load(Ordering::Acquire) as Ptr;
     if let (Some(plan), Some(s), false) = (plan, crate::shared(), m.is_null()) {
         let mut entered = true;
+        let mut first = true;
         dispatch_all(bytes, n, |mut nn| match scoped_invoke_ex(&s.rt, plan, BY_RECEIVE, m, this, &mut [bytes, &mut nn as *mut i32 as *mut c_void]) {
-            Ok((_, threw)) => threw,
+            Ok((_, threw)) => {
+                first = false;
+                threw
+            }
+            // Only the first run may fall back to the plain call below: after it the buffer holds
+            // the rest of the packet, not `n` bytes of it.
             Err(_) => {
-                entered = false;
+                entered = !first;
                 false
             }
         });
