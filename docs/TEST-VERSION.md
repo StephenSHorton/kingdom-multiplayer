@@ -52,8 +52,11 @@ A draft opens in daylight, inside your walls. **Left and right** pick a card, **
 takes it, and **sprint** puts the draft away until later. When a crown is lost, the run and its writs
 end for everyone.
 
-**Playing together:** Coinfall and the chain gun's firing work only when you play alone in this
-version. In a co-op session drafts wait, and everyone can ride the new steeds but the gun stays quiet.
+**Playing together:** everyone needs Coinfall on, or the join is refused. The host's campaign is the
+one that counts. Each player drafts their own writs on their own screen and pays from their own purse.
+Kingdom-wide cards go to a vote: one coin a vote (free with an empty purse), and if nobody votes by
+dusk the first card is taken. Any rider's chain gun fires for everyone to see, and only the host's
+copy of the rounds does damage.
 
 ### The threat director without Coinfall (off until you turn it on)
 

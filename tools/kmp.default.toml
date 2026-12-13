@@ -74,8 +74,6 @@ coinfall = false
 enabled = true
 # true: every campaign you START from now on plays with Coinfall. Campaigns you already have stay as they are.
 opt_in_new = false
-# 0 Dusk .. 5 Last Light: draft prices and odds when the threat director is not running.
-step = 0
 
 [director]
 # Settings for the threat director; they count only when it is on.

@@ -153,7 +153,6 @@ and `[difficulty]` matter in a session.
 | `[mods] director` | not set (off) | `true`: the threat director without Coinfall. Also needs `[director] opt_in_new = true`. |
 | `[mods] <mod>` | on | `false` turns another mod off: `counter`, `offscreen`, `content` (pack steeds), `riders`. In co-op everyone needs the same mods on. |
 | `[coinfall] opt_in_new` | `false` | `true`: campaigns you start from now on play with Coinfall. Older ones stay as they are. |
-| `[coinfall] step` | `0` | 0-5: draft prices and odds when the director is not running. |
 | `[director] opt_in_new` | `false` | `true`: campaigns you start from now on play with the director. |
 | `[director] tier` | `0` | 0 (Dusk) to 5 (Last Light): how hard; fixed for a campaign once it has started with the director. |
 | `[counter] enabled` | `true` | The villager counter: press **Tab** to show it in the middle of the view, Tab again to hide it. |
