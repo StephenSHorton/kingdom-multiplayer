@@ -1,7 +1,7 @@
 //! The campaign's Coinfall state as sidecar JSON (AUGMENTS §5.5): the reign's snapshot plus the
 //! draft calendar. 64-bit values go as hex text, because a JSON number holds 53 bits.
 
-use super::Camp;
+use super::{Bench, Camp};
 use crate::json::Json;
 use kmp_coinfall::card::{Condition, Event, Who};
 use kmp_coinfall::snapshot::*;
@@ -67,6 +67,7 @@ pub fn snapshot_json(s: &Snapshot) -> Json {
         .with("screens", screens)
         .with("pending", pending)
         .with("portal_destroyed", s.portal_destroyed)
+        .with("absent", s.absent.iter().map(|p| Json::from(*p)).collect::<Vec<_>>())
 }
 
 pub fn snapshot_from(j: &Json) -> Option<Snapshot> {
@@ -74,6 +75,7 @@ pub fn snapshot_from(j: &Json) -> Option<Snapshot> {
     let id = |x: &Json| x.str("id").map(|s| s.to_string());
     Some(Snapshot {
         players: int(j, "players").max(1) as usize,
+        absent: list(j, "absent").iter().filter_map(|x| if let Json::Num(n) = x { Some(*n as usize) } else { None }).collect(),
         step: int(j, "step") as u8,
         // Without its RNG position this is not a reign we wrote.
         rng: u64::from_str_radix(j.str("rng")?, 16).ok()?,
@@ -121,9 +123,37 @@ pub fn snapshot_from(j: &Json) -> Option<Snapshot> {
     })
 }
 
+/// What one player left with, in the form a solo player's snapshot has (they are its player 0).
+fn save_json(p: &PlayerSave) -> Json {
+    let o = crate::coinfall::OWN;
+    snapshot_json(&Snapshot {
+        players: 1,
+        held: p.held.iter().map(|(id, seals)| HeldSnap { owner: o, id: id.clone(), seals: *seals }).collect(),
+        banished: p.banished.iter().map(|id| (o, id.clone())).collect(),
+        rerolls: vec![(o, p.rerolls)],
+        screens: p.screens.iter().map(|s| ScreenSnap { owner: o, ..s.clone() }).collect(),
+        pending: p.pending.iter().map(|x| PendingSnap { owner: o, ..x.clone() }).collect(),
+        ..Snapshot::default()
+    })
+}
+fn save_from(j: &Json) -> Option<PlayerSave> {
+    let s = snapshot_from(j)?;
+    Some(PlayerSave {
+        held: s.held.into_iter().map(|h| (h.id, h.seals)).collect(),
+        banished: s.banished.into_iter().map(|b| b.1).collect(),
+        rerolls: s.rerolls.first().map_or(0, |r| r.1),
+        screens: s.screens,
+        pending: s.pending,
+    })
+}
+
+/// The file always holds the campaign as the host alone would go on with it: in a session, what
+/// the others hold is written as if they had just left, so a host that stops in any way loses
+/// nobody's writs. Version 2 added `away` and `turn`; a version 1 file reads as nobody away.
 pub fn camp_json(c: &Camp) -> Json {
+    let (reign, bench) = c.alone();
     Json::obj()
-        .with("v", 1)
+        .with("v", 2)
         .with("key", c.key.clone())
         .with("opted_in", c.opted_in)
         .with("reign", c.reign_no)
@@ -135,7 +165,9 @@ pub fn camp_json(c: &Camp) -> Json {
         .with("portal_fell", c.portal_fell)
         .with("owed", strs(&c.owed))
         .with("caps", Json::Obj(c.caps.iter().map(|(k, (p, n))| (k.clone(), Json::obj().with("in", p.clone()).with("paid", *n))).collect()))
-        .with("draft", snapshot_json(&c.reign.snapshot()))
+        .with("turn", c.turn)
+        .with("away", bench.iter().filter(|b| !b.save.is_empty()).map(|b| Json::obj().with("name", b.name.clone()).with("last", b.last.map(|l| l.0)).with("last_ok", b.last.is_some_and(|l| l.1)).with("draft", save_json(&b.save))).collect::<Vec<_>>())
+        .with("draft", snapshot_json(&reign.snapshot()))
 }
 
 /// Fills `c` (a fresh campaign state) from its sidecar. False when the file holds no draft state
@@ -144,6 +176,9 @@ pub fn camp_from(j: &Json, c: &mut Camp) -> bool {
     c.opted_in = flag(j, "opted_in");
     let Some(s) = j.get("draft").and_then(snapshot_from) else { return false };
     c.reign = super::restore_reign(&s);
+    c.turn = int(j, "turn") as usize;
+    c.bench = list(j, "away").iter().filter_map(|b| Some(Bench { name: b.str("name")?.to_string(), save: save_from(b.get("draft")?)?, last: b.num("last").map(|n| (n as u32, flag(b, "last_ok"))) })).collect();
+    c.reserve_benched();
     c.reign_no = int(j, "reign") as i32;
     c.land = j.num("land").map(|x| x as i32).unwrap_or(-1);
     c.last_dawn = int(j, "last_dawn");

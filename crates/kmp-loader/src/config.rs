@@ -241,9 +241,9 @@ impl Config {
         c
     }
 
-    /// Whether `[mods]` leaves mod `id` on (the default).
+    /// Whether `[mods]` leaves mod `id` on (the default; Coinfall brings the director with it).
     pub fn mod_enabled(&self, id: &str) -> bool {
-        self.mods.get(id).copied().unwrap_or_else(|| crate::mods::default_on(id))
+        crate::mods::wanted(id, |m| self.mods.get(m).copied())
     }
 
     /// Effective control port: env `KMP_CTL_PORT` (if a valid port) wins over `ctl_port`.

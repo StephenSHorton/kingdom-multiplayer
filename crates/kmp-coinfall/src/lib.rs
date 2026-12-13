@@ -9,6 +9,7 @@
 //!   for the whole reign, sealed writs stacking up to their cap groups, standing writs for
 //!   ever), exclusions, banner counting and the Tithe pip maths;
 //! - [`snapshot`]: a reign as plain data for the sidecar;
+//! - [`vote`]: the crew's coin vote on a kingdom screen;
 //! - [`effects`]: what the held writs, Banner thresholds and ranks add up to for one monarch
 //!   right now, as one plan per game field and a list of event payouts (the loader applies it).
 //!
@@ -24,6 +25,7 @@ pub mod rng;
 pub mod rules;
 pub mod snapshot;
 pub mod toml;
+pub mod vote;
 
 /// The repo's own launch pack, relative to this crate.
 pub fn default_cards_dir() -> std::path::PathBuf {

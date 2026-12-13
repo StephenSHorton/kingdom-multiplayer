@@ -53,6 +53,11 @@ pub unsafe fn in_session(rt: &Runtime) -> bool {
         || rt.call_static(ACS, "", "NetworkBigBoss", "get_IsOnline", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)) == Some(1)
 }
 
+/// The game's own Steam co-op, which runs without a kmp session: no host of ours to ask.
+pub unsafe fn foreign_session(rt: &Runtime) -> bool {
+    crate::modnet::role() == crate::modnet::Role::None && in_session(rt)
+}
+
 /// The kingdom's borders (left, right).
 unsafe fn borders(rt: &Runtime) -> Option<(f32, f32)> {
     let k = kingdom(rt)?;
@@ -89,20 +94,33 @@ pub unsafe fn charge(rt: &Runtime, coins: u32, gems: u32) -> bool {
     (c2, g2) == (c - coins, g - gems)
 }
 
+/// Puts coins and gems into the local purse: a refused payment back, or a reward too big to drop.
+pub unsafe fn put(rt: &Runtime, coins: u32, gems: u32) -> bool {
+    let Some(w) = local_monarch(rt).and_then(|m| wallet_of(rt, m)) else { return false };
+    let mut ok = true;
+    for (ty, n) in [(0i32, coins), (1, gems)] {
+        if n > 0 {
+            let (mut t, mut n) = (ty, n as i32);
+            ok &= invoke_inst(rt, w, "AddCurrency", &mut [&mut t as *mut i32 as *mut c_void, &mut n as *mut i32 as *mut c_void]).is_ok();
+        }
+    }
+    ok
+}
+
+/// The castle's x.
+pub unsafe fn castle_x(rt: &Runtime) -> Option<f32> {
+    let k = kingdom(rt)?;
+    invoke_inst(rt, k, "get_castle", &mut []).ok().filter(|p| !p.is_null()).and_then(|c| position(rt, c)).map(|p| p[0])
+}
+
 /// A reward larger than this is paid straight into the purse (a late reign's coins a dawn).
 const MAX_DROPPED: u32 = 12;
 pub static C_COINS: AtomicU64 = AtomicU64::new(0);
 pub static C_GEMS: AtomicU64 = AtomicU64::new(0);
 
-/// Drops coins or gems above the local monarch (or the castle), the way the game spawns them.
-pub unsafe fn spawn(rt: &Runtime, gem: bool, n: u32, castle: bool) -> Result<u32, String> {
-    let me = local_monarch(rt).ok_or("no monarch")?;
-    let mut at = position(rt, me).ok_or("no monarch position")?;
-    if castle {
-        if let Some(p) = kingdom(rt).and_then(|k| invoke_inst(rt, k, "get_castle", &mut []).ok()).filter(|p| !p.is_null()).and_then(|c| position(rt, c)) {
-            at[0] = p[0];
-        }
-    }
+/// Drops coins or gems above a place, the way the game spawns them. Returns how many fell and how
+/// many were too many to drop: the caller puts those into the player's purse.
+pub unsafe fn spawn(rt: &Runtime, gem: bool, n: u32, at: [f32; 3]) -> Result<(u32, u32), String> {
     let k = rt.class(ACS, "", "CurrencyManagerExt").ok_or("CurrencyManagerExt")?;
     let m = rt.methods_named(k, "SpawnCurrency", 4).into_iter().find(|m| !(rt.api.il2cpp_method_is_generic)(*m)).ok_or("SpawnCurrency")?;
     let mut done = 0;
@@ -117,15 +135,8 @@ pub unsafe fn spawn(rt: &Runtime, gem: bool, n: u32, castle: bool) -> Result<u32
         }
     }
     let rest = n - n.min(MAX_DROPPED);
-    if rest > 0 {
-        if let Some(w) = wallet_of(rt, me) {
-            let (mut t, mut r) = (gem as i32, rest as i32);
-            invoke_inst(rt, w, "AddCurrency", &mut [&mut t as *mut i32 as *mut c_void, &mut r as *mut i32 as *mut c_void])?;
-            done += rest;
-        }
-    }
-    if gem { &C_GEMS } else { &C_COINS }.fetch_add(done as u64, Ordering::Relaxed);
-    Ok(done)
+    if gem { &C_GEMS } else { &C_COINS }.fetch_add((done + rest) as u64, Ordering::Relaxed);
+    Ok((done, rest))
 }
 
 /// Fields someone is farming right now.
@@ -133,11 +144,10 @@ pub unsafe fn working_farmlands(rt: &Runtime) -> u32 {
     crate::rules::find_objects(rt, "Farmland").into_iter().filter(|f| crate::coop::get_bool(rt, *f, "_isFarmed") == Some(true)).count() as u32
 }
 
-/// `Farmland.EmpowerFarmland` on every field, or the one nearest the local monarch.
-pub unsafe fn empower(rt: &Runtime, nearest: bool) -> u32 {
+/// `Farmland.EmpowerFarmland` on every field, or the one nearest `x`.
+pub unsafe fn empower(rt: &Runtime, nearest: Option<f32>) -> u32 {
     let mut fields = crate::rules::find_objects(rt, "Farmland");
-    if nearest {
-        let Some(x) = local_monarch(rt).and_then(|m| position(rt, m)).map(|p| p[0]) else { return 0 };
+    if let Some(x) = nearest {
         fields.retain(|f| crate::coop::get_bool(rt, *f, "isEmpowered") == Some(false));
         let d = |f: &Ptr| position(rt, *f).map(|p| (p[0] - x).abs()).unwrap_or(f32::MAX);
         fields.sort_by(|a, b| d(a).total_cmp(&d(b)));

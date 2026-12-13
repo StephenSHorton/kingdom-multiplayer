@@ -1,8 +1,9 @@
-//! Coinfall in the game (docs/design/AUGMENTS.md build steps C3-C8, first playable slice, solo).
+//! Coinfall in the game (docs/design/AUGMENTS.md build steps C3-C9).
 //!
 //! Off by default: `[mods] coinfall = true` loads it, and then it acts only in a campaign that
 //! opted in (`[coinfall] opt_in_new = true` opts in new campaigns at their first day, or the ctl
-//! command `coinfall {set:{opt_in:true}}`), like the threat director.
+//! command `coinfall {set:{opt_in:true}}`). It brings the threat director with it, in the same
+//! campaigns ([`tie`]); the director's tier is the draft rules' step.
 //!
 //! The rules are the pure `kmp-coinfall` crate: this module feeds it the calendar (AUGMENTS §2.1)
 //! and the player's choices, shows its screens and applies what its writs add up to.
@@ -19,12 +20,20 @@
 //! - **Save:** core sidecar `coinfall/<campaign>.json`, written at once after a choice and with
 //!   every game save. A new reign (the crown was lost) starts a new draft; islands do not.
 //! - **Threat:** [`card_power`] is `P_card` for the threat director.
-//! - **Co-op:** not built (AUGMENTS §5.4). In a session the mod stands down: no drafts, every
-//!   field back to the game's value, no card power; the campaign's state is kept for solo play.
+//! - **Co-op** (`net.rs`, AUGMENTS §5.4): the host runs the one engine for every player. A seat
+//!   in the reign is the session's slot; a player who leaves takes their hand off the table onto
+//!   the host's bench, by name, and gets it back when they return ([`Camp::sync_seats`]). Each
+//!   client draws its own screens from the host's OFFER with the same code as solo, pays from its
+//!   own purse and sends an ACT; the host does it or refuses it, and a refusal pays back. The host
+//!   applies the realm's fields, every game the fields of its own monarch. Kingdom screens go to
+//!   the crew's vote (kmp-coinfall `vote`). A client never rolls, never writes a sidecar and never
+//!   touches its own campaign's state.
+//! - In the game's own Steam co-op (no kmp session) the mod stands down.
 
 mod fields;
 mod game;
 mod input;
+mod net;
 mod save;
 mod ui;
 
@@ -38,11 +47,13 @@ use kmp_coinfall::card::{CapPer, Card, Currency, Event, FarmTarget, FieldTable, 
 use kmp_coinfall::effects::{self, At, Now, Reward};
 use kmp_coinfall::engine::{ActError, Choice, Cost, Owner, Reign, Screen, ScreenTier};
 use kmp_coinfall::rules::{Branch, Rules, Step};
-use kmp_coinfall::snapshot::Snapshot;
+use kmp_coinfall::snapshot::{PlayerSave, Snapshot};
+use kmp_coinfall::vote::{self, Ballot, Vote};
+use net::{Act, ActMsg, Msg, OfferMsg, StateMsg, VoteView};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 pub const ID: &str = "coinfall";
@@ -55,24 +66,20 @@ pub struct Settings {
     pub enabled: bool,
     /// A new campaign (no sidecar yet, reign day 1) opts in by itself.
     pub opt_in_new: bool,
-    /// Draft rules step (0 Dusk .. 5 Last Light) while the threat director does not run the
-    /// campaign; when it does, its tier is the step.
-    pub step: u8,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { enabled: true, opt_in_new: false, step: 0 }
+        Settings { enabled: true, opt_in_new: false }
     }
 }
 
 pub const DEFAULT_TEXT: &str = "\n[coinfall]\n\
 # Coinfall, the draft-a-writ mode (docs/design/AUGMENTS.md). Loads only with coinfall = true under\n\
-# [mods], and then acts only in a campaign that opted in. Solo play for now.\n\
+# [mods], and then acts only in a campaign that opted in. In co-op the host's campaign decides.\n\
+# It brings the threat director: the difficulty step of the drafts is [director] tier.\n\
 enabled = true\n\
-opt_in_new = false\n\
-# 0 Dusk .. 5 Last Light: draft prices and odds when the threat director is not running.\n\
-step = 0\n";
+opt_in_new = false\n";
 
 impl Settings {
     pub fn is_key(k: &str) -> bool {
@@ -84,13 +91,14 @@ impl Settings {
         match (k.strip_prefix("coinfall.").unwrap_or(k), v) {
             ("enabled", Value::Bool(b)) => self.enabled = *b,
             ("opt_in_new", Value::Bool(b)) => self.opt_in_new = *b,
-            ("step", Value::Int(i)) if (0..=5).contains(i) => self.step = *i as u8,
+            // Older files have it. Not used: the director runs with Coinfall and its tier is the step.
+            ("step", Value::Int(_)) if k.starts_with("coinfall.") => {}
             _ => return false,
         }
         true
     }
     fn json(&self) -> Json {
-        Json::obj().with("enabled", self.enabled).with("opt_in_new", self.opt_in_new).with("step", self.step as u32)
+        Json::obj().with("enabled", self.enabled).with("opt_in_new", self.opt_in_new)
     }
 }
 
@@ -101,7 +109,33 @@ const DRY_DAWNS: u32 = 5;
 const SEASON_AUTUMN: i32 = 2;
 const SEASON_WINTER: i32 = 4;
 
-/// One campaign's Coinfall state (all of it goes to the sidecar).
+/// The host's (or the solo player's) seat, and the owner a benched hand is saved under.
+const ME: usize = 0;
+const OWN: Owner = Owner::Player(ME);
+
+/// A joined player at the table; the seat number is the session's slot.
+struct Seat {
+    peer: u16,
+    name: String,
+    /// Their last ACT answered, and whether it was done.
+    last: Option<(u32, bool)>,
+}
+
+/// What a player who left will find again, known by name (the session has no other identity; the
+/// content mod's steeds use the same).
+#[derive(Clone)]
+struct Bench {
+    name: String,
+    save: PlayerSave,
+    last: Option<(u32, bool)>,
+}
+
+/// A name that says nothing about who it is: an unnamed peer's hand is not kept.
+fn nameless(name: &str) -> bool {
+    matches!(name, "" | "kmp")
+}
+
+/// One campaign's Coinfall state (all of it goes to the sidecar, see `save.rs`).
 pub struct Camp {
     key: String,
     opted_in: bool,
@@ -120,6 +154,260 @@ pub struct Camp {
     owed: Vec<String>,
     /// Payout caps: key -> (period, paid in it).
     caps: BTreeMap<String, (String, u32)>,
+    /// Joined players, by seat (never [`ME`]).
+    seats: BTreeMap<usize, Seat>,
+    /// Players who left, longest away first.
+    bench: Vec<Bench>,
+    /// Whose turn to break a tied vote comes next: the first player at this seat or after it.
+    turn: usize,
+    vote: Option<Vote>,
+}
+
+/// What one ACT did.
+#[derive(Debug, PartialEq)]
+struct Done {
+    text: String,
+    /// Coins a skip pays at that player's feet.
+    coins: u32,
+}
+
+impl Camp {
+    /// A vote is on: more than one player, and a crew screen open.
+    fn voting(&self) -> Option<&Vote> {
+        self.vote.as_ref().filter(|_| self.reign.players() > 1)
+    }
+
+    /// The table follows the session: players who left go to the bench with their hand and open
+    /// screens, players who came sit down with what they left, or with nothing. `roster` is (peer,
+    /// slot, name) of everyone caught up. Returns what changed, for the log.
+    fn sync_seats(&mut self, roster: &[(u16, usize, String)]) -> Vec<String> {
+        let mut log = Vec::new();
+        let gone: Vec<usize> = self.seats.iter().filter(|(s, x)| !roster.iter().any(|r| (r.0, r.1) == (x.peer, **s))).map(|(s, _)| *s).collect();
+        for s in gone {
+            let Some(seat) = self.seats.remove(&s) else { continue };
+            let save = self.reign.unseat(s);
+            if let Some(v) = self.vote.as_mut() {
+                v.leave(s);
+            }
+            log.push(format!("{} (slot {s}) left with {} writs and {} open screens", seat.name, save.held.len(), save.screens.len()));
+            if !nameless(&seat.name) && (!save.is_empty() || seat.last.is_some()) {
+                self.bench.push(Bench { name: seat.name, save, last: seat.last });
+            }
+        }
+        for (peer, s, name) in roster {
+            if *s == ME || self.seats.contains_key(s) {
+                continue;
+            }
+            // One hand, one player: while a namesake sits here, a second one starts empty.
+            let twin = self.seats.values().any(|x| x.name == *name);
+            let at = self.bench.iter().position(|b| b.name == *name).filter(|_| !twin && !nameless(name));
+            let back = at.map(|i| self.bench.remove(i));
+            self.reign.seat(*s, back.as_ref().map(|b| &b.save));
+            log.push(format!("{name} (slot {s}) sits down with {} writs{}", self.reign.hand(*s).len(), if back.is_some() { " (back)" } else { "" }));
+            self.seats.insert(*s, Seat { peer: *peer, name: name.clone(), last: back.and_then(|b| b.last) });
+        }
+        log
+    }
+
+    /// The campaign as the host alone goes on with it: everyone else on the bench.
+    fn alone(&self) -> (Reign, Vec<Bench>) {
+        let mut r = self.reign.clone();
+        let mut bench = self.bench.clone();
+        for (s, seat) in &self.seats {
+            let save = r.unseat(*s);
+            if !nameless(&seat.name) {
+                bench.push(Bench { name: seat.name.clone(), save, last: seat.last });
+            }
+        }
+        r.trim_seats();
+        (r, bench)
+    }
+
+    /// After a load: what the players on the bench hold is taken.
+    fn reserve_benched(&mut self) {
+        let ids: Vec<String> = self.bench.iter().flat_map(|b| b.save.held.iter().map(|h| h.0.clone())).collect();
+        self.reign.reserve(ids.iter().map(|s| s.as_str()));
+    }
+
+    fn vote_view(&self, p: usize) -> Option<VoteView> {
+        let v = self.voting()?;
+        let s = self.reign.screen(v.screen)?;
+        let mut votes: BTreeMap<String, u32> = s.offers.iter().map(|o| (self.reign.card(o.card).id.clone(), v.votes_for(Ballot::Card(o.card)) as u32)).collect();
+        votes.insert(net::SKIP.into(), v.votes_for(Ballot::Skip) as u32);
+        votes.retain(|_, n| *n > 0);
+        Some(VoteView {
+            screen: v.screen,
+            holder: vote::crown_holder(self.turn, &self.reign.present()),
+            voted: v.voted(p),
+            paid: v.cost(p, 1) == 0,
+            votes,
+            cast: v.count() as u32,
+            of: self.reign.players() as u32,
+        })
+    }
+
+    /// One player's choice, already paid for. Checked as if it came from anywhere: the screen must
+    /// be theirs, the writ still on it, the price the one the rules ask. An Err changed nothing.
+    fn perform(&mut self, p: usize, a: &ActMsg, now: u64) -> Result<Done, String> {
+        let s = self.reign.screen(a.screen).cloned().ok_or("that screen is gone")?;
+        if s.owner != Owner::Crew && s.owner != Owner::Player(p) {
+            return Err("that is another player's screen".into());
+        }
+        let slot = || a.writ.as_ref().and_then(|w| s.offers.iter().position(|o| self.reign.card(o.card).id == *w)).ok_or("that writ is not on the screen any more");
+        let name = a.writ.clone().unwrap_or_default();
+        let view = self.vote_view(p).filter(|_| s.owner == Owner::Crew);
+        let want = price(&self.reign, &s, a.act, p, view.as_ref(), 1)?;
+        let free = want.coins == vote::VOTE_COINS && a.paid == Cost::default();
+        if view.is_some() && a.act.closes() {
+            if a.paid != want && !free {
+                return Err("the price changed".into());
+            }
+            let b = if a.act == Act::Skip { Ballot::Skip } else { Ballot::Card(s.offers[slot()?].card) };
+            self.vote.as_mut().ok_or("no vote")?.cast(&s, p, b, a.paid.coins, now)?;
+            return Ok(Done { text: format!("voted for {}", if a.act == Act::Skip { net::SKIP } else { &name }), coins: 0 });
+        }
+        if a.paid != want {
+            return Err("the price changed".into());
+        }
+        let r = &mut self.reign;
+        let done = match a.act {
+            Act::Pick => {
+                let k = s.offers.iter().position(|o| r.card(o.card).id == name).ok_or("that writ is not on the screen any more")?;
+                let res = r.pick(s.id, Choice::Offer(k)).map_err(refusal)?;
+                Done { text: format!("took {} (seal {}, {})", name, res.seals, if res.to_kingdom { "kingdom" } else { "personal" }), coins: 0 }
+            }
+            Act::Skip => {
+                let coins = r.skip(s.id).map_err(refusal)?;
+                Done { text: format!("skipped (+{coins} coins)"), coins }
+            }
+            Act::Reroll | Act::Banish | Act::Gamble => {
+                let k = if a.act == Act::Gamble { 0 } else { s.offers.iter().position(|o| r.card(o.card).id == name).ok_or("that writ is not on the screen any more")? };
+                let cost = match a.act {
+                    Act::Reroll => r.reroll(s.id, k),
+                    Act::Banish => r.banish(s.id, k),
+                    _ => r.gamble(s.id),
+                }
+                .map_err(refusal)?;
+                Done { text: format!("{} {name} ({})", a.act.name(), cost_text(cost)), coins: 0 }
+            }
+        };
+        self.follow_vote();
+        Ok(done)
+    }
+
+    /// Answers a joined player's ACT: (its number, done, text for the player, the seat and the
+    /// coins to drop when something was done now). Said twice, it is answered alike and done once.
+    #[allow(clippy::type_complexity)]
+    fn answer(&mut self, peer: u16, a: &ActMsg, now: u64) -> (u32, bool, String, Option<(usize, u32)>) {
+        let Some((k, last)) = self.seats.iter().find(|(_, s)| s.peer == peer).map(|(k, s)| (*k, s.last)) else {
+            return (a.n, false, "you are not at the host's table yet".into(), None);
+        };
+        if let Some((n, ok)) = last.filter(|l| a.n <= l.0) {
+            return (a.n, a.n < n || ok, "answered before".into(), None);
+        }
+        let r = self.perform(k, a, now);
+        if let Some(s) = self.seats.get_mut(&k) {
+            s.last = Some((a.n, r.is_ok()));
+        }
+        match r {
+            Ok(d) => (a.n, true, d.text, Some((k, d.coins))),
+            Err(e) => (a.n, false, e, None),
+        }
+    }
+
+    /// The vote belongs to the first crew screen, and only while there is a crew to vote.
+    fn follow_vote(&mut self) {
+        let crew = self.reign.screens().iter().find(|s| s.owner == Owner::Crew).cloned();
+        self.vote = match (self.vote.take(), crew) {
+            (Some(mut v), Some(s)) if v.screen == s.id => {
+                v.sync(&s);
+                Some(v).filter(|v| self.reign.players() > 1 || v.count() > 0)
+            }
+            (_, Some(s)) if self.reign.players() > 1 => Some(Vote::new(s.id)),
+            _ => None,
+        };
+    }
+
+    /// Ends the crew's vote when it is over: takes the winner and passes the turn. Returns the log
+    /// line and the coins a skip pays.
+    fn settle_vote(&mut self, now: u64, dusk: bool) -> Option<Done> {
+        self.follow_vote();
+        let present = self.reign.present();
+        let v = self.vote.as_ref().filter(|v| v.over(&present, now, dusk))?;
+        let s = self.reign.screen(v.screen).cloned()?;
+        let holder = vote::crown_holder(self.turn, &present);
+        let count = v.count();
+        let win = v.winner(&s, holder);
+        let taken = match win {
+            Some(Ballot::Card(c)) => s.offers.iter().position(|o| o.card == c).and_then(|k| self.reign.pick(s.id, Choice::Offer(k)).ok()).map(|res| format!("{} (seal {})", self.reign.card(c).id, res.seals)),
+            _ => None,
+        };
+        let coins = if taken.is_none() { self.reign.skip(s.id).unwrap_or(0) } else { 0 };
+        self.turn = holder.map_or(0, |h| h + 1);
+        self.vote = None;
+        self.follow_vote();
+        let how = if count == 0 { "nobody voted by dusk".into() } else { format!("{count} of {} voted", present.len()) };
+        Some(Done { text: format!("the crew's vote on screen {} is over ({how}; ties: slot {holder:?}): {}", s.id, taken.unwrap_or("skipped".into())), coins })
+    }
+}
+
+/// What a choice costs player `me`, whose purse holds `coins`. The host and the client reckon with
+/// the same function, the client on its copy of the reign.
+fn price(r: &Reign, s: &Screen, act: Act, me: usize, vote: Option<&VoteView>, coins: u32) -> Result<Cost, String> {
+    if let Some(v) = vote.filter(|_| s.owner == Owner::Crew) {
+        if v.screen != s.id {
+            return Err("the crew votes on another screen first".into());
+        }
+        if act.closes() {
+            return if v.voted { Err("you have voted".into()) } else { Ok(Cost { coins: if v.paid { 0 } else { vote::VOTE_COINS.min(coins) }, gems: 0 }) };
+        }
+        if v.holder != Some(me) {
+            return Err("only the player who breaks ties may change the screen".into());
+        }
+        if v.cast > 0 {
+            return Err("the vote has begun".into());
+        }
+    }
+    Ok(match act {
+        Act::Pick | Act::Skip => Cost::default(),
+        Act::Reroll => r.reroll_price(s.owner),
+        Act::Gamble => Cost { coins: 0, gems: r.rules.gamble_gems },
+        Act::Banish => Cost { coins: 0, gems: r.rules.banish_gems },
+    })
+}
+
+/// A client's copy of the host's table.
+#[derive(Default)]
+struct Mirror {
+    state: Option<StateMsg>,
+    offer: Option<OfferMsg>,
+    reign: Option<Reign>,
+}
+
+/// An ACT on its way: paid for, not answered.
+#[derive(Clone, Debug)]
+struct Sent {
+    /// The host's campaign it was for.
+    camp: String,
+    msg: ActMsg,
+    at: u64,
+    /// The session ended before the answer came.
+    cut: bool,
+}
+
+impl Sent {
+    /// The session this was sent in ended. Back in the same campaign the host says which ACT of
+    /// ours it answered last. False = this one was not done and its coins go back.
+    fn settled(&self, camp: &str, last: Option<(u32, bool)>) -> bool {
+        if self.camp != camp {
+            return true; // another campaign or reign: those coins are not in this purse
+        }
+        match last {
+            Some((n, ok)) if n == self.msg.n => ok,
+            Some((n, _)) => n > self.msg.n,
+            None => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -151,6 +439,19 @@ struct Live {
     screen: u32,
     last_error: Option<String>,
     picks: u32,
+    /// Client: the host's table, and our own seat at it.
+    mirror: Mirror,
+    /// Client: ACTs without an answer yet.
+    sent: Vec<Sent>,
+    next_n: u32,
+    /// Client: (done, refused, paid back).
+    answers: (u32, u32, u32),
+    /// The day the put-aside screen was last looked at.
+    day: u32,
+    /// Host: the last STATE and OFFER sent to each peer.
+    told: BTreeMap<u16, (Vec<u8>, Vec<u8>)>,
+    /// Host: messages that made no sense.
+    ignored: u32,
 }
 
 static LIVE: Mutex<Option<Live>> = Mutex::new(None);
@@ -162,6 +463,44 @@ const POLL_MS: u64 = 250;
 const SWEEP_MS: u64 = 2000;
 /// `P_card` as f64 bits; `u64::MAX` (a NaN) = not measured.
 static POWER: AtomicU64 = AtomicU64::new(u64::MAX);
+/// Coinfall acts here: a solo or hosted campaign that opted in, or a client of one.
+static ACTING: AtomicBool = AtomicBool::new(false);
+
+// ------------------------------------------------------------------ the tie with the director
+
+/// Whether the threat director comes with Coinfall in a campaign (Stephen, 2026-12-12 item 11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tie {
+    /// Coinfall has not looked at this campaign yet: the director plans nothing until it has.
+    Unknown,
+    Off,
+    On,
+}
+
+/// What Coinfall said last: (campaign key, opted in). No key = no campaign of ours, whatever it is.
+static TIE: Mutex<Option<(Option<String>, bool)>> = Mutex::new(None);
+
+fn say_tie(key: Option<&str>, on: bool) {
+    *lock(&TIE) = Some((key.map(|k| k.to_string()), on));
+}
+
+fn tie_of(said: &Option<(Option<String>, bool)>, key: &str) -> Tie {
+    match said {
+        Some((None, _)) => Tie::Off,
+        Some((Some(k), on)) if k == key => if *on { Tie::On } else { Tie::Off },
+        _ => Tie::Unknown,
+    }
+}
+
+/// The tie for campaign `key` (the director asks each poll).
+pub fn tie(key: &str) -> Tie {
+    if crate::mods::is_on(ID) { tie_of(&lock(&TIE), key) } else { Tie::Off }
+}
+
+/// The campaign being played is tied.
+pub fn tied_now() -> bool {
+    matches!(&*lock(&TIE), Some((_, true)))
+}
 
 fn settings() -> Settings {
     lock(&SETTINGS).clone().unwrap_or_default()
@@ -214,6 +553,10 @@ fn new_camp(key: &str, reign_no: i32) -> Camp {
         portal_fell: false,
         owed: vec![],
         caps: BTreeMap::new(),
+        seats: BTreeMap::new(),
+        bench: vec![],
+        turn: 0,
+        vote: None,
     }
 }
 
@@ -223,7 +566,7 @@ fn flush(c: &Camp, why: &str) {
         return;
     }
     if crate::sidecar::save(ID, &c.key, &save::camp_json(c)).is_ok() {
-        info!("coinfall: sidecar {} written ({why}): {} kingdom, {} personal writs, {} screens open", c.key, c.reign.kingdom().len(), c.reign.hand(0).len(), c.reign.screens().len());
+        info!("coinfall: sidecar {} written ({why}): {} kingdom, {} personal writs, {} screens open, {} other players' hands", c.key, c.reign.kingdom().len(), c.reign.hand(ME).len(), c.reign.screens().len(), c.seats.len() + c.bench.len());
     }
 }
 
@@ -274,7 +617,7 @@ fn dawn_reasons(c: &mut Camp, f: &game::Facts) -> Vec<&'static str> {
         v.push("winter");
     }
     c.season = f.season;
-    if v.is_empty() && c.owed.is_empty() && c.reign.screens().is_empty() {
+    if v.is_empty() && c.owed.is_empty() && !c.reign.draft_waits() {
         c.dry_dawns += 1;
         if c.dry_dawns >= DRY_DAWNS {
             v.push("five quiet dawns");
@@ -283,7 +626,8 @@ fn dawn_reasons(c: &mut Camp, f: &game::Facts) -> Vec<&'static str> {
     v
 }
 
-/// A new day's first light. Opens at most one draft, and none over screens still unpicked.
+/// A new day's first light. Opens at most one draft, and none over screens still unpicked (in
+/// co-op one idle player does not count, see `Reign::draft_waits`).
 fn dawn(c: &mut Camp, f: &game::Facts) -> Option<String> {
     c.last_dawn = f.day;
     c.reign.dawn(true);
@@ -291,7 +635,7 @@ fn dawn(c: &mut Camp, f: &game::Facts) -> Option<String> {
         info!("coinfall: day {}: a draft is owed ({r})", f.day);
         c.owed.push(r.to_string());
     }
-    if c.owed.is_empty() || !c.reign.screens().is_empty() {
+    if c.owed.is_empty() || c.reign.draft_waits() {
         return None;
     }
     let why = c.owed.remove(0);
@@ -320,11 +664,48 @@ fn within_cap(caps: &mut BTreeMap<String, (String, u32)>, key: &str, cap: Option
     n
 }
 
-/// Pays what `event` is worth to the writs held.
+/// Where the monarch at a seat stands.
+unsafe fn place_of(rt: &Runtime, seat: usize) -> Option<[f32; 3]> {
+    let m = if seat == ME { crate::debug::local_monarch(rt) } else { crate::players::players().seen(rt).into_iter().find(|m| m.slot as usize == seat).map(|m| m.monarch as Ptr) };
+    crate::debug::position(rt, m?)
+}
+
+/// Drops a reward for the monarch at `seat`, or at the castle. What is too much to drop goes into
+/// that player's purse: ours here, another player's through their own game.
+unsafe fn reward(rt: &Runtime, c: &Camp, seat: usize, gem: bool, n: u32, castle: bool) -> Result<u32, String> {
+    let mut at = place_of(rt, seat).ok_or("no monarch there")?;
+    if let Some(x) = castle.then(|| game::castle_x(rt)).flatten() {
+        at[0] = x;
+    }
+    let (dropped, rest) = game::spawn(rt, gem, n, at)?;
+    if rest > 0 {
+        let cost = if gem { Cost { coins: 0, gems: rest } } else { Cost { coins: rest, gems: 0 } };
+        match c.seats.get(&seat) {
+            Some(s) => {
+                net::send(Some(s.peer), &Msg::Pay(cost));
+            }
+            None => {
+                game::put(rt, cost.coins, cost.gems);
+            }
+        }
+    }
+    Ok(dropped + rest)
+}
+
+/// Pays what `event` is worth to the writs held, at every monarch's feet.
 unsafe fn pay(rt: &Runtime, c: &mut Camp, f: &game::Facts, event: Event) {
+    for seat in c.reign.present() {
+        pay_seat(rt, c, f, event, seat);
+    }
+}
+
+unsafe fn pay_seat(rt: &Runtime, c: &mut Camp, f: &game::Facts, event: Event, seat: usize) {
     static RNG: Mutex<Option<kmp_coinfall::rng::Rng>> = Mutex::new(None);
     let roll = || lock(&RNG).get_or_insert_with(|| kmp_coinfall::rng::Rng::new(tick_ms())).f64();
-    for p in effects::payouts(&c.reign, 0, event) {
+    for mut p in effects::payouts(&c.reign, seat, event) {
+        if seat != ME {
+            p.key = format!("{}@{seat}", p.key);
+        }
         if p.chance < 1.0 && roll() >= p.chance {
             continue;
         }
@@ -338,14 +719,18 @@ unsafe fn pay(rt: &Runtime, c: &mut Camp, f: &game::Facts, event: Event) {
             continue;
         }
         let done = match p.reward {
-            Reward::Currency { currency, at } => match game::spawn(rt, currency == Currency::Gem, n, at == At::Castle) {
+            Reward::Currency { currency, at } => match reward(rt, c, seat, currency == Currency::Gem, n, at == At::Castle) {
                 Ok(k) => format!("{k} {}", currency.name()),
                 Err(e) => {
                     warn!("coinfall: {} could not pay {n} {}: {e}", p.key, currency.name());
                     continue;
                 }
             },
-            Reward::Empower(t) => format!("{} fields blessed", game::empower(rt, t == FarmTarget::Nearest)),
+            Reward::Empower(FarmTarget::Nearest) => match place_of(rt, seat) {
+                Some(p) => format!("{} fields blessed", game::empower(rt, Some(p[0]))),
+                None => continue,
+            },
+            Reward::Empower(_) => format!("{} fields blessed", game::empower(rt, None)),
         };
         info!("coinfall: {} on {}: {done}", p.key, event.name());
         push_event("coinfall_payout", ID, Json::obj().with("from", p.key).with("event", event.name()).with("paid", done));
@@ -382,13 +767,59 @@ enum Pick {
     Back,
 }
 
+/// What one player looks at: the reign (a client's copy of it), their seat, and the moment.
+struct Table<'a> {
+    r: &'a Reign,
+    me: usize,
+    vote: Option<VoteView>,
+    /// The director runs: cards show their Tithe.
+    threat: bool,
+    /// ACTs on their way to the host.
+    sent: &'a [Sent],
+}
+
+impl Table<'_> {
+    fn busy(&self, screen: u32) -> Option<&ActMsg> {
+        self.sent.iter().filter(|x| !x.cut).map(|x| &x.msg).find(|m| m.screen == screen)
+    }
+    /// The screen to show: our own first, then the crew's while we have not voted on it. One we
+    /// already answered is gone at once, not when the host's answer arrives.
+    fn front(&self) -> Option<&Screen> {
+        let answered = |s: &&Screen| self.busy(s.id).is_some_and(|m| m.act.closes());
+        let own = self.r.screens().iter().filter(|s| !answered(s)).find(|s| s.owner == Owner::Player(self.me));
+        own.or_else(|| self.r.screens().iter().find(|s| s.owner == Owner::Crew).filter(|s| !answered(s) && !self.vote.as_ref().is_some_and(|v| v.screen == s.id && v.voted)))
+    }
+    fn price(&self, s: &Screen, act: Act, purse: (u32, u32)) -> Result<Cost, String> {
+        price(self.r, s, act, self.me, self.vote.as_ref(), purse.0)
+    }
+}
+
+/// The table in front of this game's player, if Coinfall acts here.
+fn table(l: &Live) -> Option<Table<'_>> {
+    if let Some(c) = &l.camp {
+        return Some(Table { r: &c.reign, me: ME, vote: c.vote_view(ME), threat: crate::director::active(), sent: &[] });
+    }
+    let (st, r) = (l.mirror.state.as_ref()?, l.mirror.reign.as_ref()?);
+    let me = crate::nplayer::client_slot()? as usize;
+    Some(Table { r, me, vote: l.mirror.offer.as_ref().and_then(|o| o.vote.clone()), threat: st.threat, sent: &l.sent })
+}
+
 /// The screen's content, and what each choice along the row does. `None` = cannot be taken now.
-fn view(r: &Reign, s: &Screen, mode: Mode, purse: (u32, u32), threat: bool) -> (ui::View, Vec<Option<Pick>>) {
+fn view(t: &Table, s: &Screen, mode: Mode, purse: (u32, u32)) -> (ui::View, Vec<Option<Pick>>) {
+    let (r, threat) = (t.r, t.threat);
+    let vote = t.vote.as_ref().filter(|_| s.owner == Owner::Crew);
+    let votes = |what: &str| vote.and_then(|v| v.votes.get(what)).copied().unwrap_or(0);
+    // A card the host is drawing again stays blank until its answer.
+    let busy = t.busy(s.id);
+    let blank = |id: &str| busy.is_some_and(|m| m.act == Act::Gamble || m.writ.as_deref() == Some(id));
     let cards = s
         .offers
         .iter()
         .map(|o| {
             let c = r.card(o.card);
+            if blank(&c.id) {
+                return ui::CardView { name: "...".into(), text: String::new(), foot: String::new(), tint: ui::Tint::Dim, banner: None };
+            }
             let seal = r.next_seal(s.owner, o.card);
             let mut foot = Vec::new();
             if threat {
@@ -398,6 +829,11 @@ fn view(r: &Reign, s: &Screen, mode: Mode, purse: (u32, u32), threat: bool) -> (
                 Some(1) => {}
                 Some(n) => foot.push(format!("Seal {seal} of {n}")),
                 None => foot.push(format!("Seal {seal}")),
+            }
+            match votes(&c.id) {
+                0 => {}
+                1 => foot.push("1 vote".into()),
+                n => foot.push(format!("{n} votes")),
             }
             ui::CardView {
                 name: c.name.clone(),
@@ -414,6 +850,7 @@ fn view(r: &Reign, s: &Screen, mode: Mode, purse: (u32, u32), threat: bool) -> (
         .collect::<Vec<_>>();
     let mut choices: Vec<Option<Pick>> = (0..cards.len())
         .map(|k| match mode {
+            _ if busy.is_some() => None,
             // A standing writ cannot be banished.
             Mode::Banish if r.card(s.offers[k].card).seals.is_endless() => None,
             _ => Some(Pick::Card(k)),
@@ -422,36 +859,43 @@ fn view(r: &Reign, s: &Screen, mode: Mode, purse: (u32, u32), threat: bool) -> (
     let mut actions = Vec::new();
     let mut add = |text: String, p: Pick, ok: bool| {
         actions.push((text, ok));
-        choices.push(ok.then_some(p));
+        choices.push((ok && busy.is_none()).then_some(p));
     };
-    let mut title = if s.owner == Owner::Crew { "A writ for the realm" } else { "A writ for the crown" };
+    let mut title = match (s.owner, vote) {
+        (Owner::Crew, None) => "A writ for the realm".to_string(),
+        (Owner::Crew, Some(v)) => {
+            let cost = if t.price(s, Act::Pick, purse) == Ok(Cost { coins: 1, gems: 0 }) { ": 1 coin" } else { "" };
+            format!("The realm votes{cost}{}", if v.holder == Some(t.me) { ", you break ties" } else { "" })
+        }
+        _ => "A writ for the crown".to_string(),
+    };
     match mode {
         Mode::Choose => {
-            let re = r.reroll_price(s.owner);
-            let gems = |gems| cost_text(Cost { coins: 0, gems });
-            add(format!("Reroll ({})", cost_text(re)), Pick::Reroll, purse.0 >= re.coins);
-            add(format!("Gamble ({})", gems(r.rules.gamble_gems)), Pick::Gamble, purse.1 >= r.rules.gamble_gems && s.tier != ScreenTier::Crown);
-            add(format!("Banish ({})", gems(r.rules.banish_gems)), Pick::Banish, purse.1 >= r.rules.banish_gems);
+            // While the crew votes, the player who breaks ties may change the screen until the
+            // first vote is in; the others see only what they can do.
+            let mut change = |name: &str, act: Act, p: Pick, more: bool| {
+                if let Ok(c) = t.price(s, act, purse) {
+                    add(format!("{name} ({})", cost_text(c)), p, more && purse.0 >= c.coins && purse.1 >= c.gems);
+                }
+            };
+            change("Reroll", Act::Reroll, Pick::Reroll, true);
+            change("Gamble", Act::Gamble, Pick::Gamble, s.tier != ScreenTier::Crown);
+            change("Banish", Act::Banish, Pick::Banish, true);
             let pays = r.step.skip_coins();
-            add(if pays > 0 { format!("Skip (+{pays})") } else { "Skip".into() }, Pick::Skip, true);
+            let skip = match votes(net::SKIP) {
+                0 if pays > 0 => format!("Skip (+{pays})"),
+                0 => "Skip".into(),
+                1 => "Skip (1 vote)".into(),
+                n => format!("Skip ({n} votes)"),
+            };
+            add(skip, Pick::Skip, true);
         }
         Mode::Reroll | Mode::Banish => {
-            title = if mode == Mode::Reroll { "Reroll which writ?" } else { "Banish which writ?" };
+            title = if mode == Mode::Reroll { "Reroll which writ?" } else { "Banish which writ?" }.into();
             add("Back".into(), Pick::Back, true);
         }
     }
-    (ui::View { title: title.into(), title_tint: tier_tint(s.tier), cards, actions }, choices)
-}
-
-/// Runs a paid engine action, then takes its price; puts the reign back if the purse is short.
-unsafe fn paid(rt: &Runtime, r: &mut Reign, act: impl FnOnce(&mut Reign) -> Result<Cost, ActError>) -> Result<Cost, String> {
-    let before = r.clone();
-    let cost = act(r).map_err(refusal)?;
-    if !game::charge(rt, cost.coins, cost.gems) {
-        *r = before;
-        return Err(format!("the purse does not hold {}", cost_text(cost)));
-    }
-    Ok(cost)
+    (ui::View { title, title_tint: tier_tint(s.tier), cards, actions }, choices)
 }
 
 fn refusal(e: ActError) -> String {
@@ -463,31 +907,20 @@ fn refusal(e: ActError) -> String {
     }
 }
 
-/// Does one choice on the front screen. Ok = what it did, for the log and the test commands.
+/// Does one choice on the front screen. Ok = what it did, for the log and the test commands. The
+/// price leaves this player's purse first. Alone or as the host it is done here and now; a client
+/// sends it to the host and gets its coins back if the host refuses.
 unsafe fn choose(rt: &Runtime, l: &mut Live, p: Pick) -> Result<String, String> {
-    let c = l.camp.as_mut().ok_or("no campaign")?;
-    let s = c.reign.screens().first().cloned().ok_or("no screen is open")?;
     let mode = std::mem::take(&mut l.mode);
-    let done = match (p, mode) {
-        (Pick::Card(k), Mode::Choose) => {
-            let res = c.reign.pick(s.id, Choice::Offer(k)).map_err(refusal)?;
-            let card = c.reign.card(res.card);
-            l.picks += 1;
-            push_event("coinfall_pick", ID, Json::obj().with("writ", card.id.clone()).with("seals", res.seals).with("kingdom", res.to_kingdom));
-            format!("took {} (seal {}, {})", card.id, res.seals, if res.to_kingdom { "kingdom" } else { "personal" })
-        }
-        (Pick::Card(k), Mode::Reroll) => format!("rerolled slot {k} ({})", cost_text(paid(rt, &mut c.reign, |r| r.reroll(s.id, k))?)),
-        (Pick::Card(k), Mode::Banish) => format!("banished slot {k} ({})", cost_text(paid(rt, &mut c.reign, |r| r.banish(s.id, k))?)),
-        (Pick::Gamble, _) => format!("gambled ({})", cost_text(paid(rt, &mut c.reign, |r| r.gamble(s.id))?)),
-        (Pick::Skip, _) => {
-            let n = c.reign.skip(s.id).map_err(refusal)?;
-            if n > 0 {
-                if let Err(e) = game::spawn(rt, false, n, false) {
-                    warn!("coinfall: the skip's coins were not paid: {e}");
-                }
-            }
-            format!("skipped (+{n} coins)")
-        }
+    let t = table(l).ok_or("no campaign")?;
+    let s = t.front().cloned().ok_or("no screen is open")?;
+    let writ = |k: usize| s.offers.get(k).map(|o| t.r.card(o.card).id.clone()).ok_or("no such card");
+    let (act, writ) = match (p, mode) {
+        (Pick::Card(k), Mode::Choose) => (Act::Pick, Some(writ(k)?)),
+        (Pick::Card(k), Mode::Reroll) => (Act::Reroll, Some(writ(k)?)),
+        (Pick::Card(k), Mode::Banish) => (Act::Banish, Some(writ(k)?)),
+        (Pick::Gamble, _) => (Act::Gamble, None),
+        (Pick::Skip, _) => (Act::Skip, None),
         (Pick::Reroll, _) => {
             l.mode = Mode::Reroll;
             return Ok("choosing the writ to reroll".into());
@@ -498,11 +931,234 @@ unsafe fn choose(rt: &Runtime, l: &mut Live, p: Pick) -> Result<String, String> 
         }
         (Pick::Back, _) => return Ok("back".into()),
     };
-    info!("coinfall: {} screen {}: {done}", if s.owner == Owner::Crew { "kingdom" } else { "personal" }, s.id);
+    if t.busy(s.id).is_some() {
+        return Err("the host has not answered the last choice on this screen yet".into());
+    }
+    let cost = t.price(&s, act, game::purse(rt))?;
+    if !game::charge(rt, cost.coins, cost.gems) {
+        return Err(format!("the purse does not hold {}", cost_text(cost)));
+    }
+    let mut msg = ActMsg { n: 0, screen: s.id, act, writ, paid: cost };
+    if l.camp.is_none() {
+        let camp = l.mirror.state.as_ref().map(|s| s.camp.clone()).unwrap_or_default();
+        // Higher than in any earlier run of this game: the host remembers the last one.
+        let start = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_secs() as u32);
+        l.next_n = l.next_n.max(start).wrapping_add(1);
+        msg.n = l.next_n;
+        if !net::send(None, &Msg::Act(msg.clone())) {
+            game::put(rt, cost.coins, cost.gems);
+            return Err("the host cannot be reached".into());
+        }
+        let text = format!("{} {} sent to the host ({})", act.name(), msg.writ.clone().unwrap_or_default(), cost_text(cost));
+        info!("coinfall: screen {}: {text}", s.id);
+        l.sent.push(Sent { camp, msg, at: tick_ms(), cut: false });
+        return Ok(text);
+    }
+    let c = l.camp.as_mut().ok_or("no campaign")?;
+    let done = match c.perform(ME, &msg, tick_ms()) {
+        Ok(d) => d,
+        Err(e) => {
+            game::put(rt, cost.coins, cost.gems);
+            return Err(e);
+        }
+    };
+    l.picks += (act == Act::Pick) as u32;
+    note_pick(&msg, ME, &done.text);
+    info!("coinfall: {} screen {}: {}", if s.owner == Owner::Crew { "kingdom" } else { "personal" }, s.id, done.text);
+    after_choice(rt, l, ME, done.coins);
+    Ok(done.text)
+}
+
+fn note_pick(a: &ActMsg, seat: usize, did: &str) {
+    if a.act == Act::Pick {
+        push_event("coinfall_pick", ID, Json::obj().with("writ", a.writ.clone()).with("slot", seat).with("did", did));
+    }
+}
+
+/// Host or alone: the reign changed by a choice of the player at `seat`.
+unsafe fn after_choice(rt: &Runtime, l: &mut Live, seat: usize, coins: u32) {
+    let Some(c) = l.camp.as_mut() else { return };
+    if coins > 0 {
+        if let Err(e) = reward(rt, c, seat, false, coins, false) {
+            warn!("coinfall: the skip's coins were not paid: {e}");
+        }
+    }
+    end_vote(rt, c, false);
     flush(c, "choice");
     POWER.store(c.reign.p_card().to_bits(), Ordering::Release);
     NEXT_SWEEP.store(0, Ordering::Release);
-    Ok(done)
+}
+
+/// Closes the crew's vote if it is over. True = it was.
+unsafe fn end_vote(rt: &Runtime, c: &mut Camp, dusk: bool) -> bool {
+    let mut any = false;
+    while let Some(d) = c.settle_vote(tick_ms(), dusk) {
+        any = true;
+        info!("coinfall: {}", d.text);
+        push_event("coinfall_vote", ID, Json::obj().with("did", d.text));
+        if d.coins > 0 {
+            if let Err(e) = reward(rt, c, ME, false, d.coins, true) {
+                warn!("coinfall: the skip's coins were not paid: {e}");
+            }
+        }
+    }
+    any
+}
+
+// ------------------------------------------------------------------ the session
+
+fn nonsense(l: &mut Live, from: &str, body: &[u8]) {
+    l.ignored += 1;
+    if l.ignored <= 5 {
+        warn!("coinfall: a message from {from} makes no sense and was ignored ({} bytes)", body.len());
+    }
+}
+
+/// Host: a client's message. Its seat is the sender's, whatever the body says.
+unsafe fn on_act(rt: &Runtime, l: &mut Live, peer: u16, body: &[u8]) {
+    let Some(Msg::Act(a)) = net::decode(body) else { return nonsense(l, &format!("peer {peer}"), body) };
+    let camp = l.camp.as_mut().filter(|_| card_power().is_some());
+    let (n, ok, text, did) = match camp.map(|c| c.answer(peer, &a, tick_ms())) {
+        Some(x) => x,
+        None => (a.n, false, "Coinfall does not run in the host's campaign now".to_string(), None),
+    };
+    net::send(Some(peer), &Msg::Confirm { n, ok, text: text.clone() });
+    match did {
+        Some((seat, coins)) => {
+            info!("coinfall: slot {seat}, screen {}: {text}", a.screen);
+            note_pick(&a, seat, &text);
+            after_choice(rt, l, seat, coins);
+            tell(l);
+        }
+        None => info!("coinfall: peer {peer}, screen {}: {} not done now: {text}", a.screen, a.act.name()),
+    }
+}
+
+/// Host: every client gets what changed since it was last told. Nothing when nothing changed.
+fn tell(l: &mut Live) {
+    let roster = net::roster();
+    l.told.retain(|p, _| roster.iter().any(|r| r.0 == *p));
+    if roster.is_empty() {
+        return;
+    }
+    let (camp, facts) = match (&l.camp, l.facts) {
+        (Some(c), Some(f)) if card_power().is_some() => (c, f),
+        _ => {
+            let off = Msg::State(StateMsg { camp: String::new(), on: false, day: 0, now: Now::default(), show: false, threat: false, snap: Snapshot { players: 1, ..Snapshot::default() } });
+            let body = net::encode(&off);
+            for (peer, ..) in roster {
+                if l.told.get(&peer).is_none_or(|t| t.0 != body) && net::send(Some(peer), &off) {
+                    l.told.insert(peer, (body.clone(), vec![]));
+                }
+            }
+            return;
+        }
+    };
+    let state = Msg::State(StateMsg {
+        camp: token(&camp.key, camp.reign_no),
+        on: true,
+        day: camp.last_dawn,
+        now: Now { red_moon: facts.red_moon, night: facts.night },
+        show: right_time(&facts),
+        threat: crate::director::active(),
+        snap: net::public(&camp.reign),
+    });
+    let sb = net::encode(&state);
+    for (peer, slot, _) in roster {
+        let Some(seat) = camp.seats.get(&slot).filter(|s| s.peer == peer) else { continue };
+        let offer = Msg::Offer(OfferMsg { snap: net::screens_of(&camp.reign, slot), vote: camp.vote_view(slot), forced: l.forced, last: seat.last });
+        let ob = net::encode(&offer);
+        let t = l.told.entry(peer).or_default();
+        if t.0 != sb && net::send(Some(peer), &state) {
+            t.0 = sb.clone();
+        }
+        if t.1 != ob && net::send(Some(peer), &offer) {
+            t.1 = ob;
+        }
+    }
+}
+
+/// Names a campaign's reign to the clients without telling its id.
+fn token(key: &str, reign_no: i32) -> String {
+    format!("{:016x}", crate::sidecar::fnv64(&format!("table {key} {reign_no}")))
+}
+
+/// Client: what the host says.
+unsafe fn on_host(rt: &Runtime, l: &mut Live, body: &[u8]) {
+    match net::decode(body) {
+        Some(Msg::State(s)) => {
+            l.mirror.state = Some(s);
+            lay_table(l);
+        }
+        Some(Msg::Offer(o)) => {
+            // ACTs from before a lost connection: the host knows which of them it did.
+            let camp = l.mirror.state.as_ref().map(|s| s.camp.clone()).unwrap_or_default();
+            for x in std::mem::take(&mut l.sent) {
+                match x.cut.then(|| x.settled(&camp, o.last)) {
+                    None => l.sent.push(x),
+                    Some(true) => info!("coinfall: the choice sent before the connection was lost is settled"),
+                    Some(false) => pay_back(rt, l, &x, "the connection was lost before the host got it"),
+                }
+            }
+            l.mirror.offer = Some(o);
+            lay_table(l);
+        }
+        Some(Msg::Confirm { n, ok, text }) => {
+            let Some(i) = l.sent.iter().position(|x| x.msg.n == n) else { return };
+            let x = l.sent.remove(i);
+            if ok {
+                l.answers.0 += 1;
+                l.picks += (x.msg.act == Act::Pick) as u32;
+                l.last_error = None;
+                info!("coinfall: the host did it after {} ms: {text}", tick_ms().saturating_sub(x.at));
+            } else {
+                l.answers.1 += 1;
+                pay_back(rt, l, &x, &text);
+            }
+        }
+        Some(Msg::Pay(c)) => {
+            game::put(rt, c.coins, c.gems);
+        }
+        _ => nonsense(l, "the host", body),
+    }
+}
+
+/// Client: a choice the host did not do costs nothing.
+unsafe fn pay_back(rt: &Runtime, l: &mut Live, x: &Sent, why: &str) {
+    let c = x.msg.paid;
+    warn!("coinfall: {} on screen {} not done: {why} (back: {})", x.msg.act.name(), x.msg.screen, cost_text(c));
+    l.last_error = Some(why.to_string());
+    if c != Cost::default() && game::put(rt, c.coins, c.gems) {
+        l.answers.2 += 1;
+    }
+}
+
+/// Client: the host's reign with our own screens on it.
+fn lay_table(l: &mut Live) {
+    l.mirror.reign = l.mirror.state.as_ref().filter(|s| s.on).map(|s| restore_reign(&net::joined(s, l.mirror.offer.as_ref())));
+    NEXT_SWEEP.store(0, Ordering::Release);
+}
+
+/// The session's messages, every frame (an answer should not wait for the next poll).
+unsafe fn hear(rt: &Runtime, l: &mut Live) {
+    use crate::modnet::Role;
+    let role = crate::modnet::role();
+    if role != Role::Client && (l.mirror.state.is_some() || l.sent.iter().any(|x| !x.cut)) {
+        l.mirror = Mirror::default();
+        // The purse they were paid from stayed in the session. Back in it, the host tells.
+        l.sent.iter_mut().for_each(|x| x.cut = true);
+    }
+    if role == Role::None {
+        l.told.clear();
+        return;
+    }
+    for (peer, body) in crate::modnet::take_reliable(ID) {
+        match role {
+            Role::Host => on_act(rt, l, peer, &body),
+            _ if peer == kmp_net::HOST_PEER => on_host(rt, l, &body),
+            _ => {}
+        }
+    }
 }
 
 unsafe fn close(rt: &Runtime, l: &mut Live) {
@@ -515,13 +1171,13 @@ unsafe fn close(rt: &Runtime, l: &mut Live) {
 /// Every frame while a screen is up: keys to choices, choices to the engine.
 unsafe fn screen_tick(rt: &Runtime, l: &mut Live) {
     let now = tick_ms();
-    let Some(c) = l.camp.as_ref() else { return close(rt, l) };
-    let Some(s) = c.reign.screens().first().cloned() else {
-        l.forced = false;
+    let Some(t) = table(l) else { return close(rt, l) };
+    let Some(s) = t.front().cloned() else {
         info!("coinfall: draft done");
         return close(rt, l);
     };
-    let (v, choices) = view(&c.reign, &s, l.mode, game::purse(rt), crate::director::active());
+    let busy = t.busy(s.id).is_some();
+    let (v, choices) = view(&t, &s, l.mode, game::purse(rt));
     if l.screen != s.id {
         l.screen = s.id;
         l.sel = 0;
@@ -541,11 +1197,10 @@ unsafe fn screen_tick(rt: &Runtime, l: &mut Live) {
             info!("coinfall: the player put the draft aside");
             l.closed = true;
             l.away = false;
-            l.forced = false;
             close(rt, l);
         }
         input::Act::Commit => {
-            let Some(p) = choices.get(l.sel).copied().flatten() else { return };
+            let Some(p) = choices.get(l.sel).copied().flatten().filter(|_| !busy) else { return };
             let mode = l.mode;
             l.last_error = choose(rt, l, p).err();
             if let Some(e) = &l.last_error {
@@ -565,13 +1220,19 @@ unsafe fn stand_down(rt: &Runtime, l: &mut Live, why: &str) {
         info!("coinfall: standing down ({why})");
         l.why = why.to_string();
     }
-    if POWER.swap(u64::MAX, Ordering::AcqRel) != u64::MAX {
+    POWER.store(u64::MAX, Ordering::Release);
+    if ACTING.swap(false, Ordering::AcqRel) {
         fields::restore_all(rt);
     }
     l.facts = None;
     if l.open {
         close(rt, l);
     }
+}
+
+/// Screens are for daylight.
+fn right_time(f: &game::Facts) -> bool {
+    !f.night && !f.red_moon && f.playing
 }
 
 /// Loads or starts the campaign's state when the campaign changed.
@@ -600,18 +1261,80 @@ fn enter(l: &mut Live, key: &str, f: &game::Facts) {
     l.screen = 0;
 }
 
-unsafe fn poll(rt: &Runtime, l: &mut Live) {
+/// Client: our own campaign is not in play, the host's is. Our screens, our monarch's fields.
+unsafe fn poll_client(rt: &Runtime, l: &mut Live) {
+    if l.camp.take().is_some() {
+        stand_down(rt, l, "joining another player's game");
+    }
+    // The director plans on the host only.
+    say_tie(None, false);
     if !settings().enabled {
         return stand_down(rt, l, "[coinfall] enabled = false");
     }
+    let Some(st) = l.mirror.state.as_ref() else { return stand_down(rt, l, "co-op client: nothing heard from the host yet") };
+    if !st.on {
+        return stand_down(rt, l, "co-op client: the host's campaign does not play Coinfall");
+    }
+    let (day, show) = (st.day, st.show);
+    let forced = l.mirror.offer.as_ref().is_some_and(|o| o.forced);
+    let here = crate::coop::is_client(rt) && crate::coop::kingdom(rt).is_some() && crate::debug::local_monarch(rt).is_some();
+    let seen = table(l).filter(|t| here && t.r.is_present(t.me)).map(|t| (t.front().is_some(), effects::tireless_at_home(t.r, t.me), t.me));
+    let Some((waiting, tireless, me)) = seen else { return stand_down(rt, l, "co-op client: not at the host's table yet") };
+    if !ACTING.swap(true, Ordering::AcqRel) {
+        info!("coinfall: at the host's table as slot {me} (day {day})");
+        NEXT_SWEEP.store(0, Ordering::Release);
+    }
+    l.why.clear();
+    if l.day != day {
+        l.day = day;
+        l.closed = false;
+    }
+    if tireless && game::at_home(rt) {
+        game::rest_steed(rt);
+    }
+    stage(rt, l, waiting, show || forced, forced);
+}
+
+/// Shows or puts away the draft.
+unsafe fn stage(rt: &Runtime, l: &mut Live, waiting: bool, right_time: bool, forced: bool) {
+    let playable = crate::overlay::not_playable_reason(rt).is_none() && input::fed(crate::debug::local_monarch(rt));
+    l.playable = playable;
+    if l.closed {
+        let home = game::at_home(rt);
+        l.away |= !home;
+        l.closed = !(l.away && home);
+    }
+    if l.open && !(waiting && playable && right_time) {
+        info!("coinfall: draft put away ({})", if !waiting { "done" } else if !playable { "the monarch does not have the keys" } else { "dusk: it waits for the next dawn" });
+        close(rt, l);
+    } else if !l.open && waiting && playable && right_time && !l.closed && (forced || (game::at_home(rt) && !ui::day_banner_up(rt))) {
+        l.open = true;
+        l.mode = Mode::Choose;
+        l.sel = 0;
+        l.pad = input::Pad::default();
+        info!("coinfall: draft shown");
+    }
+}
+
+unsafe fn poll(rt: &Runtime, l: &mut Live) {
+    if crate::modnet::role() == crate::modnet::Role::Client {
+        return poll_client(rt, l);
+    }
+    if !settings().enabled {
+        say_tie(None, false);
+        return stand_down(rt, l, "[coinfall] enabled = false");
+    }
     let Some(cs) = crate::debug::campaign(rt).filter(|_| crate::coop::kingdom(rt).is_some()) else {
+        *lock(&TIE) = None;
         l.camp = None;
         return stand_down(rt, l, "not in a campaign");
     };
-    if game::in_session(rt) {
-        return stand_down(rt, l, "co-op session: Coinfall is solo only for now");
+    if game::foreign_session(rt) {
+        say_tie(None, false);
+        return stand_down(rt, l, "the game's own online co-op: no Coinfall host there");
     }
     let Some(ident) = crate::sidecar::campaign_now(rt, cs) else {
+        *lock(&TIE) = None;
         l.camp = None;
         return stand_down(rt, l, "no campaign identity");
     };
@@ -621,6 +1344,7 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
         enter(l, &ident.key, &f);
     }
     let Some(c) = l.camp.as_mut() else { return };
+    say_tie(Some(&c.key), c.opted_in);
     if !c.opted_in {
         return stand_down(rt, l, "campaign not opted in");
     }
@@ -631,11 +1355,15 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
         *c = Camp { opted_in: true, ..new_camp(&ident.key, f.reign) };
         l.screen = 0;
     }
-    if card_power().is_none() {
+    let moved = c.sync_seats(&net::roster());
+    for m in &moved {
+        info!("coinfall: {m}");
+    }
+    if !ACTING.swap(true, Ordering::AcqRel) {
         info!("coinfall: active for campaign {} (day {}, land {}, {} writs in the pool)", c.key, f.day, f.land, pool().len());
     }
     l.why.clear();
-    c.reign.step = crate::director::active_tier().or(Some(settings().step)).and_then(Step::from_index).unwrap_or(Step::Dusk);
+    c.reign.step = crate::director::active_tier().and_then(Step::from_index).unwrap_or(Step::Dusk);
     let was = l.facts.replace(f);
     if was.is_none() {
         // Gates read the statues, and a restored screen can redraw before the next dawn looks.
@@ -654,6 +1382,10 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
     if let Some(w) = was.filter(|w| w.land == f.land) {
         if f.night && !w.night {
             pay(rt, c, &f, Event::Dusk);
+            // The crew's vote ends with the day: the votes cast decide.
+            if end_vote(rt, c, true) {
+                flush(c, "dusk");
+            }
         }
         if f.red_moon && !w.red_moon {
             c.blood_moon = true;
@@ -676,31 +1408,18 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
         l.closed = false;
         flush(c, "dawn");
     }
+    // The clock of a vote, and a vote only a player who left was still holding up.
+    if end_vote(rt, c, false) || !moved.is_empty() {
+        flush(c, "the table changed");
+        NEXT_SWEEP.store(0, Ordering::Release);
+    }
     POWER.store(c.reign.p_card().to_bits(), Ordering::Release);
-    if effects::tireless_at_home(&c.reign, 0) && game::at_home(rt) {
+    if effects::tireless_at_home(&c.reign, ME) && game::at_home(rt) {
         game::rest_steed(rt);
     }
-
-    // Show or put away the draft.
-    let waiting = !c.reign.screens().is_empty();
-    let playable = crate::overlay::not_playable_reason(rt).is_none() && input::fed(crate::debug::local_monarch(rt));
-    l.playable = playable;
-    if l.closed {
-        let home = game::at_home(rt);
-        l.away |= !home;
-        l.closed = !(l.away && home);
-    }
-    let right_time = l.forced || (!f.night && !f.red_moon && f.playing);
-    if l.open && !(waiting && playable && right_time) {
-        info!("coinfall: draft put away ({})", if !waiting { "done" } else if !playable { "the monarch does not have the keys" } else { "dusk: it waits for the next dawn" });
-        close(rt, l);
-    } else if !l.open && waiting && playable && right_time && !l.closed && (l.forced || (game::at_home(rt) && !ui::day_banner_up(rt))) {
-        l.open = true;
-        l.mode = Mode::Choose;
-        l.sel = 0;
-        l.pad = input::Pad::default();
-        info!("coinfall: draft shown");
-    }
+    l.forced &= !c.reign.screens().is_empty();
+    let waiting = table(l).is_some_and(|t| t.front().is_some());
+    stage(rt, l, waiting, l.forced || right_time(&f), l.forced);
 }
 
 fn screens_text(r: &Reign) -> String {
@@ -715,17 +1434,23 @@ unsafe fn tick(rt: &Runtime) {
     let now = tick_ms();
     let mut g = lock(&LIVE);
     let l = g.get_or_insert_with(Live::default);
+    hear(rt, l);
     if now >= NEXT_POLL.load(Ordering::Acquire) {
         NEXT_POLL.store(now + POLL_MS, Ordering::Release);
         poll(rt, l);
+        if crate::modnet::role() == crate::modnet::Role::Host {
+            tell(l);
+        }
     }
     if l.open {
         screen_tick(rt, l);
     }
-    if card_power().is_some() && !fields::step(rt) && now >= NEXT_SWEEP.load(Ordering::Acquire) {
+    if ACTING.load(Ordering::Acquire) && !fields::step(rt) && now >= NEXT_SWEEP.load(Ordering::Acquire) {
         NEXT_SWEEP.store(now + SWEEP_MS, Ordering::Release);
         if let (Some(c), Some(f)) = (&l.camp, l.facts) {
-            fields::begin(effects::field_plans(&c.reign, 0, Now { red_moon: f.red_moon, night: f.night }));
+            fields::begin(effects::field_plans(&c.reign, ME, Now { red_moon: f.red_moon, night: f.night }));
+        } else if let (Some(t), Some(st)) = (table(l), &l.mirror.state) {
+            fields::begin(effects::owner_plans(t.r, t.me, st.now));
         }
     }
 }
@@ -767,10 +1492,10 @@ impl crate::mods::Mod for CoinfallMod {
     }
     fn register_commands(&self) {
         for c in [
-            Command { name: "coinfall", main_thread: true, handler: cmd_state, help: "{set?:{opt_in?, enabled?, opt_in_new?, step?}, fields?}: Coinfall state: campaign, hand with seals, Banner counts, card power, open screens and what is shown, drafts owed, input, payouts; fields: true adds every game field changed (vanilla and set values)" },
-            Command { name: "draft", main_thread: true, handler: cmd_draft, help: "{writs?: [ids]}: opens a draft now and shows it at any hour; writs = put these on the front screen instead of the drawn ones" },
-            Command { name: "act", main_thread: true, handler: cmd_act, help: "{do: pick|reroll|banish|gamble|skip, k?}: a choice on the front screen without the keys (costs are charged)" },
-            Command { name: "grant", main_thread: true, handler: cmd_grant, help: "{writ, seals?}: adds seals of a writ to the local monarch or the kingdom" },
+            Command { name: "coinfall", main_thread: true, handler: cmd_state, help: "{set?:{opt_in?, enabled?, opt_in_new?}, fields?}: Coinfall state (on a co-op client: the host's table): campaign, hand with seals, Banner counts, card power, open screens and what is shown, drafts owed, input, payouts; fields: true adds every game field changed (vanilla and set values)" },
+            Command { name: "draft", main_thread: true, handler: cmd_draft, help: "{writs?: [ids], slot?, crew?}: opens a draft now and shows it at any hour, on every player's screen; writs = put these on the front screen instead of the drawn ones (or on the screen of the player in slot, or on the crew's)" },
+            Command { name: "act", main_thread: true, handler: cmd_act, help: "{do: pick|reroll|banish|gamble|skip, k?}: a choice on this player's front screen without the keys (costs are charged; on a crew screen in co-op pick and skip are votes; a client's goes to the host, see table.answers)" },
+            Command { name: "grant", main_thread: true, handler: cmd_grant, help: "{writ, seals?, slot?}: adds seals of a writ to the monarch in slot (default: this one) or the kingdom" },
             Command { name: "press", main_thread: false, handler: cmd_press, help: "{dir?: -1|0|1, pay?, sprint?, ms?}: test only: keys held where Player.Update hands the monarch its input, while a draft is open" },
         ] {
             ctl::register(c);
@@ -788,6 +1513,7 @@ fn screen_json(r: &Reign, s: &Screen) -> Json {
     Json::obj()
         .with("id", s.id)
         .with("for", if s.owner == Owner::Crew { "kingdom" } else { "personal" })
+        .with("owner", kmp_coinfall::snapshot::owner_name(s.owner))
         .with("tier", kmp_coinfall::snapshot::tier_name(s.tier))
         .with("offers", s.offers.iter().map(|o| Json::obj().with("writ", r.card(o.card).id.clone()).with("seal", r.next_seal(s.owner, o.card))).collect::<Vec<_>>())
 }
@@ -799,7 +1525,7 @@ fn set_settings(kv: &[(String, Json)]) -> Result<(), Json> {
         if k == "opt_in" {
             let Json::Bool(want) = v else { return Err(fail("bad_args", "opt_in: true or false")) };
             with_live(|l| {
-                let c = l.camp.as_mut().ok_or("no campaign seen yet (solo only; wait a second after the campaign starts)")?;
+                let c = l.camp.as_mut().ok_or("no campaign of this game seen yet (a co-op client has none; wait a second after the campaign starts)")?;
                 if c.opted_in != *want {
                     c.opted_in = *want;
                     flush(c, if *want { "opt-in (ctl)" } else { "opt-out (ctl)" });
@@ -830,16 +1556,10 @@ fn cmd_state(req: &Json) -> Json {
             return e;
         }
     }
-    let mut j = Json::obj().with("active", card_power().is_some()).with("card_power", card_power()).with("settings", settings().json()).with("pool", pool().len());
+    let mut j = Json::obj().with("active", ACTING.load(Ordering::Acquire)).with("role", format!("{:?}", crate::modnet::role()).to_lowercase()).with("card_power", card_power()).with("settings", settings().json()).with("pool", pool().len());
     with_live(|l| {
         j.set("why_inactive", Some(l.why.clone()).filter(|w| !w.is_empty()));
         if let Some(c) = &l.camp {
-            let r = &c.reign;
-            let hold = |o: Owner, v: &[usize]| Json::Obj(v.iter().map(|x| (r.card(*x).id.clone(), Json::from(r.seals(o, *x)))).collect());
-            let mut b = Json::obj();
-            for x in kmp_coinfall::card::Banner::ALL {
-                b.set(x.name(), Json::obj().with("writs", r.player_count(0, *x)).with("ranks", effects::ranks(r, 0, *x)));
-            }
             j.set(
                 "campaign",
                 Json::obj()
@@ -847,20 +1567,42 @@ fn cmd_state(req: &Json) -> Json {
                     .with("opted_in", c.opted_in)
                     .with("reign", c.reign_no)
                     .with("land", c.land)
-                    .with("island", r.island())
+                    .with("island", c.reign.island())
                     .with("last_dawn", c.last_dawn)
                     .with("dry_dawns", c.dry_dawns)
                     .with("owed", c.owed.iter().map(|s| Json::from(s.as_str())).collect::<Vec<_>>())
-                    .with("step", r.step.name())
+                    .with("step", c.reign.step.name())
+                    .with("turn", c.turn)
+                    .with("seats", c.seats.iter().map(|(k, s)| Json::obj().with("slot", *k).with("name", s.name.clone()).with("peer", s.peer)).collect::<Vec<_>>())
+                    .with("away", c.bench.iter().map(|b| Json::obj().with("name", b.name.clone()).with("writs", b.save.held.len()).with("screens", b.save.screens.len())).collect::<Vec<_>>())
                     .with("sidecar", crate::sidecar::path(ID, &c.key).map(|p| p.display().to_string()).ok()),
             );
-            j.set("personal", hold(Owner::Player(0), r.hand(0)));
+        }
+        if let Some(t) = table(l) {
+            let r = t.r;
+            let hold = |o: Owner, v: &[usize]| Json::Obj(v.iter().map(|x| (r.card(*x).id.clone(), Json::from(r.seals(o, *x)))).collect());
+            let mut b = Json::obj();
+            for x in kmp_coinfall::card::Banner::ALL {
+                b.set(x.name(), Json::obj().with("writs", r.player_count(t.me, *x)).with("ranks", effects::ranks(r, t.me, *x)));
+            }
+            j.set("slot", t.me);
+            j.set("personal", hold(Owner::Player(t.me), r.hand(t.me)));
+            j.set("hands", Json::Obj(r.present().into_iter().map(|p| (p.to_string(), hold(Owner::Player(p), r.hand(p)))).collect()));
             j.set("kingdom", hold(Owner::Crew, r.kingdom()));
             j.set("parked", r.parked().iter().map(|h| Json::from(h.id.as_str())).collect::<Vec<_>>());
             j.set("banners", b);
-            j.set("edge_ranks", effects::edge_ranks(r, 0));
+            j.set("edge_ranks", effects::edge_ranks(r, t.me));
             j.set("screens", r.screens().iter().map(|s| screen_json(r, s)).collect::<Vec<_>>());
+            j.set("front", t.front().map(|s| s.id));
+            j.set(
+                "vote",
+                t.vote.as_ref().map(|v| {
+                    let per = Json::Obj(v.votes.iter().map(|(k, n)| (k.clone(), Json::from(*n))).collect());
+                    Json::obj().with("screen", v.screen).with("ties", v.holder).with("voted", v.voted).with("cast", v.cast).with("of", v.of).with("votes", per)
+                }),
+            );
         }
+        j.set("table", Json::obj().with("sent", l.sent.len()).with("answers", Json::obj().with("done", l.answers.0).with("refused", l.answers.1).with("paid_back", l.answers.2)).with("ignored", l.ignored).with("told", l.told.len()));
         j.set("not_playable", unsafe { crate::overlay::not_playable_reason(&sh.rt) });
         j.set("draft", ui::state_json().with("open", l.open).with("put_aside", l.closed).with("playable", l.playable).with("mode", format!("{:?}", l.mode)).with("sel", l.sel).with("picks", l.picks).with("last_error", l.last_error.clone()));
     });
@@ -872,15 +1614,27 @@ fn cmd_state(req: &Json) -> Json {
     j
 }
 
-/// Runs `f` on the live state of an opted-in solo campaign.
+/// Runs `f` on the live state where Coinfall acts.
 fn on_active(f: impl FnOnce(&Runtime, &mut Live) -> Result<Json, String>) -> Json {
     let Some(sh) = crate::shared() else { return fail("failed", "runtime not up") };
-    if card_power().is_none() {
+    if !ACTING.load(Ordering::Acquire) {
         return fail("not_supported", with_live(|l| format!("Coinfall is not active: {}", l.why)));
     }
     match with_live(|l| f(&sh.rt, l)) {
         Ok(j) => j,
         Err(e) => fail("not_supported", e),
+    }
+}
+
+const HOST_ONLY: &str = "only the host (or a solo game) changes the table";
+
+/// The seat a test command names (default: this player's), if someone sits there.
+fn seat_arg(req: &Json, r: &Reign) -> Result<usize, String> {
+    let p = req.num("slot").unwrap_or(ME as f64).max(0.0) as usize;
+    if r.is_present(p) {
+        Ok(p)
+    } else {
+        Err(format!("nobody at slot {p} (here: {:?})", r.present()))
     }
 }
 
@@ -890,23 +1644,30 @@ fn cmd_draft(req: &Json) -> Json {
         _ => vec![],
     };
     on_active(|_, l| {
-        let c = l.camp.as_mut().ok_or("no campaign")?;
+        let c = l.camp.as_mut().ok_or(HOST_ONLY)?;
         if c.reign.island() == 0 {
             return Err("no island yet: the first dawn opens it".into());
         }
-        if c.reign.screens().is_empty() {
+        let crew = req.bool("crew") == Some(true);
+        let seat = seat_arg(req, &c.reign)?;
+        let named = crew || req.num("slot").is_some();
+        let target = |r: &Reign| r.screens().iter().position(|s| if crew { s.owner == Owner::Crew } else { !named || s.owner == Owner::Player(seat) });
+        if target(&c.reign).is_none() {
             c.reign.open_draft();
         }
         if !want.is_empty() {
             if let Some(w) = want.iter().find(|w| c.reign.index_of(w).is_none()) {
                 return Err(format!("{w} is not in the pool here"));
             }
+            let i = target(&c.reign).ok_or("no such screen")?;
             let mut s = c.reign.snapshot();
-            s.screens[0].offers = want.into_iter().map(|w| (w, kmp_coinfall::engine::SlotKind::Pulled)).collect();
+            s.screens[i].offers = want.into_iter().map(|w| (w, kmp_coinfall::engine::SlotKind::Pulled)).collect();
             let world = c.reign.world.clone();
             c.reign = restore_reign(&s);
             c.reign.world = world;
+            c.reserve_benched();
         }
+        c.follow_vote();
         l.forced = true;
         l.closed = false;
         NEXT_POLL.store(0, Ordering::Release);
@@ -934,11 +1695,12 @@ fn cmd_grant(req: &Json) -> Json {
     let Some(id) = req.str("writ").map(|s| s.to_string()) else { return fail("bad_args", "need writ (its id)") };
     let n = req.num("seals").unwrap_or(1.0).clamp(1.0, 1000.0) as u32;
     on_active(|_, l| {
-        let c = l.camp.as_mut().ok_or("no campaign")?;
+        let c = l.camp.as_mut().ok_or(HOST_ONLY)?;
+        let seat = seat_arg(req, &c.reign)?;
         let ix = c.reign.index_of(&id).ok_or(format!("{id} is not in the pool here"))?;
         let mut have = None;
         for _ in 0..n {
-            match c.reign.grant(Owner::Player(0), ix) {
+            match c.reign.grant(Owner::Player(seat), ix) {
                 Some(x) => have = Some(x),
                 None => break,
             }
@@ -1046,19 +1808,22 @@ mod tests {
         let mut c = new_camp("kview", 1);
         dawn(&mut c, &facts(1));
         let s = c.reign.screens()[0].clone();
-        let (v, ch) = view(&c.reign, &s, Mode::Choose, (0, 0), false);
+        fn table(r: &Reign, threat: bool) -> Table<'_> {
+            Table { r, me: ME, vote: None, threat, sent: &[] }
+        }
+        let (v, ch) = view(&table(&c.reign, false), &s, Mode::Choose, (0, 0));
         assert_eq!(v.cards.len(), 3);
         assert_eq!(&ch[..4], &[Some(Pick::Card(0)), Some(Pick::Card(1)), Some(Pick::Card(2)), Some(Pick::Reroll)]);
         assert_eq!(&ch[4..], &[None, None, Some(Pick::Skip)], "no gem: no gamble, no banish");
         assert!(v.cards.iter().all(|c| !c.foot.contains("Tithe")), "no tithe without the director");
         c.reign.reroll(s.id, 0).unwrap();
         let s = c.reign.screens()[0].clone();
-        let (v, ch) = view(&c.reign, &s, Mode::Choose, (1, 1), true);
+        let (v, ch) = view(&table(&c.reign, true), &s, Mode::Choose, (1, 1));
         assert_eq!(v.actions[0], ("Reroll (2 coins)".to_string(), false));
         assert_eq!(cost_text(Cost { coins: 1, gems: 0 }), "1 coin");
         assert_eq!(ch[4], Some(Pick::Gamble));
         assert!(v.cards.iter().all(|c| c.foot.contains("Tithe")));
-        let (v, ch) = view(&c.reign, &s, Mode::Reroll, (9, 9), true);
+        let (v, ch) = view(&table(&c.reign, true), &s, Mode::Reroll, (9, 9));
         assert_eq!((v.actions.len(), ch.last().copied().flatten()), (1, Some(Pick::Back)));
     }
 
@@ -1066,9 +1831,9 @@ mod tests {
     fn config_keys() {
         use crate::config::Value;
         let mut s = Settings::default();
-        assert!(s.apply("coinfall.opt_in_new", &Value::Bool(true)) && s.apply("step", &Value::Int(3)));
-        assert_eq!((s.opt_in_new, s.step), (true, 3));
-        assert!(!s.apply("step", &Value::Int(6)) && !s.apply("coinfall.nope", &Value::Bool(true)));
+        assert!(s.apply("coinfall.opt_in_new", &Value::Bool(true)) && s.opt_in_new);
+        // `step` is in older kmp.toml files: read without a warning, and it sets nothing.
+        assert!(s.apply("coinfall.step", &Value::Int(3)) && !s.apply("step", &Value::Int(3)) && !s.apply("coinfall.nope", &Value::Bool(true)));
         let (map, errs) = crate::config::parse(DEFAULT_TEXT);
         assert!(errs.is_empty());
         for (k, v) in &map {
@@ -1098,5 +1863,272 @@ mod tests {
     #[test]
     fn card_power_is_absent_until_active() {
         assert_eq!(card_power(), None);
+    }
+
+    /// The director waits for Coinfall's word on this very campaign.
+    #[test]
+    fn the_tie_is_per_campaign() {
+        assert_eq!(tie_of(&None, "k1"), Tie::Unknown);
+        assert_eq!(tie_of(&Some((Some("k1".into()), true)), "k1"), Tie::On);
+        assert_eq!(tie_of(&Some((Some("k1".into()), false)), "k1"), Tie::Off);
+        assert_eq!(tie_of(&Some((Some("k1".into()), true)), "k2"), Tie::Unknown, "a campaign it has not read");
+        assert_eq!(tie_of(&Some((None, false)), "k2"), Tie::Off, "turned off, or not our session");
+    }
+
+    // ------------------------------------------------------------ co-op
+
+    /// Peers 2, 3, 4 at slots 1, 2, 3.
+    fn who(v: &[(u16, usize, &str)]) -> Vec<(u16, usize, String)> {
+        v.iter().map(|(p, s, n)| (*p, *s, n.to_string())).collect()
+    }
+    fn crew_of_three() -> Camp {
+        let mut c = new_camp("kcoop", 1);
+        c.opted_in = true;
+        c.sync_seats(&who(&[(2, 1, "ann"), (3, 2, "bo")]));
+        assert!(dawn(&mut c, &facts(1)).is_some());
+        c.follow_vote();
+        c
+    }
+    fn screen_for(c: &Camp, o: Owner) -> Screen {
+        c.reign.screens().iter().find(|s| s.owner == o).cloned().expect("screen")
+    }
+    fn act(c: &Camp, n: u32, o: Owner, act: Act, k: usize, coins: u32) -> ActMsg {
+        let s = screen_for(c, o);
+        let writ = (!matches!(act, Act::Skip | Act::Gamble)).then(|| c.reign.card(s.offers[k].card).id.clone());
+        ActMsg { n, screen: s.id, act, writ, paid: Cost { coins, gems: 0 } }
+    }
+    const ANN: Owner = Owner::Player(1);
+    const BO: Owner = Owner::Player(2);
+
+    #[test]
+    fn a_client_picks_on_its_own_screen_only_and_pays_the_right_price() {
+        let mut c = crew_of_three();
+        assert_eq!(c.reign.screens().len(), 4, "three personal screens and the crew's");
+        // Somebody else's screen, a made-up screen, a stranger.
+        let a = act(&c, 10, BO, Act::Pick, 0, 0);
+        let before = c.reign.snapshot();
+        assert!(!c.answer(2, &a, 0).1);
+        assert!(!c.answer(2, &ActMsg { n: 11, screen: 999, ..a.clone() }, 0).1);
+        assert_eq!(c.answer(9, &a, 0).2, "you are not at the host's table yet");
+        // A pick is free, so a paid one is a mistake: refused, and the client takes its coins back.
+        assert!(!c.answer(2, &act(&c, 12, ANN, Act::Pick, 0, 3), 0).1);
+        // The free reroll, then one for which a client says it paid less than the price.
+        let before2 = c.reign.snapshot();
+        assert_eq!(before, before2, "refusals change nothing");
+        assert!(c.answer(2, &act(&c, 13, ANN, Act::Reroll, 0, 0), 0).1);
+        let after = c.reign.snapshot();
+        for bad in [0, 1, 3] {
+            assert!(!c.answer(2, &act(&c, 14 + bad, ANN, Act::Reroll, 1, bad), 0).1, "{bad} coins");
+        }
+        assert_eq!(c.reign.snapshot(), after);
+        assert!(c.answer(2, &act(&c, 20, ANN, Act::Reroll, 1, 2), 0).1);
+        // The pick, and the same message once more: one writ, the same answer.
+        let a = act(&c, 21, ANN, Act::Pick, 2, 0);
+        let (_, ok, _, did) = c.answer(2, &a, 0);
+        assert_eq!((ok, did), (true, Some((1, 0))));
+        assert_eq!((c.reign.hand(1).len(), c.reign.hand(0).len(), c.reign.hand(2).len()), (1, 0, 0));
+        let (n, ok, _, did) = c.answer(2, &a, 0);
+        assert_eq!((n, ok, did, c.reign.hand(1).len()), (21, true, None, 1));
+        // A writ that left the screen is not swapped for what stands there now.
+        let gone = ActMsg { n: 5, writ: Some("no_such_writ".into()), ..act(&c, 5, BO, Act::Pick, 0, 0) };
+        assert!(!c.answer(3, &gone, 0).1);
+        // A skip pays coins, to be dropped at that player's feet.
+        assert_eq!(c.answer(3, &act(&c, 6, BO, Act::Skip, 0, 0), 0).3, Some((2, c.reign.step.skip_coins())));
+    }
+
+    #[test]
+    fn the_crew_votes_and_the_turn_moves_on() {
+        let mut c = crew_of_three();
+        let crew = screen_for(&c, Owner::Crew);
+        let id = |k: usize| c.reign.card(crew.offers[k].card).id.clone();
+        let (w0, w2) = (id(0), id(2));
+        // Slot 0 breaks this tie: only they may change the screen, and only before a vote is in.
+        assert_eq!(c.vote_view(1).map(|v| (v.holder, v.voted, v.cast, v.of)), Some((Some(0), false, 0, 3)));
+        assert!(!c.answer(2, &act(&c, 1, Owner::Crew, Act::Reroll, 1, 0), 0).1);
+        assert!(c.perform(0, &act(&c, 0, Owner::Crew, Act::Reroll, 1, 0), 0).is_ok());
+        // Ann votes with a coin; she may not vote twice, and slot 0 may not reroll now.
+        assert!(c.answer(2, &act(&c, 2, Owner::Crew, Act::Pick, 2, 1), 5).1);
+        assert!(!c.answer(2, &act(&c, 3, Owner::Crew, Act::Skip, 0, 1), 5).1);
+        assert!(c.perform(0, &act(&c, 0, Owner::Crew, Act::Reroll, 1, 0), 0).is_err());
+        assert!(c.settle_vote(6, false).is_none() && c.reign.kingdom().is_empty(), "two have not voted");
+        let v = c.vote_view(1).unwrap();
+        assert_eq!((v.voted, v.cast, v.votes.get(&w2)), (true, 1, Some(&1)));
+        // Slot 0 votes otherwise and Bo, with an empty purse, skips: a tie of three goes to slot 0.
+        assert!(c.perform(0, &act(&c, 0, Owner::Crew, Act::Pick, 0, 1), 7).is_ok());
+        assert!(c.settle_vote(7, false).is_none());
+        assert!(c.answer(3, &act(&c, 4, Owner::Crew, Act::Skip, 0, 0), 8).1);
+        let d = c.settle_vote(8, false).expect("over");
+        assert!(d.text.contains(&w0), "{d:?}");
+        assert_eq!((c.reign.kingdom().len(), c.turn), (1, 1), "the kingdom got it once; slot 1 is next");
+        assert!(c.vote.is_none() && c.settle_vote(9, true).is_none());
+    }
+
+    #[test]
+    fn a_silent_player_holds_up_neither_the_vote_nor_the_next_draft() {
+        let mut c = crew_of_three();
+        assert!(c.answer(2, &act(&c, 1, Owner::Crew, Act::Pick, 1, 1), 1000).1);
+        assert!(c.settle_vote(1000 + vote::WAIT_MS - 1, false).is_none());
+        assert!(c.settle_vote(1000 + vote::WAIT_MS, false).is_some());
+        // Slots 0 and 2 never touch their personal screens; Ann does: the next dawn drafts.
+        assert!(c.answer(2, &act(&c, 2, ANN, Act::Pick, 0, 0), 0).1);
+        c.blood_moon = true;
+        assert!(dawn(&mut c, &facts(2)).is_some());
+        let n = |c: &Camp, o| c.reign.screens().iter().filter(|s| s.owner == o).count();
+        assert_eq!((n(&c, OWN), n(&c, ANN), n(&c, BO)), (2, 1, 2), "no pick is lost");
+        // Nobody votes: dusk takes the first card.
+        assert!(c.settle_vote(u64::MAX, false).is_none());
+        assert!(c.settle_vote(0, true).unwrap().text.contains("nobody voted"));
+        // The last one to vote leaves: the vote ends with those who did.
+        c.blood_moon = true;
+        for p in [2, 3] {
+            let o = Owner::Player(p as usize - 1);
+            while n(&c, o) > 0 {
+                let m = c.seats[&(p as usize - 1)].last.map_or(1, |l| l.0 + 1);
+                assert!(c.answer(p, &act(&c, m, o, Act::Pick, 0, 0), 0).1);
+            }
+        }
+        assert!(dawn(&mut c, &facts(3)).is_some());
+        c.follow_vote();
+        assert!(c.answer(2, &act(&c, 90, Owner::Crew, Act::Pick, 0, 1), 0).1);
+        assert!(c.perform(0, &act(&c, 0, Owner::Crew, Act::Pick, 0, 1), 0).is_ok());
+        assert!(c.settle_vote(0, false).is_none());
+        c.sync_seats(&who(&[(2, 1, "ann")]));
+        assert!(c.settle_vote(0, false).is_some());
+        // Alone again: the crew screen is the host's own pick, free and without a vote.
+        c.sync_seats(&[]);
+        c.blood_moon = true;
+        skip_all(&mut c);
+        assert!(dawn(&mut c, &facts(4)).is_some());
+        c.follow_vote();
+        assert!(c.vote_view(ME).is_none());
+        assert!(c.perform(ME, &act(&c, 0, Owner::Crew, Act::Pick, 0, 0), 0).unwrap().text.starts_with("took"));
+    }
+
+    /// Hands follow the player, not the slot.
+    #[test]
+    fn whose_hand_it_is() {
+        let mut c = crew_of_three();
+        assert!(c.answer(2, &act(&c, 7, ANN, Act::Pick, 0, 0), 0).1);
+        assert!(c.answer(3, &act(&c, 7, BO, Act::Pick, 1, 0), 0).1);
+        let (ann, bo) = (c.reign.hand(1).to_vec(), c.reign.hand(2).to_vec());
+        c.sync_seats(&[]);
+        assert_eq!((c.bench.len(), c.reign.players()), (2, 1));
+        // Bo is back first and takes slot 1, a stranger slot 2: nobody gets Ann's hand.
+        c.sync_seats(&who(&[(4, 1, "bo"), (5, 2, "cy")]));
+        assert_eq!((c.reign.hand(1), c.reign.hand(2).len()), (&bo[..], 0));
+        assert_eq!(c.seats[&1].last, Some((7, true)), "and the host still knows his last choice");
+        // Slot 2 changes hands between two polls.
+        c.sync_seats(&who(&[(4, 1, "bo"), (6, 2, "ann")]));
+        assert_eq!((c.reign.hand(2), c.seats[&2].peer), (&ann[..], 6));
+        // A second "ann" while the first is here: nothing, also after the first one left and came
+        // back, and an unnamed peer is nobody.
+        c.sync_seats(&who(&[(4, 1, "bo"), (6, 2, "ann"), (7, 3, "ann"), (8, 4, "kmp")]));
+        assert!(c.reign.hand(3).is_empty() && c.reign.hand(4).is_empty());
+        let x = c.reign.index_of("long_stride").unwrap();
+        c.reign.grant(Owner::Player(4), x);
+        c.sync_seats(&who(&[(4, 1, "bo")]));
+        c.sync_seats(&who(&[(4, 1, "bo"), (9, 2, "kmp"), (10, 3, "ann")]));
+        assert_eq!((c.reign.hand(2).len(), c.reign.hand(3)), (0, &ann[..]));
+    }
+
+    /// Solo, then a session, then solo again on one sidecar; the file never needs a goodbye.
+    #[test]
+    fn one_sidecar_for_solo_and_session() {
+        let reload = |c: &Camp| {
+            let mut d = new_camp("kcoop", 1);
+            assert!(save::camp_from(&Json::parse(&save::camp_json(c).dump()).unwrap(), &mut d));
+            d
+        };
+        let mut c = new_camp("kcoop", 1);
+        c.opted_in = true;
+        dawn(&mut c, &facts(1));
+        c.perform(ME, &act(&c, 0, OWN, Act::Pick, 0, 0), 0).unwrap();
+        let solo = (c.reign.hand(0).to_vec(), save::camp_json(&c).dump());
+        // The session.
+        c.sync_seats(&who(&[(2, 1, "ann"), (3, 2, "bo")]));
+        let x = c.reign.index_of("long_stride").unwrap();
+        c.reign.grant(ANN, x).unwrap();
+        c.turn = 2;
+        // The host stops dead in the middle of it: the file has everyone's writs.
+        let mut d = reload(&c);
+        assert_eq!((d.reign.players(), d.reign.seats(), d.reign.hand(0), d.turn), (1, 1, &solo.0[..], 2));
+        assert_eq!(d.bench.iter().map(|b| (b.name.as_str(), b.save.held.len())).collect::<Vec<_>>(), [("ann", 1)], "bo has nothing to keep");
+        assert!(d.reign.held(x), "ann's writ is still taken");
+        // She joins the reloaded campaign at another slot.
+        d.sync_seats(&who(&[(2, 3, "ann")]));
+        assert_eq!((d.reign.hand(3), d.reign.seals(Owner::Player(3), x)), (&[x][..], 1));
+        // Back to solo: the host's own state is what it was.
+        c.sync_seats(&[]);
+        assert_eq!(c.reign.hand(0), &solo.0[..]);
+        c.bench.clear();
+        c.turn = 0;
+        c.reign.trim_seats();
+        assert_eq!(save::camp_json(&c).dump(), solo.1);
+        // A file from before co-op has nobody away.
+        let mut j = Json::parse(&solo.1).unwrap();
+        if let Json::Obj(kv) = &mut j {
+            kv.retain(|(k, _)| k != "away" && k != "turn");
+        }
+        let mut old = new_camp("kcoop", 1);
+        assert!(save::camp_from(&j, &mut old) && old.bench.is_empty());
+        assert_eq!(old.reign.hand(0), &solo.0[..]);
+    }
+
+    /// A lost crown: the next reign has nothing in any seat, nor waiting for anyone away.
+    #[test]
+    fn a_new_reign_starts_empty_for_everyone() {
+        let mut c = crew_of_three();
+        assert!(c.answer(2, &act(&c, 1, ANN, Act::Pick, 0, 0), 0).1);
+        assert!(c.answer(3, &act(&c, 1, BO, Act::Pick, 0, 0), 0).1);
+        c.sync_seats(&who(&[(2, 1, "ann")]));
+        let mut c = Camp { opted_in: true, ..new_camp("kcoop", 2) };
+        c.sync_seats(&who(&[(2, 1, "ann"), (4, 2, "bo")]));
+        assert!(c.reign.present().into_iter().all(|p| c.reign.hand(p).is_empty()) && c.reign.kingdom().is_empty());
+        assert_eq!((c.reign.p_card(), c.reign.screens().len(), c.bench.len()), (0.0, 0, 0));
+        let s = net::public(&c.reign);
+        assert!(s.held.is_empty() && s.players == 3, "and so it is told to every screen");
+    }
+
+    /// The answer to a choice travels; the screen does not wait for it.
+    #[test]
+    fn a_clients_screen_moves_on_at_once() {
+        let c = crew_of_three();
+        let state = StateMsg { camp: "t".into(), on: true, day: 1, now: Now::default(), show: true, threat: true, snap: net::public(&c.reign) };
+        let offer = OfferMsg { snap: net::screens_of(&c.reign, 1), vote: c.vote_view(1), forced: false, last: None };
+        let r = restore_reign(&net::joined(&state, Some(&offer)));
+        let own = screen_for(&c, ANN);
+        let crew = screen_for(&c, Owner::Crew);
+        let sent = |act, screen, writ: Option<&str>| vec![Sent { camp: "t".into(), msg: ActMsg { n: 1, screen, act, writ: writ.map(|w| w.into()), paid: Cost::default() }, at: 0, cut: false }];
+        let table = |sent| Table { r: &r, me: 1, vote: offer.vote.clone(), threat: true, sent };
+        assert_eq!(table(&[]).front().map(|s| s.id), Some(own.id));
+        let s = sent(Act::Pick, own.id, None);
+        assert_eq!(table(&s).front().map(|s| s.id), Some(crew.id), "the next screen at once");
+        // A reroll: that card is blank and nothing can be taken twice, the others stay readable.
+        let w = r.card(own.offers[1].card).id.clone();
+        let s = sent(Act::Reroll, own.id, Some(&w));
+        let t = table(&s);
+        let (v, ch) = view(&t, t.front().unwrap(), Mode::Choose, (9, 9));
+        assert_eq!(v.cards.iter().map(|c| c.name == "...").collect::<Vec<_>>(), [false, true, false]);
+        assert!(ch.iter().all(|c| c.is_none()));
+        // The vote: one coin, shown; this player does not break ties, so only votes are offered.
+        let (v, ch) = view(&table(&[]), &crew, Mode::Choose, (9, 9));
+        assert_eq!((v.title.as_str(), v.actions.len(), ch.len()), ("The realm votes: 1 coin", 1, 4));
+        let (v, _) = view(&table(&[]), &crew, Mode::Choose, (0, 0));
+        assert_eq!(v.title, "The realm votes");
+        let host = Table { r: &c.reign, me: 0, vote: c.vote_view(0), threat: true, sent: &[] };
+        let (v, _) = view(&host, &crew, Mode::Choose, (9, 9));
+        assert_eq!((v.title.as_str(), v.actions.len()), ("The realm votes: 1 coin, you break ties", 4));
+    }
+
+    /// A link that drops between paying and the answer: the coins come back only if the host never
+    /// did it, and only in that host's campaign.
+    #[test]
+    fn a_lost_connection_neither_costs_nor_gives() {
+        let x = Sent { camp: "a".into(), msg: ActMsg { n: 50, screen: 1, act: Act::Reroll, writ: None, paid: Cost { coins: 2, gems: 0 } }, at: 0, cut: true };
+        assert!(x.settled("a", Some((50, true))), "done: paid for");
+        assert!(!x.settled("a", Some((50, false))), "refused: back");
+        assert!(!x.settled("a", Some((49, true))) && !x.settled("a", None), "never arrived: back");
+        assert!(x.settled("a", Some((51, true))), "a later one was answered, so this one was too");
+        assert!(x.settled("b", None), "another campaign's purse never paid it");
     }
 }
