@@ -768,6 +768,8 @@ method opt Assembly-CSharp.dll - Game PreExitCampaign 0
 method opt Assembly-CSharp.dll - CliffPortalState ChangeState 5
 field  opt Assembly-CSharp.dll - NetworkReader _reader
 field  opt Assembly-CSharp.dll - CRPCHeader netID
+method opt Assembly-CSharp.dll - Pool AttemptSpawnSync 4
+method opt Assembly-CSharp.dll - Pool DespawnOrDestroy 2
 method opt Assembly-CSharp.dll - NetworkPostbox SendPoolSpawn 1
 method opt Assembly-CSharp.dll - NetworkPostbox SendPoolDespawn 1
 method opt Assembly-CSharp.dll - GlobalSaveData Save 1

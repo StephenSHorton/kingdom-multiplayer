@@ -580,7 +580,7 @@ impl NpNet {
             if self.wsync_sent.insert(p) {
                 self.join_gap.clear();
                 self.gap_ids.clear();
-                GAP_FIRST.store(self.caught.is_empty(), Ordering::Release);
+                GAP_OPEN.store(true, Ordering::Release);
             }
             return true;
         }
@@ -690,10 +690,13 @@ impl NpNet {
     }
 }
 
-/// Host: the first joiner is between its world sync and its catch-up and nobody else is in. The
-/// game then sends no pool spawn at all (it keeps them for a replay that never runs, N-PLAYER
-/// section 1.3), so [`h_pool_send_spawn`] and its neighbours make it send them to [`NpNet::gap_take`].
-static GAP_FIRST: AtomicBool = AtomicBool::new(false);
+/// Host: a joiner is between its world sync and its catch-up. The game announces no object it
+/// spawns then (`Pool.AttemptSpawnSync` sends only to a client that has caught up, and the spawns
+/// it does keep wait for a replay that never runs, N-PLAYER section 1.3): live, a first joiner
+/// never saw a Troll and an archer of the wave that came in with it. With another client in, only
+/// what is spawned inside the joiner's own join scope is lost that way. [`WorldSend`] makes the
+/// game send all of them, and [`NpNet::gap_take`] keeps them for the joiner.
+static GAP_OPEN: AtomicBool = AtomicBool::new(false);
 /// Host routing on (a first peer exists). Read on hot paths.
 pub static ROUTING: AtomicBool = AtomicBool::new(false);
 /// Host: at least one peer is caught up (the flag getters may answer for it).
@@ -1389,12 +1392,12 @@ fn check_window(slot: u8, id: i16) -> bool {
 pub(crate) fn session_ended() {
     ROUTING.store(false, Ordering::Release);
     ANY_CAUGHT.store(false, Ordering::Release);
-    GAP_FIRST.store(false, Ordering::Release);
+    GAP_OPEN.store(false, Ordering::Release);
     crate::riders::session_ended();
 }
 
 fn getter_override() -> bool {
-    let on = coop::session_active() && ROUTING.load(Ordering::Relaxed) && (ANY_CAUGHT.load(Ordering::Relaxed) || FORCE_SEND.with(|f| f.get())) && !in_join_scope();
+    let on = coop::session_active() && ROUTING.load(Ordering::Relaxed) && (FORCE_SEND.with(|f| f.get()) || (ANY_CAUGHT.load(Ordering::Relaxed) && !in_join_scope()));
     if on {
         C_GETTER_OVERRIDE.fetch_add(1, Ordering::Relaxed);
     }
@@ -1402,49 +1405,81 @@ fn getter_override() -> bool {
 }
 
 thread_local! {
-    /// Inside a send the first joiner's gap needs (see [`GAP_FIRST`]).
+    /// Inside a [`WorldSend`]: "has the client caught up" is yes.
     static FORCE_SEND: Cell<bool> = const { Cell::new(false) };
 }
-struct ForceSend;
-impl ForceSend {
-    /// Only in the first joiner's gap and outside its own join scope.
-    fn begin(wanted: impl FnOnce() -> bool) -> Option<ForceSend> {
-        if !GAP_FIRST.load(Ordering::Acquire) || in_join_scope() || !wanted() {
+/// While a joiner's gap is open: what the game sends inside goes to everyone (the joiner's copy is
+/// kept for it), also from inside the join scope.
+struct WorldSend {
+    prev: bool,
+}
+impl WorldSend {
+    fn begin(wanted: impl FnOnce() -> bool) -> Option<WorldSend> {
+        if !GAP_OPEN.load(Ordering::Acquire) || !wanted() {
             return None;
         }
-        FORCE_SEND.with(|f| f.set(true));
-        Some(ForceSend)
+        CTX.with(|c| c.borrow_mut().push(Ctx { peer: 0, slot: 0, join: false, reply: false }));
+        Some(WorldSend { prev: FORCE_SEND.with(|f| f.replace(true)) })
     }
 }
-impl Drop for ForceSend {
+impl Drop for WorldSend {
     fn drop(&mut self) {
-        let _ = FORCE_SEND.try_with(|f| f.set(false));
+        let _ = FORCE_SEND.try_with(|f| f.set(self.prev));
+        let _ = CTX.try_with(|c| c.borrow_mut().pop());
     }
 }
 
 static T_PB_SPAWN: AtomicUsize = AtomicUsize::new(0);
 static T_PB_DESPAWN: AtomicUsize = AtomicUsize::new(0);
 static T_HDR_REMOTE: AtomicUsize = AtomicUsize::new(0);
+static T_SPAWN_SYNC: AtomicUsize = AtomicUsize::new(0);
+static T_DESPAWN_OR: AtomicUsize = AtomicUsize::new(0);
+/// `CRPCHeader.netID`, from the object.
 static OFF_HDR_ID: AtomicUsize = AtomicUsize::new(0);
 type PbSpawnFn = unsafe extern "C-unwind" fn(Ptr, *const c_void, *const c_void);
 type HdrRemoteFn = unsafe extern "C-unwind" fn(Ptr, i32, *const c_void);
+type SpawnSyncFn = unsafe extern "C-unwind" fn(Ptr, Ptr, i16, u8, u8, *const c_void) -> Ptr;
+type DespawnOrFn = unsafe extern "C-unwind" fn(Ptr, f32, *const c_void);
+
+/// `Pool.AttemptSpawnSync(newObj, NetIDOverride, syncReceipt, activateAfterRegistration)`: registers
+/// a pooled object and announces it to a client that has caught up, then wakes it.
+unsafe extern "C-unwind" fn h_spawn_sync(this: Ptr, obj: Ptr, id: i16, receipt: u8, activate: u8, mi: *const c_void) -> Ptr {
+    let _f = catch_unwind(|| WorldSend::begin(|| true)).ok().flatten();
+    tramp!(T_SPAWN_SYNC, SpawnSyncFn)(this, obj, id, receipt, activate, mi)
+}
+
+/// `Pool.DespawnOrDestroy(clone, delay)` (static): the one despawn that asks whether the client caught up.
+unsafe extern "C-unwind" fn h_despawn_or(obj: Ptr, delay: f32, mi: *const c_void) {
+    let _f = catch_unwind(|| WorldSend::begin(|| true)).ok().flatten();
+    tramp!(T_DESPAWN_OR, DespawnOrFn)(obj, delay, mi)
+}
 
 /// `NetworkPostbox.SendPoolSpawn(PoolSpawn)` (a struct over 8 bytes: by pointer).
 unsafe extern "C-unwind" fn h_pool_send_spawn(this: Ptr, s: *const c_void, mi: *const c_void) {
-    let _f = catch_unwind(|| ForceSend::begin(|| true)).ok().flatten();
+    let _f = catch_unwind(|| {
+        WorldSend::begin(|| {
+            // Known at once: the object's first state messages follow before this one is flushed.
+            if let Some(n) = lock(&NET).as_mut().filter(|_| !s.is_null()) {
+                n.np.gap_ids.insert(*((s as usize + 2) as *const i16));
+            }
+            true
+        })
+    })
+    .ok()
+    .flatten();
     tramp!(T_PB_SPAWN, PbSpawnFn)(this, s, mi)
 }
 
 /// `NetworkPostbox.SendPoolDespawn(PoolDespawn)` (a 2-byte struct: the net id).
 unsafe extern "C-unwind" fn h_pool_send_despawn(this: Ptr, id: i16, mi: *const c_void) {
-    let _f = catch_unwind(|| ForceSend::begin(|| true)).ok().flatten();
+    let _f = catch_unwind(|| WorldSend::begin(|| true)).ok().flatten();
     tramp!(T_PB_DESPAWN, PoolDespawnFn)(this, id, mi)
 }
 
 /// `CRPCHeader.CallMethodRemotely(int)`: the state messages of an object spawned in the gap.
 unsafe extern "C-unwind" fn h_hdr_remote(this: Ptr, f: i32, mi: *const c_void) {
     let _f = catch_unwind(|| {
-        ForceSend::begin(|| {
+        WorldSend::begin(|| {
             let off = OFF_HDR_ID.load(Ordering::Relaxed);
             let id = if off == 0 || this.is_null() { return false } else { *((this as usize + off) as *const i32) };
             lock(&NET).as_ref().is_some_and(|n| n.np.gap_ids.contains(&(id as i16)))
@@ -1859,7 +1894,7 @@ unsafe fn on_caught_up(rt: &Runtime, k: u16) {
             return;
         }
         n.np.joining = None;
-        GAP_FIRST.store(false, Ordering::Release);
+        GAP_OPEN.store(false, Ordering::Release);
         // First thing it gets as a caught-up peer, under the lock every other send takes.
         let gap = n.np.take_join_gap();
         if !gap.is_empty() {
@@ -2890,6 +2925,8 @@ pub unsafe fn install_m5(rt: &Runtime) -> Vec<String> {
     hook("NetworkPostbox", "RefreshStorage", 0, h_refresh as *const () as usize, &T_REFRESH);
     hook("Pool", "RegisterPoolInstance", 2, h_poolreg as *const () as usize, &T_POOLREG);
     hook("NetworkPostbox", "IsHostNetId", 1, h_ishostid as *const () as usize, &T_ISHOSTID);
+    hook("Pool", "AttemptSpawnSync", 4, h_spawn_sync as *const () as usize, &T_SPAWN_SYNC);
+    hook("Pool", "DespawnOrDestroy", 2, h_despawn_or as *const () as usize, &T_DESPAWN_OR);
     hook("Pool", "FastSpawn", 5, h_fastspawn as *const () as usize, &T_FASTSPAWN);
     hook("NetworkBigBoss", "HandleRecvPoolDespawn", 1, h_pool_despawn as *const () as usize, &T_POOLDESPAWN);
     hook("Wallet", "TryToGrabCurrency", 1, h_pickup as *const () as usize, &T_PICKUP);
@@ -2951,7 +2988,7 @@ unsafe fn process_leaves(rt: &Runtime) {
                 n.np.joining = None;
                 n.np.join_gap.clear();
                 n.np.gap_ids.clear();
-                GAP_FIRST.store(false, Ordering::Release);
+                GAP_OPEN.store(false, Ordering::Release);
             }
             // The others' puppets of this player are gone: hold traffic about its block for them
             // again until a rejoin's puppet is ready (else the new Pk's first CRPCs reach clients
@@ -3006,7 +3043,7 @@ unsafe fn process_leaves(rt: &Runtime) {
                 n.np.joining = None;
                 n.np.admit_queue.clear();
             }
-            GAP_FIRST.store(false, Ordering::Release);
+            GAP_OPEN.store(false, Ordering::Release);
             ROUTING.store(false, Ordering::Release);
             ANY_CAUGHT.store(false, Ordering::Release);
             continue;
