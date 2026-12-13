@@ -760,3 +760,16 @@ method opt UnityEngine.UI.dll UnityEngine.UI CanvasScaler get_matchWidthOrHeight
 method opt UnityEngine.UI.dll UnityEngine.UI CanvasScaler get_referencePixelsPerUnit 0
 method opt UnityEngine.CoreModule.dll UnityEngine Screen get_width 0
 method opt UnityEngine.CoreModule.dll UnityEngine Screen get_height 0
+# --- sessions: joinable, joins in a wave, every game save (12-12)
+method opt Assembly-CSharp.dll - NetworkBigBoss EnterUnjoinableSegment 0
+method opt Assembly-CSharp.dll - NetworkBigBoss ExitUnjoinableSegment 0
+method opt Assembly-CSharp.dll - NetworkBigBoss Server_OnStart 0
+method opt Assembly-CSharp.dll - Game PreExitCampaign 0
+method opt Assembly-CSharp.dll - CliffPortalState ChangeState 5
+field  opt Assembly-CSharp.dll - NetworkReader _reader
+field  opt Assembly-CSharp.dll - CRPCHeader netID
+method opt Assembly-CSharp.dll - NetworkPostbox SendPoolSpawn 1
+method opt Assembly-CSharp.dll - NetworkPostbox SendPoolDespawn 1
+method opt Assembly-CSharp.dll - GlobalSaveData Save 1
+field  opt Assembly-CSharp.dll - GlobalSaveData _lastSaveHash
+field  opt Assembly-CSharp.dll - GlobalSaveData _newSaveHash

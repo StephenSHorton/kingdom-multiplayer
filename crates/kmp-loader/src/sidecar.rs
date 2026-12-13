@@ -9,9 +9,13 @@
 //! - Keys and mod ids are `[A-Za-z0-9_-]{1,64}`; anything else is refused, so a path can never
 //!   leave `<home>/sidecar/`.
 //! - Writes are atomic: a temp file in the same folder, then a rename over the old file.
-//! - "With the game's own save": mods mark their state dirty and register a flusher; the core
-//!   hooks `GlobalSaveData.SaveAsync` (where every game save starts) and runs the flushers right
-//!   after it. `CloudSaveManager.OnFilerFileSaved*` were tried first: they are subscribed only
+//! - "With the game's own save": mods mark their state dirty and register a flusher; the core runs
+//!   the flushers once after every game save that succeeded. The game has two save entries, both
+//!   on `GlobalSaveData`: `SaveAsync` (the saves while playing, and the deletes), which ends in its
+//!   callback on a worker thread (the core tick then flushes on the main thread), and the `Save`
+//!   coroutine (a lost crown, Save and Quit, leaving an island), which ends on the main thread
+//!   (flushed there, before the game can quit). Both set `_lastSaveHash` only after a save that
+//!   succeeded. `CloudSaveManager.OnFilerFileSaved*` were tried first: they are subscribed only
 //!   while cloud callbacks are on and never fired in rig profiles. A mod may also write at once
 //!   (an explicit opt-in that must not wait for the next save).
 //! - Host-owned in co-op: only the instance with world authority writes (callers check).
@@ -383,6 +387,8 @@ pub fn last_save_file() -> String {
 }
 
 fn after_save(file: String) {
+    // One flush covers an async save that ended just before.
+    ASYNC_SAVED.store(false, Ordering::Release);
     let n = SAVES_SEEN.fetch_add(1, Ordering::Relaxed) + 1;
     info!("sidecar: game save #{n} ({file}); flushing sidecars");
     *lock(&LAST_SAVE_FILE) = file;
@@ -401,11 +407,84 @@ static T_SAVE_ASYNC: AtomicUsize = AtomicUsize::new(0);
 type SaveAsyncFn = unsafe extern "C-unwind" fn(Ptr, Ptr, *const c_void);
 
 /// `GlobalSaveData.SaveAsync(Action<SaveLoadResult>)`: the game starts writing its save file
-/// (`ProgramDirector`'s run loop and `Game.TriggerSave` both end here). The sidecars are written
-/// right after the call returns, in the same frame as the game's own save.
+/// (`Game._Run` while playing, after `Game.TriggerSave`, and the campaign deletes). Deletes whose
+/// campaign has left the list are finished here; the sidecars wait for the save to succeed.
 unsafe extern "C-unwind" fn h_save_async(this: Ptr, callback: Ptr, mi: *const c_void) {
     std::mem::transmute::<usize, SaveAsyncFn>(T_SAVE_ASYNC.load(Ordering::Acquire))(this, callback, mi);
-    let _ = catch_unwind(|| after_save("GlobalSaveData.SaveAsync".to_string()));
+    let _ = catch_unwind(|| {
+        if T_SAVE_DONE.load(Ordering::Relaxed) == 0 {
+            after_save("GlobalSaveData.SaveAsync (end not hooked)".to_string());
+        } else if let Some(sh) = crate::shared() {
+            check_pending(&sh.rt);
+        }
+    });
+}
+
+static T_SAVE_DONE: AtomicUsize = AtomicUsize::new(0);
+static T_MN_SAVE: AtomicUsize = AtomicUsize::new(0);
+/// A `SaveAsync` succeeded and the main thread has not flushed yet.
+static ASYNC_SAVED: AtomicBool = AtomicBool::new(false);
+static SAVES_FAILED: AtomicU64 = AtomicU64::new(0);
+type SaveDoneFn = unsafe extern "C-unwind" fn(Ptr, i32, *const c_void);
+/// `SaveLoadResult.Success` (a flag).
+const SAVE_SUCCESS: i32 = 0x40;
+
+fn save_failed(how: &str) {
+    SAVES_FAILED.fetch_add(1, Ordering::Relaxed);
+    warn!("sidecar: the game's save failed ({how}); sidecars stay as they were");
+}
+
+/// `GlobalSaveData+<>c__DisplayClass90_0.<SaveAsync>b__0(SaveLoadResult)`: that save ended. Runs on
+/// whatever thread the file write ended on, so it only leaves word for the next core tick.
+unsafe extern "C-unwind" fn h_save_done(this: Ptr, result: i32, mi: *const c_void) {
+    std::mem::transmute::<usize, SaveDoneFn>(T_SAVE_DONE.load(Ordering::Acquire))(this, result, mi);
+    let _ = catch_unwind(|| {
+        if result & SAVE_SUCCESS != 0 {
+            ASYNC_SAVED.store(true, Ordering::Release);
+        } else {
+            save_failed(&format!("SaveAsync, result 0x{result:x}"));
+        }
+    });
+}
+
+/// How a step of the `Save` coroutine ended, from its state before the step, whether it goes on,
+/// and the two hashes after it. State 0 = its first step, which ends at once when the save data
+/// is what the last save wrote.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SaveStep {
+    Running,
+    /// Saved, or nothing had changed since the last save.
+    Saved { unchanged: bool },
+    Failed,
+}
+
+pub fn save_step(before: Option<i32>, more: bool, last: Option<i32>, new: Option<i32>) -> SaveStep {
+    match before {
+        _ if more => SaveStep::Running,
+        Some(0) => SaveStep::Saved { unchanged: true },
+        Some(1) if last.is_some() && last == new => SaveStep::Saved { unchanged: false },
+        Some(1) => SaveStep::Failed,
+        // Already over.
+        _ => SaveStep::Running,
+    }
+}
+
+/// `GlobalSaveData+<Save>d__.MoveNext`: the save the game waits for (a lost crown, Save and Quit).
+/// Main thread, and the game may quit right after it, so the sidecars are written here.
+unsafe extern "C-unwind" fn h_mn_save(it: Ptr, mi: *const c_void) -> u8 {
+    let before = catch_unwind(|| crate::shared().and_then(|sh| iter_state(&sh.rt, it))).ok().flatten();
+    let r = std::mem::transmute::<usize, MoveNextFn>(T_MN_SAVE.load(Ordering::Acquire))(it, mi);
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(sh) = crate::shared() else { return };
+        let rt = &sh.rt;
+        let last = rt.get_field::<Ptr>(it, "<>4__this").filter(|g| !g.is_null()).and_then(|g| rt.get_field::<i32>(g, "_lastSaveHash"));
+        match save_step(before, r != 0, last, rt.get_field::<i32>(it, "<newSaveHash>5__2")) {
+            SaveStep::Running => {}
+            SaveStep::Saved { unchanged } => after_save(format!("GlobalSaveData.Save{}", if unchanged { ", nothing new in it" } else { "" })),
+            SaveStep::Failed => save_failed("Save"),
+        }
+    }));
+    r
 }
 
 // ------------------------------------------------------------------ campaign identity (game side)
@@ -647,6 +726,9 @@ pub fn identity_json() -> Json {
             .with("current_slot", id.current.as_ref().map(|c| c.0.clone()))
             .with("current_key", id.current.as_ref().map(|c| c.1.clone()))
             .with("generation", id.generation)
+            .with("saves_seen", saves_seen())
+            .with("saves_failed", SAVES_FAILED.load(Ordering::Relaxed))
+            .with("last_save", last_save_file())
             .with("created", id.created)
             .with("deleted", id.deleted)
             .with("adopted", id.adopted)
@@ -1083,6 +1165,7 @@ pub unsafe fn install(rt: &Runtime) -> usize {
     }
     let gsd = rt.class(crate::coop::ACS, "", "GlobalSaveData");
     for (prefix, h, slot) in [
+        ("<Save>d__", h_mn_save as *const () as usize, &T_MN_SAVE),
         ("<_TryDelete>d__", h_mn_del_all as *const () as usize, &T_MN_DEL_ALL),
         ("<_TryDeleteCampaign>d__", h_mn_del_campaign as *const () as usize, &T_MN_DEL_CAMPAIGN),
         ("<_TryDeleteChallenge>d__", h_mn_del_challenge as *const () as usize, &T_MN_DEL_CHALLENGE),
@@ -1099,6 +1182,15 @@ pub unsafe fn install(rt: &Runtime) -> usize {
             None => warn!("sidecar: GlobalSaveData+{prefix}*.MoveNext not found"),
         }
     }
+    let p = gsd.and_then(|k| rt.nested_class_with(k, "<>c__DisplayClass", "<SaveAsync>b__0", 1)).and_then(|mi| rt.method_pointer(mi)).filter(|p| rt.in_module(*p));
+    match p.map(|p| (p, crate::detour::hook(p, OWNER, h_save_done as *const () as usize, &T_SAVE_DONE))) {
+        Some((p, Ok(hk))) => {
+            n += 1;
+            info!("sidecar: hooked the end of GlobalSaveData.SaveAsync at GameAssembly+0x{:X} (stole {})", p - rt.base, hk.stolen);
+        }
+        Some((_, Err(e))) => error!("sidecar: cannot hook the end of GlobalSaveData.SaveAsync: {e}; sidecars are written when it starts"),
+        None => warn!("sidecar: the end of GlobalSaveData.SaveAsync was not found; sidecars are written when it starts"),
+    }
     HOOKS.store(n, Ordering::Relaxed);
     info!("sidecar: campaign identity service on ({n} hooks)");
     n
@@ -1113,6 +1205,9 @@ static NEXT_TICK: AtomicU64 = AtomicU64::new(0);
 pub unsafe fn tick(rt: &Runtime) {
     if !INSTALLED.load(Ordering::Relaxed) {
         return;
+    }
+    if ASYNC_SAVED.load(Ordering::Acquire) {
+        let _ = catch_unwind(|| after_save("GlobalSaveData.SaveAsync".to_string()));
     }
     let now = crate::win::tick_ms();
     if now < NEXT_TICK.load(Ordering::Relaxed) {
@@ -1149,6 +1244,18 @@ pub fn register_commands() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_save_counts_once_and_only_when_it_worked() {
+        use SaveStep::*;
+        assert_eq!(save_step(Some(0), true, Some(1), Some(2)), Running, "the file is being written");
+        assert_eq!(save_step(Some(1), false, Some(2), Some(2)), Saved { unchanged: false });
+        assert_eq!(save_step(Some(1), false, Some(1), Some(2)), Failed, "the game keeps the old hash");
+        assert_eq!(save_step(Some(0), false, Some(2), Some(2)), Saved { unchanged: true }, "\"Save hash is unchanged, skipping save\"");
+        assert_eq!(save_step(Some(-1), false, Some(2), Some(2)), Running, "stepped again after its end");
+        assert_eq!(save_step(Some(1), false, None, None), Failed);
+        assert_eq!(save_step(None, false, Some(2), Some(2)), Running);
+    }
 
     fn tmp_root(tag: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("kmp-sidecar-test-{tag}-{}", std::process::id()));

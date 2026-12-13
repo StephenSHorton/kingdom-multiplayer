@@ -74,6 +74,8 @@ extern "system" {
     pub fn GetModuleFileNameW(h: HMODULE, buf: *mut u16, size: u32) -> u32;
     pub fn GetSystemDirectoryW(buf: *mut u16, size: u32) -> u32;
     pub fn GetCurrentThreadId() -> u32;
+    pub fn RtlCaptureStackBackTrace(skip: u32, n: u32, out: *mut *mut c_void, hash: *mut u32) -> u16;
+    pub fn RtlLookupFunctionEntry(pc: usize, base: *mut usize, history: *mut c_void) -> *const c_void;
     pub fn GetCurrentProcessId() -> u32;
     pub fn GetCurrentProcess() -> HANDLE;
     pub fn GetTickCount64() -> u64;

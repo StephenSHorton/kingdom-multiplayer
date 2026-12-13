@@ -328,6 +328,23 @@ impl Runtime {
 
     /// A nested type of `outer` whose name starts with `prefix` (compiler-generated coroutine
     /// classes such as `<SendCatchup>d__98`: matched without the numeric suffix).
+    /// The method `name`/`argc` of the first nested class that starts with `prefix` and has it (a
+    /// lambda's closure class: its number changes between builds).
+    pub unsafe fn nested_class_with(&self, outer: Ptr, prefix: &str, name: &str, argc: i32) -> Option<Ptr> {
+        let mut iter: Ptr = std::ptr::null_mut();
+        loop {
+            let k = (self.api.il2cpp_class_get_nested_types)(outer, &mut iter);
+            if k.is_null() {
+                return None;
+            }
+            if to_string((self.api.il2cpp_class_get_name)(k)).starts_with(prefix) {
+                if let Some(m) = self.method(k, name, argc) {
+                    return Some(m);
+                }
+            }
+        }
+    }
+
     pub unsafe fn nested_class(&self, outer: Ptr, prefix: &str) -> Option<Ptr> {
         let mut iter: Ptr = std::ptr::null_mut();
         loop {
