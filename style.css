@@ -1,4 +1,4 @@
-/* Crownkit site. Hard edges, flat colours from the dusk scene, pixel fonts. */
+/* Crownkit site, daytime. Pixel fonts, hard edges, dark frames on a bright scene. */
 @font-face {
   font-family: "Press Start 2P";
   src: url("fonts/PressStart2P-Regular.ttf") format("truetype");
@@ -12,42 +12,48 @@
 }
 
 :root {
-  --night: #140f26;
-  --ink: #120a1a;
-  --panel: #1f1330;
-  --panel-2: #2b1d48;
-  --plum: #633062;
-  --rose: #8c3f62;
-  --ember: #de7458;
-  --amber: #f29d5e;
-  --gold: #f8c674;
-  --cream: #f3e3c8;
-  --mist: #c9b8d8;
-  --px: 4px;
+  --ink: #0f2036;
+  --panel: #13263fe6;
+  --edge: #2c4a6e;
+  --gold: #ffd34d;
+  --gold-2: #e39a22;
+  --brown: #3b1d0c;
+  --cream: #fffaf0;
+  --mist: #d6e6f5;
+  --sky: #4c95df;
 }
 
 * { box-sizing: border-box; }
 
-html { background: var(--night); }
+html { background: var(--sky); }
 
 body {
   margin: 0;
   color: var(--cream);
-  font: 400 20px/1.5 "Pixelify Sans", ui-monospace, monospace;
+  font: 400 20px/1.4 "Pixelify Sans", ui-monospace, monospace;
   -webkit-font-smoothing: none;
-  font-smooth: never;
 }
 
 .scene-box {
   position: fixed;
   inset: 0;
+  height: 100vh;
+  height: 100lvh;
   z-index: -1;
   overflow: hidden;
 }
 #scene {
+  display: block;
   image-rendering: pixelated;
   image-rendering: crisp-edges;
-  display: block;
+}
+
+.sr, .has-logo .logo-text {
+  position: absolute;
+  width: 1px; height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .skip {
@@ -61,176 +67,209 @@ body {
 }
 .skip:focus { top: 8px; }
 
-h1, h2, h3, .btn, .kicker {
-  font-family: "Press Start 2P", ui-monospace, monospace;
-  font-weight: 400;
-  line-height: 1.5;
-  letter-spacing: 0;
-}
-h1 { font-size: 48px; margin: 8px 0 16px; color: var(--gold); text-transform: uppercase; }
-h2 { font-size: 24px; margin: 0 0 24px; color: var(--gold); }
-h3 { font-size: 16px; margin: 0 0 8px; color: var(--amber); }
-
-p { margin: 0 0 16px; }
-a { color: var(--gold); text-decoration-thickness: 2px; text-underline-offset: 4px; }
-a:hover { color: var(--cream); }
-code, kbd {
-  font-family: inherit;
-  background: var(--ink);
-  border: 2px solid var(--plum);
-  padding: 0 6px;
-  color: var(--gold);
-}
-strong { color: var(--cream); font-weight: 700; }
-
 :focus-visible {
   outline: 4px solid var(--gold);
   outline-offset: 4px;
+  box-shadow: 0 0 0 8px var(--ink);
 }
 
-/* A hard-edged pixel frame: outer dark line, plum border, notched corners. */
-.panel, .plaque, dialog {
-  background: var(--panel);
-  border: var(--px) solid var(--plum);
-  box-shadow: inset 0 0 0 var(--px) var(--ink), 0 0 0 var(--px) var(--ink);
-  clip-path: polygon(
-    0 8px, 4px 8px, 4px 4px, 8px 4px, 8px 0,
-    calc(100% - 8px) 0, calc(100% - 8px) 4px, calc(100% - 4px) 4px, calc(100% - 4px) 8px, 100% 8px,
-    100% calc(100% - 8px), calc(100% - 4px) calc(100% - 8px), calc(100% - 4px) calc(100% - 4px), calc(100% - 8px) calc(100% - 4px), calc(100% - 8px) 100%,
-    8px 100%, 8px calc(100% - 4px), 4px calc(100% - 4px), 4px calc(100% - 8px), 0 calc(100% - 8px));
+a { color: var(--gold); text-decoration-thickness: 2px; text-underline-offset: 4px; }
+a:hover { color: var(--cream); }
+code {
+  font-family: inherit;
+  color: var(--gold);
+  background: #0a1626;
+  padding: 0 6px;
 }
 
+/* Pixel outline for text over the sky: eight hard 2px shadows. */
+.tag, .gh {
+  text-shadow:
+    2px 0 0 var(--ink), -2px 0 0 var(--ink), 0 2px 0 var(--ink), 0 -2px 0 var(--ink),
+    2px 2px 0 var(--ink), -2px 2px 0 var(--ink), 2px -2px 0 var(--ink), -2px -2px 0 var(--ink),
+    0 4px 0 var(--ink);
+}
+
+/* ---- Hero: the logo is the header, straight on the scene. ---- */
 .hero {
-  min-height: min(92vh, 880px);
-  min-height: min(92svh, 880px);
+  min-height: 88vh;
+  min-height: 88svh;
   display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding: 48px 16px 16px;
-}
-@media (min-width: 1100px) {
-  .hero { justify-content: flex-start; padding-left: max(16px, calc((100vw - 1100px) / 2)); }
-}
-.plaque {
-  max-width: 640px;
-  padding: 32px 36px 24px;
+  flex-direction: column;
+  align-items: center;
+  padding: max(40px, 7vh) 16px 24px;
   text-align: center;
 }
-.kicker { font-size: 8px; color: var(--mist); margin: 0; text-transform: uppercase; }
-.lede { font-size: 24px; color: var(--cream); }
-.fine { font-size: 16px; color: var(--mist); margin: 16px 0 0; }
-
+.logo { margin: 0; line-height: 0; font-size: 48px; }
+#logo { display: block; image-rendering: pixelated; image-rendering: crisp-edges; max-width: 100%; }
+.logo-text {
+  font-family: "Press Start 2P", monospace;
+  color: var(--gold);
+  line-height: 1.2;
+}
+.tag {
+  margin: 20px 0 0;
+  font-size: 26px;
+  font-weight: 700;
+  max-width: 34ch;
+  color: var(--cream);
+}
 .actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 16px;
+  gap: 12px 28px;
+  align-items: center;
   justify-content: center;
   margin-top: 24px;
 }
 .btn {
   display: inline-block;
-  font-size: 16px;
-  padding: 16px 20px;
-  color: var(--cream);
-  background: var(--panel-2);
-  border: var(--px) solid var(--rose);
+  font: 400 18px/1.4 "Press Start 2P", monospace;
+  padding: 18px 28px 16px;
+  color: var(--brown);
+  background: var(--gold);
+  border: 4px solid var(--brown);
   text-decoration: none;
-  box-shadow: 0 var(--px) 0 var(--ink);
+  box-shadow: inset -4px -4px 0 var(--gold-2), inset 4px 4px 0 #fff2a8, 0 6px 0 var(--ink);
   cursor: pointer;
 }
-.btn:hover { background: var(--plum); color: var(--cream); }
-.btn:active { transform: translateY(var(--px)); box-shadow: none; }
-.btn-main {
-  background: var(--ember);
-  border-color: var(--gold);
-  color: var(--ink);
-}
-.btn-main:hover { background: var(--gold); color: var(--ink); }
+.btn:hover { background: #ffe27a; color: var(--brown); }
+.btn:active { transform: translateY(4px); box-shadow: inset -4px -4px 0 var(--gold-2), 0 2px 0 var(--ink); }
+.gh { font-size: 20px; font-weight: 700; color: var(--cream); }
 
+/* ---- Main ---- */
 main {
-  max-width: 1100px;
+  max-width: 1040px;
   margin: 0 auto;
   padding: 0 16px;
-  display: grid;
-  gap: 48px;
 }
-main > * { min-width: 0; }
-main .panel { padding: 36px 40px 24px; }
 
-.mods {
+.badges {
   list-style: none;
-  margin: 0;
+  margin: 0 0 40px;
   padding: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
-  gap: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
 }
-.mods li {
-  background: var(--panel-2);
-  border: var(--px) solid var(--ink);
-  border-top-color: var(--rose);
-  padding: 20px 20px 8px;
+.badges li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px 6px 8px;
+  background: var(--panel);
+  border: 3px solid var(--ink);
+  box-shadow: inset 0 0 0 2px var(--edge);
+  font-size: 18px;
+  line-height: 1.2;
 }
-.mods p { font-size: 18px; color: var(--cream); }
+.badges svg { width: 36px; height: 36px; flex: none; shape-rendering: crispEdges; }
 
-.note { color: var(--mist); }
-.gallery { display: grid; gap: 32px; }
-figure { margin: 0; }
+.gallery {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+  align-items: start;
+}
+.gallery .wide { grid-column: 1 / -1; justify-self: center; width: 100%; max-width: 968px; }
+figure {
+  margin: 0;
+  background: var(--ink);
+  border: 4px solid var(--ink);
+  box-shadow: 0 0 0 3px var(--edge), 0 8px 0 3px #0f203666;
+}
 .shot {
   display: block;
-  margin: 0 auto;
+  width: 100%;
   padding: 0;
-  border: var(--px) solid var(--ink);
+  border: 0;
   background: var(--ink);
   cursor: zoom-in;
-  width: 100%;
-  max-width: calc(var(--w) * 1px + 8px);
 }
-.shot img {
-  display: block;
-  width: 100%;
-  height: auto;
-  image-rendering: pixelated;
+.shot img { display: block; width: 100%; height: auto; }
+.gallery figure:not(.wide) .shot img { aspect-ratio: 16 / 9; object-fit: contain; background: var(--ink); }
+.wide .shot img { image-rendering: pixelated; }
+.shot:hover img { filter: brightness(1.08); }
+figcaption {
+  padding: 8px 12px 6px;
+  font: 400 12px/1.6 "Press Start 2P", monospace;
+  color: var(--gold);
+  text-align: center;
 }
-.shot:hover { border-color: var(--gold); }
-figcaption { text-align: center; color: var(--mist); font-size: 18px; margin-top: 12px; }
 
-.steps { padding-left: 32px; margin: 0 0 24px; }
-.steps li { margin-bottom: 8px; }
-.steps li::marker { color: var(--gold); font-family: "Press Start 2P", monospace; font-size: 16px; }
-.plain { padding-left: 24px; margin: 0 0 24px; }
-.plain li { margin-bottom: 8px; }
-.plain li::marker { content: "\25A0  "; color: var(--ember); }
-.center { text-align: center; margin-top: 32px; }
+.install {
+  margin: 48px auto 0;
+  max-width: 820px;
+  padding: 24px 24px 12px;
+  background: var(--panel);
+  border: 4px solid var(--ink);
+  box-shadow: inset 0 0 0 3px var(--edge);
+  text-align: center;
+}
+.install h2 {
+  font: 400 22px/1.4 "Press Start 2P", monospace;
+  color: var(--gold);
+  margin: 0 0 20px;
+}
+.steps {
+  list-style: none;
+  margin: 0 0 16px;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.steps li { display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: 20px; }
+.steps span {
+  display: grid;
+  place-items: center;
+  width: 44px; height: 44px;
+  font: 400 18px/1 "Press Start 2P", monospace;
+  color: var(--brown);
+  background: var(--gold);
+  border: 3px solid var(--brown);
+}
+.note { color: var(--mist); margin: 8px 0 12px; }
 
 .foot {
-  max-width: 1100px;
-  margin: 48px auto 32px;
-  padding: 28px 40px 16px;
-  font-size: 16px;
+  max-width: 1040px;
+  margin: 56px auto 0;
+  padding: 20px 24px 24px;
+  background: #0b1829ee;
   color: var(--mist);
+  font-size: 16px;
+  line-height: 1.45;
+  border-top: 4px solid var(--edge);
 }
+.foot p { margin: 0 0 8px; }
+.foot strong { color: var(--cream); }
 
 dialog {
-  padding: 24px;
+  padding: 16px;
   color: var(--cream);
+  background: var(--ink);
+  border: 4px solid var(--edge);
   max-width: calc(100vw - 16px);
   max-height: calc(100vh - 16px);
   text-align: center;
+  overscroll-behavior: contain;
 }
-dialog::backdrop { background: #0a0612e6; }
-dialog img { display: block; margin: 0 auto 16px; image-rendering: pixelated; max-width: 100%; height: auto; }
+dialog::backdrop { background: #06101ce6; overflow: hidden; overscroll-behavior: contain; }
+dialog img { display: block; margin: 0 auto 12px; image-rendering: pixelated; max-width: 100%; height: auto; }
+dialog p { font: 400 12px/1.6 "Press Start 2P", monospace; color: var(--gold); margin: 0 0 12px; }
 dialog form { margin: 0; }
+dialog .btn { font-size: 12px; padding: 12px 18px 10px; }
 
-@media (max-width: 640px) {
+@media (max-width: 720px) {
   body { font-size: 18px; }
-  h1 { font-size: 32px; }
-  h2 { font-size: 16px; }
-  h3 { font-size: 16px; }
-  .lede { font-size: 20px; }
-  .btn { font-size: 8px; padding: 14px 12px; }
-  .hero { padding-top: 24px; min-height: 0; padding-bottom: 50vh; }
-  .plaque { padding: 24px 20px 16px; }
-  main .panel, .foot { padding: 28px 20px 16px; }
-  main { gap: 32px; }
+  .hero { min-height: 0; padding-bottom: 46vh; }
+  .tag { font-size: 20px; }
+  .btn { font-size: 14px; padding: 14px 20px 12px; }
+  .gallery { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .badges li { font-size: 16px; padding-right: 10px; }
+  .badges svg { width: 24px; height: 24px; }
+  .steps { grid-template-columns: minmax(0, 1fr); }
+  .steps li { flex-direction: row; justify-content: center; }
+  figcaption { font-size: 10px; }
 }

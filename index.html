@@ -5,9 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Crownkit: online co-op for more than two players in Kingdom Two Crowns</title>
 <meta name="description" content="Crownkit is an unofficial fan mod for Kingdom Two Crowns: online co-op for more than two players, plus Coinfall writs, a threat director, new steeds and small helpers.">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#4c95df">
 <link rel="preload" href="fonts/PressStart2P-Regular.ttf" as="font" type="font/ttf" crossorigin>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=day1">
 </head>
 <body>
 <div class="scene-box" aria-hidden="true"><canvas id="scene"></canvas></div>
@@ -15,142 +16,110 @@
 <a class="skip" href="#main">Skip to content</a>
 
 <header class="hero">
-  <div class="plaque">
-    <p class="kicker">Unofficial fan mod for Kingdom Two Crowns</p>
-    <h1>Crownkit</h1>
-    <p class="lede">Online co-op for more than two players. One host, up to 8 players by default (12 at most), each with their own crown and steed.</p>
-    <div class="actions">
-      <a class="btn btn-main" href="https://github.com/StephenSHorton/kingdom-multiplayer/releases/latest">Download the latest release</a>
-      <a class="btn" href="https://github.com/StephenSHorton/kingdom-multiplayer">Source on GitHub</a>
-    </div>
-    <p class="fine">Windows, Steam copy of the game. Not affiliated with Raw Fury, Fury Studios, noio or Coatsink. AI-assisted (Anthropic's Claude).</p>
+  <h1 class="logo"><canvas id="logo" aria-hidden="true"></canvas><span class="logo-text">Crownkit</span></h1>
+  <p class="tag">Online co-op for more than two players in Kingdom Two Crowns</p>
+  <div class="actions">
+    <a class="btn btn-main" href="https://github.com/StephenSHorton/kingdom-multiplayer/releases/latest">Download</a>
+    <a class="gh" href="https://github.com/StephenSHorton/kingdom-multiplayer">Source on GitHub</a>
   </div>
 </header>
 
 <main id="main">
+  <h2 class="sr">What's in it</h2>
+  <ul class="badges">
+    <li><svg viewBox="0 0 12 12" aria-hidden="true"><path fill="#fff2a8" d="M1 1h1v1h-1zM4 1h1v1h-1zM7 1h1v1h-1zM9 3h1v1h-1zM11 4h1v1h-1zM4 7h1v1h-1zM6 8h1v1h-1z"/><path fill="#ffd34d" d="M1 2h1v1h-1zM3 2h1v1h-1zM5 2h1v1h-1zM7 2h1v1h-1zM1 3h1v1h-1zM2 3h1v1h-1zM3 3h1v1h-1zM4 3h1v1h-1zM5 3h1v1h-1zM6 3h1v1h-1zM7 3h1v1h-1zM1 4h1v1h-1zM3 4h1v1h-1zM5 4h1v1h-1zM7 4h1v1h-1zM10 4h1v1h-1zM1 5h1v1h-1zM2 5h1v1h-1zM3 5h1v1h-1zM4 5h1v1h-1zM5 5h1v1h-1zM6 5h1v1h-1zM7 5h1v1h-1zM9 5h1v1h-1zM10 5h1v1h-1zM11 5h1v1h-1zM9 6h1v1h-1zM11 6h1v1h-1zM3 8h1v1h-1zM4 8h1v1h-1zM5 8h1v1h-1zM3 9h1v1h-1zM5 9h1v1h-1zM6 9h1v1h-1zM3 10h1v1h-1zM4 10h1v1h-1zM5 10h1v1h-1zM6 10h1v1h-1z"/><path fill="#3b1d0c" d="M2 2h1v1h-1zM4 2h1v1h-1zM6 2h1v1h-1zM8 4h1v1h-1zM1 6h1v1h-1zM2 6h1v1h-1zM3 6h1v1h-1zM4 6h1v1h-1zM5 6h1v1h-1zM6 6h1v1h-1zM7 6h1v1h-1zM9 7h1v1h-1zM10 7h1v1h-1zM11 7h1v1h-1zM3 11h1v1h-1zM4 11h1v1h-1zM5 11h1v1h-1zM6 11h1v1h-1z"/><path fill="#e8424a" d="M2 4h1v1h-1zM4 4h1v1h-1zM6 4h1v1h-1z"/><path fill="#4fb0ff" d="M10 6h1v1h-1z"/><path fill="#5fbf6a" d="M4 9h1v1h-1z"/></svg><span>Online co-op, 3+ players</span></li>
+    <li><svg viewBox="0 0 12 12" aria-hidden="true"><path fill="#1b2c55" d="M1 1h1v1h-1zM2 1h1v1h-1zM3 1h1v1h-1zM4 1h1v1h-1zM5 1h1v1h-1zM6 1h1v1h-1zM7 1h1v1h-1zM8 1h1v1h-1zM9 1h1v1h-1zM10 1h1v1h-1zM1 2h1v1h-1zM10 2h1v1h-1zM1 3h1v1h-1zM10 3h1v1h-1zM1 4h1v1h-1zM10 4h1v1h-1zM1 5h1v1h-1zM10 5h1v1h-1zM1 6h1v1h-1zM10 6h1v1h-1zM2 7h1v1h-1zM9 7h1v1h-1zM2 8h1v1h-1zM9 8h1v1h-1zM3 9h1v1h-1zM8 9h1v1h-1zM4 10h1v1h-1zM7 10h1v1h-1zM5 11h1v1h-1zM6 11h1v1h-1z"/><path fill="#9cc2ff" d="M2 2h1v1h-1zM3 2h1v1h-1zM4 2h1v1h-1zM5 2h1v1h-1zM2 3h1v1h-1zM2 4h1v1h-1zM2 5h1v1h-1z"/><path fill="#4f86dc" d="M6 2h1v1h-1zM7 2h1v1h-1zM8 2h1v1h-1zM9 2h1v1h-1zM3 3h1v1h-1zM4 3h1v1h-1zM5 3h1v1h-1zM7 3h1v1h-1zM8 3h1v1h-1zM9 3h1v1h-1zM3 4h1v1h-1zM4 4h1v1h-1zM8 4h1v1h-1zM9 4h1v1h-1zM3 5h1v1h-1zM4 5h1v1h-1zM5 5h1v1h-1zM7 5h1v1h-1zM8 5h1v1h-1zM9 5h1v1h-1zM2 6h1v1h-1zM3 6h1v1h-1zM4 6h1v1h-1zM5 6h1v1h-1zM7 6h1v1h-1zM8 6h1v1h-1zM9 6h1v1h-1zM3 7h1v1h-1zM4 7h1v1h-1zM5 7h1v1h-1zM6 7h1v1h-1zM7 7h1v1h-1zM8 7h1v1h-1zM3 8h1v1h-1zM4 8h1v1h-1zM5 8h1v1h-1zM6 8h1v1h-1zM7 8h1v1h-1zM8 8h1v1h-1zM4 9h1v1h-1zM5 9h1v1h-1zM6 9h1v1h-1zM7 9h1v1h-1zM5 10h1v1h-1zM6 10h1v1h-1z"/><path fill="#ffd34d" d="M6 3h1v1h-1zM5 4h1v1h-1zM6 4h1v1h-1zM7 4h1v1h-1zM6 5h1v1h-1zM6 6h1v1h-1z"/></svg><span>Co-op rules</span></li>
+    <li><svg viewBox="0 0 12 12" aria-hidden="true"><path fill="#6e3e10" d="M4 1h1v1h-1zM5 1h1v1h-1zM6 1h1v1h-1zM7 1h1v1h-1zM2 2h1v1h-1zM3 2h1v1h-1zM8 2h1v1h-1zM9 2h1v1h-1zM2 3h1v1h-1zM9 3h1v1h-1zM1 4h1v1h-1zM5 4h1v1h-1zM6 4h1v1h-1zM10 4h1v1h-1zM1 5h1v1h-1zM5 5h1v1h-1zM10 5h1v1h-1zM1 6h1v1h-1zM5 6h1v1h-1zM10 6h1v1h-1zM1 7h1v1h-1zM5 7h1v1h-1zM6 7h1v1h-1zM10 7h1v1h-1zM2 8h1v1h-1zM9 8h1v1h-1zM2 9h1v1h-1zM3 9h1v1h-1zM9 9h1v1h-1zM10 9h1v1h-1zM4 10h1v1h-1zM5 10h1v1h-1zM6 10h1v1h-1zM7 10h1v1h-1z"/><path fill="#fff2a8" d="M4 2h1v1h-1zM5 2h1v1h-1zM6 2h1v1h-1zM3 3h1v1h-1zM4 3h1v1h-1zM2 4h1v1h-1zM3 4h1v1h-1zM2 5h1v1h-1zM2 6h1v1h-1z"/><path fill="#ffd34d" d="M7 2h1v1h-1zM5 3h1v1h-1zM6 3h1v1h-1zM7 3h1v1h-1zM4 4h1v1h-1zM8 4h1v1h-1zM3 5h1v1h-1zM4 5h1v1h-1zM6 5h1v1h-1zM7 5h1v1h-1zM3 6h1v1h-1zM4 6h1v1h-1zM6 6h1v1h-1zM7 6h1v1h-1zM2 7h1v1h-1zM3 7h1v1h-1zM4 7h1v1h-1zM8 7h1v1h-1zM3 8h1v1h-1zM4 8h1v1h-1zM5 8h1v1h-1zM6 8h1v1h-1z"/><path fill="#e39a22" d="M8 3h1v1h-1zM7 4h1v1h-1zM9 4h1v1h-1zM8 5h1v1h-1zM9 5h1v1h-1zM8 6h1v1h-1zM9 6h1v1h-1zM7 7h1v1h-1zM9 7h1v1h-1zM7 8h1v1h-1zM8 8h1v1h-1zM4 9h1v1h-1zM5 9h1v1h-1zM6 9h1v1h-1zM7 9h1v1h-1zM8 9h1v1h-1z"/></svg><span>Coinfall writs</span></li>
+    <li><svg viewBox="0 0 12 12" aria-hidden="true"><path fill="#2a2f5c" d="M4 1h1v1h-1zM5 1h1v1h-1zM6 1h1v1h-1zM7 1h1v1h-1zM3 2h1v1h-1zM7 2h1v1h-1zM2 3h1v1h-1zM6 3h1v1h-1zM2 4h1v1h-1zM5 4h1v1h-1zM1 5h1v1h-1zM5 5h1v1h-1zM1 6h1v1h-1zM5 6h1v1h-1zM1 7h1v1h-1zM6 7h1v1h-1zM2 8h1v1h-1zM7 8h1v1h-1zM8 8h1v1h-1zM9 8h1v1h-1zM10 8h1v1h-1zM2 9h1v1h-1zM10 9h1v1h-1zM3 10h1v1h-1zM4 10h1v1h-1zM8 10h1v1h-1zM9 10h1v1h-1zM5 11h1v1h-1zM6 11h1v1h-1zM7 11h1v1h-1z"/><path fill="#ffffff" d="M4 2h1v1h-1zM5 2h1v1h-1zM3 3h1v1h-1zM4 3h1v1h-1zM3 4h1v1h-1zM2 5h1v1h-1zM2 6h1v1h-1zM2 7h1v1h-1zM3 8h1v1h-1z"/><path fill="#c9d6ff" d="M6 2h1v1h-1zM5 3h1v1h-1zM4 4h1v1h-1zM3 5h1v1h-1zM4 5h1v1h-1zM3 6h1v1h-1zM4 6h1v1h-1zM3 7h1v1h-1zM4 7h1v1h-1zM5 7h1v1h-1zM4 8h1v1h-1zM5 8h1v1h-1zM6 8h1v1h-1zM3 9h1v1h-1zM4 9h1v1h-1zM5 9h1v1h-1zM6 9h1v1h-1zM7 9h1v1h-1zM8 9h1v1h-1zM9 9h1v1h-1zM5 10h1v1h-1zM6 10h1v1h-1zM7 10h1v1h-1z"/><path fill="#e8424a" d="M10 5h1v1h-1zM9 6h1v1h-1zM10 6h1v1h-1zM11 6h1v1h-1zM10 7h1v1h-1z"/></svg><span>Threat director</span></li>
+    <li><svg viewBox="0 0 12 12" aria-hidden="true"><path fill="#3a2a20" d="M6 1h1v1h-1zM7 1h1v1h-1zM5 2h1v1h-1zM8 2h1v1h-1zM5 3h1v1h-1zM9 3h1v1h-1zM5 4h1v1h-1zM10 4h1v1h-1zM4 5h1v1h-1zM11 5h1v1h-1zM3 6h1v1h-1zM8 6h1v1h-1zM9 6h1v1h-1zM10 6h1v1h-1zM11 6h1v1h-1zM3 7h1v1h-1zM7 7h1v1h-1zM2 8h1v1h-1zM7 8h1v1h-1zM1 9h1v1h-1zM7 9h1v1h-1zM1 10h1v1h-1zM7 10h1v1h-1zM1 11h1v1h-1zM2 11h1v1h-1zM3 11h1v1h-1zM4 11h1v1h-1zM5 11h1v1h-1zM6 11h1v1h-1z"/><path fill="#f1ede4" d="M6 2h1v1h-1zM7 2h1v1h-1zM6 3h1v1h-1zM7 3h1v1h-1zM8 3h1v1h-1zM6 4h1v1h-1zM8 4h1v1h-1zM9 4h1v1h-1zM5 5h1v1h-1zM6 5h1v1h-1zM7 5h1v1h-1zM8 5h1v1h-1zM9 5h1v1h-1zM10 5h1v1h-1zM4 6h1v1h-1zM5 6h1v1h-1zM6 6h1v1h-1zM4 7h1v1h-1zM5 7h1v1h-1zM3 8h1v1h-1zM4 8h1v1h-1zM5 8h1v1h-1zM2 9h1v1h-1zM3 9h1v1h-1zM4 9h1v1h-1zM5 9h1v1h-1zM2 10h1v1h-1zM3 10h1v1h-1z"/><path fill="#5a3820" d="M4 3h1v1h-1zM3 4h1v1h-1zM4 4h1v1h-1zM2 5h1v1h-1zM3 5h1v1h-1zM2 6h1v1h-1zM1 7h1v1h-1zM2 7h1v1h-1zM1 8h1v1h-1z"/><path fill="#1d1410" d="M7 4h1v1h-1z"/><path fill="#c9c3b8" d="M7 6h1v1h-1zM6 7h1v1h-1zM6 8h1v1h-1zM6 9h1v1h-1zM4 10h1v1h-1zM5 10h1v1h-1zM6 10h1v1h-1z"/></svg><span>Extra steeds</span></li>
+    <li><svg viewBox="0 0 12 12" aria-hidden="true"><path fill="#162231" d="M3 2h1v1h-1zM6 2h1v1h-1zM2 3h1v1h-1zM3 3h1v1h-1zM4 3h1v1h-1zM5 3h1v1h-1zM6 3h1v1h-1zM7 3h1v1h-1zM8 3h1v1h-1zM9 3h1v1h-1zM10 3h1v1h-1zM11 3h1v1h-1zM2 4h1v1h-1zM11 4h1v1h-1zM2 5h1v1h-1zM5 5h1v1h-1zM11 5h1v1h-1zM2 6h1v1h-1zM2 7h1v1h-1zM3 7h1v1h-1zM4 7h1v1h-1zM5 7h1v1h-1zM6 7h1v1h-1zM7 7h1v1h-1zM8 7h1v1h-1zM9 7h1v1h-1zM10 7h1v1h-1zM11 7h1v1h-1zM4 8h1v1h-1zM5 8h1v1h-1zM4 9h1v1h-1zM5 9h1v1h-1z"/><path fill="#ffd34d" d="M4 2h1v1h-1zM5 2h1v1h-1z"/><path fill="#8f653f" d="M1 4h1v1h-1zM1 5h1v1h-1zM1 6h1v1h-1z"/><path fill="#3f5570" d="M3 4h1v1h-1zM3 5h1v1h-1zM4 5h1v1h-1zM6 5h1v1h-1zM7 5h1v1h-1zM8 5h1v1h-1zM9 5h1v1h-1zM10 5h1v1h-1zM3 6h1v1h-1z"/><path fill="#7f97b0" d="M4 4h1v1h-1zM5 4h1v1h-1zM6 4h1v1h-1zM7 4h1v1h-1zM8 4h1v1h-1zM9 4h1v1h-1zM10 4h1v1h-1zM4 6h1v1h-1zM5 6h1v1h-1zM6 6h1v1h-1zM7 6h1v1h-1zM8 6h1v1h-1zM9 6h1v1h-1zM10 6h1v1h-1z"/><path fill="#ff7a2e" d="M11 6h1v1h-1z"/></svg><span>Chain-gun steed</span></li>
+    <li><svg viewBox="0 0 12 12" aria-hidden="true"><path fill="#2a1d14" d="M2 1h1v1h-1zM3 1h1v1h-1zM1 2h1v1h-1zM4 2h1v1h-1zM1 3h1v1h-1zM4 3h1v1h-1zM2 4h1v1h-1zM3 4h1v1h-1zM1 5h1v1h-1zM4 5h1v1h-1zM0 6h1v1h-1zM5 6h1v1h-1zM0 7h1v1h-1zM5 7h1v1h-1zM1 8h1v1h-1zM4 8h1v1h-1zM1 9h1v1h-1zM4 9h1v1h-1zM1 10h1v1h-1zM4 10h1v1h-1z"/><path fill="#f2d3b8" d="M2 2h1v1h-1z"/><path fill="#e7b48c" d="M3 2h1v1h-1zM2 3h1v1h-1zM3 3h1v1h-1z"/><path fill="#ffd34d" d="M8 3h1v1h-1zM9 3h1v1h-1zM7 4h1v1h-1zM10 4h1v1h-1zM10 5h1v1h-1zM9 6h1v1h-1zM8 7h1v1h-1zM8 8h1v1h-1zM9 8h1v1h-1zM10 8h1v1h-1zM11 8h1v1h-1z"/><path fill="#5fbf6a" d="M2 5h1v1h-1zM3 5h1v1h-1zM1 6h1v1h-1zM2 6h1v1h-1zM3 6h1v1h-1zM4 6h1v1h-1zM1 7h1v1h-1zM2 7h1v1h-1zM3 7h1v1h-1zM4 7h1v1h-1zM2 8h1v1h-1zM3 8h1v1h-1z"/></svg><span>Villager counter (Tab)</span></li>
+    <li><svg viewBox="0 0 12 12" aria-hidden="true"><path fill="#3b1d0c" d="M5 1h1v1h-1zM4 2h1v1h-1zM6 2h1v1h-1zM3 3h1v1h-1zM7 3h1v1h-1zM2 4h1v1h-1zM8 4h1v1h-1zM1 5h1v1h-1zM9 5h1v1h-1zM2 6h1v1h-1zM3 6h1v1h-1zM7 6h1v1h-1zM8 6h1v1h-1zM4 7h1v1h-1zM6 7h1v1h-1zM4 8h1v1h-1zM6 8h1v1h-1zM4 9h1v1h-1zM6 9h1v1h-1zM4 10h1v1h-1zM5 10h1v1h-1zM6 10h1v1h-1z"/><path fill="#ffd34d" d="M5 2h1v1h-1zM4 3h1v1h-1zM6 3h1v1h-1zM3 4h1v1h-1zM4 4h1v1h-1zM5 4h1v1h-1zM6 4h1v1h-1zM7 4h1v1h-1zM2 5h1v1h-1zM3 5h1v1h-1zM4 5h1v1h-1zM5 5h1v1h-1zM6 5h1v1h-1zM7 5h1v1h-1zM8 5h1v1h-1zM4 6h1v1h-1zM5 6h1v1h-1zM6 6h1v1h-1zM5 7h1v1h-1zM5 8h1v1h-1zM5 9h1v1h-1z"/><path fill="#fff2a8" d="M5 3h1v1h-1z"/><path fill="#4f86dc" d="M8 8h1v1h-1zM9 8h1v1h-1zM8 9h1v1h-1zM9 9h1v1h-1z"/></svg><span>Off-screen markers</span></li>
+    <li><svg viewBox="0 0 12 12" aria-hidden="true"><path fill="#3b2a1c" d="M1 1h1v1h-1zM2 1h1v1h-1zM3 1h1v1h-1zM4 1h1v1h-1zM5 1h1v1h-1zM6 1h1v1h-1zM7 1h1v1h-1zM8 1h1v1h-1zM9 1h1v1h-1zM10 1h1v1h-1zM1 2h1v1h-1zM10 2h1v1h-1zM1 3h1v1h-1zM10 3h1v1h-1zM1 4h1v1h-1zM10 4h1v1h-1zM1 5h1v1h-1zM10 5h1v1h-1zM1 6h1v1h-1zM10 6h1v1h-1zM1 7h1v1h-1zM10 7h1v1h-1zM1 8h1v1h-1zM10 8h1v1h-1zM1 9h1v1h-1zM10 9h1v1h-1zM1 10h1v1h-1zM2 10h1v1h-1zM3 10h1v1h-1zM4 10h1v1h-1zM5 10h1v1h-1zM6 10h1v1h-1zM7 10h1v1h-1zM8 10h1v1h-1zM9 10h1v1h-1zM10 10h1v1h-1z"/><path fill="#efe2c6" d="M2 2h1v1h-1zM3 2h1v1h-1zM4 2h1v1h-1zM5 2h1v1h-1zM6 2h1v1h-1zM7 2h1v1h-1zM8 2h1v1h-1zM9 2h1v1h-1zM2 3h1v1h-1zM2 4h1v1h-1zM2 6h1v1h-1zM3 6h1v1h-1zM4 6h1v1h-1zM5 6h1v1h-1zM6 6h1v1h-1zM7 6h1v1h-1zM8 6h1v1h-1zM9 6h1v1h-1zM2 7h1v1h-1zM2 8h1v1h-1z"/><path fill="#5fbf6a" d="M3 3h1v1h-1zM4 3h1v1h-1zM5 3h1v1h-1zM6 3h1v1h-1zM3 4h1v1h-1zM4 4h1v1h-1zM5 4h1v1h-1zM6 4h1v1h-1z"/><path fill="#c9b08a" d="M7 3h1v1h-1zM8 3h1v1h-1zM9 3h1v1h-1zM7 4h1v1h-1zM8 4h1v1h-1zM9 4h1v1h-1zM2 5h1v1h-1zM3 5h1v1h-1zM4 5h1v1h-1zM5 5h1v1h-1zM6 5h1v1h-1zM7 5h1v1h-1zM8 5h1v1h-1zM9 5h1v1h-1zM3 7h1v1h-1zM4 7h1v1h-1zM5 7h1v1h-1zM3 8h1v1h-1zM4 8h1v1h-1zM5 8h1v1h-1zM2 9h1v1h-1zM3 9h1v1h-1zM4 9h1v1h-1zM5 9h1v1h-1zM6 9h1v1h-1zM7 9h1v1h-1zM8 9h1v1h-1zM9 9h1v1h-1z"/><path fill="#e8424a" d="M6 7h1v1h-1zM7 7h1v1h-1zM8 7h1v1h-1zM9 7h1v1h-1zM6 8h1v1h-1zM7 8h1v1h-1zM8 8h1v1h-1zM9 8h1v1h-1z"/></svg><span>Mods screen in the menu</span></li>
+    <li><svg viewBox="0 0 12 12" aria-hidden="true"><path fill="#ffd34d" d="M5 1h1v1h-1z"/><path fill="#4f86dc" d="M4 2h1v1h-1zM5 2h1v1h-1zM6 2h1v1h-1zM4 3h1v1h-1zM5 3h1v1h-1zM4 4h1v1h-1zM5 4h1v1h-1z"/><path fill="#2e1d12" d="M2 4h1v1h-1zM3 4h1v1h-1zM6 4h1v1h-1zM7 4h1v1h-1zM8 4h1v1h-1zM1 5h1v1h-1zM9 5h1v1h-1zM0 6h1v1h-1zM10 6h1v1h-1zM1 7h1v1h-1zM9 7h1v1h-1zM2 8h1v1h-1zM4 8h1v1h-1zM7 8h1v1h-1zM9 8h1v1h-1zM2 9h1v1h-1zM4 9h1v1h-1zM7 9h1v1h-1zM9 9h1v1h-1zM2 10h1v1h-1zM5 10h1v1h-1zM7 10h1v1h-1zM10 10h1v1h-1z"/><path fill="#8a5a36" d="M2 5h1v1h-1zM3 5h1v1h-1zM4 5h1v1h-1zM5 5h1v1h-1zM6 5h1v1h-1zM7 5h1v1h-1zM1 6h1v1h-1zM2 6h1v1h-1zM3 6h1v1h-1zM4 6h1v1h-1zM5 6h1v1h-1zM6 6h1v1h-1zM7 6h1v1h-1zM2 7h1v1h-1zM3 7h1v1h-1zM4 7h1v1h-1zM5 7h1v1h-1zM6 7h1v1h-1zM7 7h1v1h-1zM8 7h1v1h-1z"/><path fill="#b98a5c" d="M8 5h1v1h-1zM8 6h1v1h-1zM9 6h1v1h-1z"/></svg><span>Loading-screen riders</span></li>
 
-<section class="panel" aria-labelledby="what">
-  <h2 id="what">What it is</h2>
-  <p>The game's own online co-op is built for exactly two monarchs. Crownkit lets one host run a kingdom with more players, each with their own crown. You still play through the game's own online co-op menu; the mod turns that two-player lobby into a bigger one underneath.</p>
-  <p>It is a <code>version.dll</code> mod that loads with the game. It never changes the game's files or your saves, and it contains none of the game's code or art. Next to co-op it carries a few more mods, and you can switch each one on or off from the game's menu.</p>
-</section>
-
-<section class="panel" aria-labelledby="mods">
-  <h2 id="mods">The mods</h2>
-  <ul class="mods">
-    <li>
-      <h3>Online co-op</h3>
-      <p>N players in one kingdom over Steam, through a friends-only lobby. Friends can join while you play, one at a time. When someone leaves, their slot opens for the next player.</p>
-    </li>
-    <li>
-      <h3>Co-op rules</h3>
-      <p>The run is lost when any crown is lost. The boat sails only when everyone is aboard. Only the host gets the dog; every player gets their own steed. Enemy waves grow with the player count (host settings).</p>
-    </li>
-    <li>
-      <h3>Coinfall</h3>
-      <p>Draft writs, small lasting upgrades, after landings, blood moons and portals. Reroll, gamble, banish or skip. In co-op each player drafts on their own screen and pays from their own purse; kingdom-wide cards go to a vote. On by default for campaigns you start from now on.</p>
-    </li>
-    <li>
-      <h3>Threat director</h3>
-      <p>Night waves that answer to how strong your kingdom is, with tiers from Dusk to Last Light. It comes on with Coinfall, or runs alone.</p>
-    </li>
-    <li>
-      <h3>Content packs</h3>
-      <p>Extra steeds as drop-in data packs, including a grey warhorse and a chain-gun steed. The gun fires for every rider in co-op, and its rounds stop at your own walls.</p>
-    </li>
-    <li>
-      <h3>Villager counter</h3>
-      <p>Press <kbd>Tab</kbd> to show how many of each kind of villager you have, in the middle of the view. Tab again hides it.</p>
-    </li>
-    <li>
-      <h3>Off-screen markers</h3>
-      <p>In co-op, a small portrait at the screen edge for every player who is fully off screen, with the distance under it.</p>
-    </li>
-    <li>
-      <h3>Loading-screen riders</h3>
-      <p>The loading screen shows a rider for every player in the session, not just two.</p>
-    </li>
-    <li>
-      <h3>Mods screen</h3>
-      <p>Press <kbd>Esc</kbd> (or Start on a pad) and pick <strong>Mods</strong> under Options. Switch any mod or content pack on or off; changes apply the next time you start the game. In a co-op session the switches are locked.</p>
-    </li>
   </ul>
-</section>
 
-<section class="panel" aria-labelledby="shots">
-  <h2 id="shots">Screenshots</h2>
-  <p class="note">Taken from test runs on one PC. Select one to see it at full size.</p>
+  <h2 class="sr">Screenshots</h2>
   <div class="gallery">
-    <figure>
-      <button class="shot" type="button" data-full="shots/coop-chaingun.png" data-w="960" style="--w:960" data-h="540" aria-label="Open screenshot: three riders on chain-gun steeds">
-        <img src="shots/coop-chaingun.png" width="960" height="540" alt="Three monarchs on armoured steeds ride through a forest at the water's edge; the left rider's mounted gun fires a round at a Greed portal.">
+    <figure class="wide">
+      <button class="shot" type="button" data-full="shots/coop-lake-day.png" data-w="960" data-h="540" aria-label="Open screenshot: Three crowns, one kingdom">
+        <img src="shots/coop-lake-day.png" width="960" height="540" decoding="async" alt="Three monarchs ride along a sunny lake shore past a ballista tower, a row of columns and a camp of villagers, all mirrored in the water.">
       </button>
-      <figcaption>Three players in one kingdom, all on chain-gun steeds. The gun fires for every rider.</figcaption>
+      <figcaption>Three crowns, one kingdom</figcaption>
     </figure>
     <figure>
-      <button class="shot" type="button" data-full="shots/coinfall-draft.png" data-w="960" style="--w:960" data-h="540" aria-label="Open screenshot: Coinfall draft">
-        <img src="shots/coinfall-draft.png" width="960" height="540" loading="lazy" alt="A panel titled A Writ for the Crown with three cards: Autumn Blessing, Sunlit Road and Long Stride, and buttons Reroll, Gamble, Banish and Skip.">
+      <button class="shot" type="button" data-full="shots/chaingun-greed.png" data-w="800" data-h="360" aria-label="Open screenshot: Chain-gun steed vs greed">
+        <img src="shots/chaingun-greed.png" width="800" height="360" loading="lazy" decoding="async" alt="A monarch on an armoured steed fires a mounted gun at a large greed creature in a forest; glowing rounds fly between them.">
       </button>
-      <figcaption>Coinfall: pick one of three writs, or reroll, gamble, banish or skip.</figcaption>
+      <figcaption>Chain-gun steed vs greed</figcaption>
     </figure>
     <figure>
-      <button class="shot" type="button" data-full="shots/mods-screen.png" data-w="692" style="--w:692" data-h="420" aria-label="Open screenshot: the Mods screen">
-        <img src="shots/mods-screen.png" width="692" height="420" loading="lazy" alt="The in-game Mods screen listing Coinfall, Threat Director, Online Co-op, Co-op Rules, Loading Riders, Villager Counter, Off-screen Markers and Content Packs, each switched On, with a Back button and the line Restart the game to apply.">
+      <button class="shot" type="button" data-full="shots/coinfall-draft-day.png" data-w="736" data-h="370" aria-label="Open screenshot: Coinfall: draft a writ">
+        <img src="shots/coinfall-draft-day.png" width="736" height="370" loading="lazy" decoding="async" alt="The Coinfall draft: three writ cards (Winter Stores, Breaker's Share, Short Rein) with Reroll, Gamble, Banish and Skip buttons.">
       </button>
-      <figcaption>The Mods screen in the game's menu. Changes apply after a restart.</figcaption>
+      <figcaption>Coinfall: draft a writ</figcaption>
     </figure>
     <figure>
-      <button class="shot" type="button" data-full="shots/villager-counter.png" data-w="960" style="--w:960" data-h="480" aria-label="Open screenshot: the villager counter">
-        <img src="shots/villager-counter.png" width="960" height="480" loading="lazy" alt="Night by a lake. A dark box in the middle of the view shows villager icons with counts: 5, 2, 3, 2 on the top row and 2, 3, 8, 4 below.">
+      <button class="shot" type="button" data-full="shots/crew-vote.png" data-w="736" data-h="370" aria-label="Open screenshot: The realm votes">
+        <img src="shots/crew-vote.png" width="736" height="370" loading="lazy" decoding="async" alt="Kingdom writs go to a vote: three cards, Another Acre showing 2 votes, and a Skip button.">
       </button>
-      <figcaption>The villager counter, shown with Tab (here at 2x).</figcaption>
+      <figcaption>The realm votes</figcaption>
     </figure>
     <figure>
-      <button class="shot" type="button" data-full="shots/chaingun-night.png" data-w="696" style="--w:696" data-h="460" aria-label="Open screenshot: chain-gun steed at night">
-        <img src="shots/chaingun-night.png" width="696" height="460" loading="lazy" alt="At night a monarch on a steed with a mounted gun rides along a stone wall; sparks fly from the gun.">
+      <button class="shot" type="button" data-full="shots/offscreen-markers.png" data-w="960" data-h="480" aria-label="Open screenshot: Find your friends">
+        <img src="shots/offscreen-markers.png" width="960" height="480" loading="lazy" decoding="async" alt="Small portraits at both screen edges show two players off screen, 35 and 45 units away, while the local monarch rides by a shrine.">
       </button>
-      <figcaption>The chain-gun steed at night. Content-pack steeds are not placed in the world yet.</figcaption>
+      <figcaption>Find your friends</figcaption>
+    </figure>
+    <figure class="wide">
+      <button class="shot" type="button" data-full="shots/coop-harbour-day.png" data-w="960" data-h="540" aria-label="Open screenshot: Ride out together">
+        <img src="shots/coop-harbour-day.png" width="960" height="540" loading="lazy" decoding="async" alt="Three riders on a stone quay by a harbour under a blue sky with clouds; a wrecked ship lies on the right and everything reflects in the water.">
+      </button>
+      <figcaption>Ride out together</figcaption>
     </figure>
     <figure>
-      <button class="shot" type="button" data-full="shots/coop-steeds.png" data-w="680" style="--w:680" data-h="460" aria-label="Open screenshot: two players on pack steeds in town">
-        <img src="shots/coop-steeds.png" width="680" height="460" loading="lazy" alt="Two monarchs in a town by the water: one on a grey horse with a red cloth, one on an armoured steed with a mounted gun.">
+      <button class="shot" type="button" data-full="shots/villager-counter-day.png" data-w="640" data-h="360" aria-label="Open screenshot: Tab: villager counter">
+        <img src="shots/villager-counter-day.png" width="640" height="360" loading="lazy" decoding="async" alt="A box in the middle of the view counts villagers by kind: 43 archers, 5 builders, 11 farmers, 6 knights, 4, 5 and 8 more.">
       </button>
-      <figcaption>Two players on pack steeds, the grey warhorse and the chain gun, in a test campaign.</figcaption>
+      <figcaption>Tab: villager counter</figcaption>
+    </figure>
+    <figure>
+      <button class="shot" type="button" data-full="shots/mods-screen-day.png" data-w="692" data-h="412" aria-label="Open screenshot: Mods screen, in the game menu">
+        <img src="shots/mods-screen-day.png" width="692" height="412" loading="lazy" decoding="async" alt="The in-game Mods screen: Coinfall, Threat Director, Online Co-op, Co-op Rules, Loading Riders, Villager Counter, Off-screen Markers, Content Packs and Extra Steeds, each On, with a Back button.">
+      </button>
+      <figcaption>Mods screen, in the game menu</figcaption>
+    </figure>
+    <figure>
+      <button class="shot" type="button" data-full="shots/coop-chaingun.png" data-w="960" data-h="540" aria-label="Open screenshot: Every rider's gun fires">
+        <img src="shots/coop-chaingun.png" width="960" height="540" loading="lazy" decoding="async" alt="Three monarchs on armoured steeds at the water's edge; the left rider's mounted gun fires at a greed portal.">
+      </button>
+      <figcaption>Every rider's gun fires</figcaption>
+    </figure>
+    <figure>
+      <button class="shot" type="button" data-full="shots/coop-steeds.png" data-w="680" data-h="460" aria-label="Open screenshot: New steeds">
+        <img src="shots/coop-steeds.png" width="680" height="460" loading="lazy" decoding="async" alt="Two monarchs in a town by the water: one on a grey warhorse with a red cloth, one on an armoured steed with a mounted gun.">
+      </button>
+      <figcaption>New steeds</figcaption>
     </figure>
   </div>
-</section>
 
-<section class="panel" aria-labelledby="install">
-  <h2 id="install">Install</h2>
-  <ol class="steps">
-    <li>Close Kingdom Two Crowns.</li>
-    <li><a href="https://github.com/StephenSHorton/kingdom-multiplayer/releases/latest">Download the zip</a> and unzip it anywhere, for example your Desktop.</li>
-    <li>Double-click <code>Install.bat</code>. It finds the game through Steam. If Windows SmartScreen asks, choose "More info", then "Run anyway".</li>
-    <li>Start the game through Steam as usual.</li>
-  </ol>
-  <p><strong>Everyone in a session needs the same Crownkit version and the same mods turned on.</strong> The mod refuses to connect anything else and tells the joiner why.</p>
-  <p>To host, start or load a campaign and host through the game's online co-op option, then invite friends from the game or the Steam overlay. To remove the mod, double-click <code>Uninstall.bat</code>.</p>
-  <p class="center"><a class="btn btn-main" href="https://github.com/StephenSHorton/kingdom-multiplayer/releases/latest">Download the latest release</a></p>
-</section>
-
-<section class="panel" aria-labelledby="limits">
-  <h2 id="limits">Known limits</h2>
-  <ul class="plain">
-    <li>Tested game build: Steam buildid 27314101 (game 2.5.3). After a game update the mod checks what it needs and turns co-op off if something is missing.</li>
-    <li>Early testing: mostly tested with several game copies on one PC, not yet much played over Steam with real players.</li>
-    <li>Sailing to the next island with three or more players is not proven yet.</li>
-    <li>The new steeds are not placed in the world yet, so you cannot find them in a normal game.</li>
-    <li>Online only, no split screen. Players with the mod cannot play online with players without it.</li>
-  </ul>
-  <p>Read the <a href="https://github.com/StephenSHorton/kingdom-multiplayer#readme">README</a> for settings, troubleshooting and the full list.</p>
-</section>
-
+  <section class="install" aria-labelledby="install">
+    <h2 id="install">Install</h2>
+    <ol class="steps">
+      <li><span>1</span><a href="https://github.com/StephenSHorton/kingdom-multiplayer/releases/latest">Download</a> and unzip</li>
+      <li><span>2</span>Run <code>Install.bat</code></li>
+      <li><span>3</span>Play through Steam, host with online co-op</li>
+    </ol>
+    <p class="note">Everyone needs the same Crownkit version. <a href="https://github.com/StephenSHorton/kingdom-multiplayer#readme">README</a></p>
+  </section>
 </main>
 
-<footer class="panel foot">
-  <p><strong>Unofficial fan mod, not affiliated with or endorsed by Raw Fury, Fury Studios, noio or Coatsink.</strong> You need to own Kingdom Two Crowns on Steam. Screenshots are from the game; the scene behind this page is our own.</p>
-  <p>AI-assisted: written with Anthropic's Claude. If the official Kingdom communities don't accept AI-made mods, please don't post or promote it in their official spaces.</p>
-  <p>Fonts: <a href="fonts/PressStart2P-OFL.txt">Press Start 2P</a> and <a href="fonts/PixelifySans-OFL.txt">Pixelify Sans</a>, both under the SIL Open Font License.</p>
+<footer class="foot">
+  <p><strong>Unofficial fan mod</strong>, not affiliated with Raw Fury, Fury Studios, noio or Coatsink. Needs Kingdom Two Crowns on Steam for Windows. Screenshots are from the game; the scene and logo on this page are our own.</p>
+  <p>Early testing: sailing with three or more players and play over real Steam sessions are not proven yet, and the new steeds are not placed in the world yet.</p>
+  <p>Made with AI (Anthropic's Claude). If the official Kingdom communities don't accept AI-made mods, please don't post it in their spaces.</p>
+  <p>Fonts: <a href="fonts/PressStart2P-OFL.txt">Press Start 2P</a> and <a href="fonts/PixelifySans-OFL.txt">Pixelify Sans</a> (SIL Open Font License).</p>
 </footer>
 
 <dialog id="lightbox" closedby="any" aria-label="Screenshot">
@@ -159,7 +128,8 @@
   <form method="dialog"><button class="btn" type="submit">Close</button></form>
 </dialog>
 
-<script src="scene.js"></script>
-<script src="site.js"></script>
+<script src="logo.js?v=day1"></script>
+<script src="scene.js?v=day1"></script>
+<script src="site.js?v=day1"></script>
 </body>
 </html>
