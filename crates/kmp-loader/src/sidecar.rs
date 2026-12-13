@@ -420,6 +420,13 @@ unsafe extern "C-unwind" fn h_save_async(this: Ptr, callback: Ptr, mi: *const c_
     });
 }
 
+/// The game is quitting: an async save that ended since the last core tick is flushed now.
+pub fn flush_before_quit() {
+    if ASYNC_SAVED.load(Ordering::Acquire) {
+        after_save("GlobalSaveData.SaveAsync, at quit".to_string());
+    }
+}
+
 static T_SAVE_DONE: AtomicUsize = AtomicUsize::new(0);
 static T_MN_SAVE: AtomicUsize = AtomicUsize::new(0);
 /// A `SaveAsync` succeeded and the main thread has not flushed yet.
@@ -462,7 +469,9 @@ pub fn save_step(before: Option<i32>, more: bool, last: Option<i32>, new: Option
     match before {
         _ if more => SaveStep::Running,
         Some(0) => SaveStep::Saved { unchanged: true },
-        Some(1) if last.is_some() && last == new => SaveStep::Saved { unchanged: false },
+        Some(1) if last == new => SaveStep::Saved { unchanged: false },
+        // A hash the loader cannot read (a game update renamed a field): flush as before.
+        Some(1) if last.is_none() || new.is_none() => SaveStep::Saved { unchanged: false },
         Some(1) => SaveStep::Failed,
         // Already over.
         _ => SaveStep::Running,
@@ -1253,7 +1262,8 @@ mod tests {
         assert_eq!(save_step(Some(1), false, Some(1), Some(2)), Failed, "the game keeps the old hash");
         assert_eq!(save_step(Some(0), false, Some(2), Some(2)), Saved { unchanged: true }, "\"Save hash is unchanged, skipping save\"");
         assert_eq!(save_step(Some(-1), false, Some(2), Some(2)), Running, "stepped again after its end");
-        assert_eq!(save_step(Some(1), false, None, None), Failed);
+        assert_eq!(save_step(Some(1), false, None, Some(2)), Saved { unchanged: false }, "unreadable: flushed as before");
+        assert_eq!(save_step(Some(1), false, Some(2), None), Saved { unchanged: false });
         assert_eq!(save_step(None, false, Some(2), Some(2)), Running);
     }
 

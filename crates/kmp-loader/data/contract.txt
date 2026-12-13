@@ -774,4 +774,3 @@ method opt Assembly-CSharp.dll - NetworkPostbox SendPoolSpawn 1
 method opt Assembly-CSharp.dll - NetworkPostbox SendPoolDespawn 1
 method opt Assembly-CSharp.dll - GlobalSaveData Save 1
 field  opt Assembly-CSharp.dll - GlobalSaveData _lastSaveHash
-field  opt Assembly-CSharp.dll - GlobalSaveData _newSaveHash

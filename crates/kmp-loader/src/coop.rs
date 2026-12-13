@@ -1071,6 +1071,7 @@ unsafe fn install_shutdown_hook(rt: &Runtime) -> String {
 /// pointers are dead (live: the client's net thread faulted into Steam's unloaded crash handler).
 unsafe extern "C-unwind" fn h_steam_shutdown(mi: *const c_void) {
     if !STEAM_DOWN.swap(true, Ordering::AcqRel) {
+        let _ = catch_unwind(crate::sidecar::flush_before_quit);
         let _ = catch_unwind(AssertUnwindSafe(retire_for_shutdown));
     }
     tramp!(T_SHUTDOWN, ShutdownFn)(mi)
