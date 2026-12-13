@@ -818,7 +818,7 @@ fn view(t: &Table, s: &Screen, mode: Mode, purse: (u32, u32)) -> (ui::View, Vec<
         .map(|o| {
             let c = r.card(o.card);
             if blank(&c.id) {
-                return ui::CardView { name: "...".into(), text: String::new(), foot: String::new(), tint: ui::Tint::Dim, banner: None };
+                return ui::CardView { name: "...".into(), text: String::new(), foot: String::new(), votes: String::new(), tint: ui::Tint::Dim, banner: None };
             }
             let seal = r.next_seal(s.owner, o.card);
             let mut foot = Vec::new();
@@ -830,15 +830,15 @@ fn view(t: &Table, s: &Screen, mode: Mode, purse: (u32, u32)) -> (ui::View, Vec<
                 Some(n) => foot.push(format!("Seal {seal} of {n}")),
                 None => foot.push(format!("Seal {seal}")),
             }
-            match votes(&c.id) {
-                0 => {}
-                1 => foot.push("1 vote".into()),
-                n => foot.push(format!("{n} votes")),
-            }
             ui::CardView {
                 name: c.name.clone(),
                 text: c.text.clone(),
                 foot: foot.join("   "),
+                votes: match votes(&c.id) {
+                    0 => String::new(),
+                    1 => "1 vote".into(),
+                    n => format!("{n} votes"),
+                },
                 tint: match c.tier {
                     Tier::Copper => ui::Tint::Copper,
                     Tier::Gem => ui::Tint::Gem,

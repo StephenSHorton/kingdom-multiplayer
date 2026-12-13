@@ -19,6 +19,8 @@ Usage: python -I tools/rig/drive.py <scenario> [args...]
   steeds N                   the pack steeds every instance shows per slot (content.packs co_op), side by side;
                              exits 1 when they differ from the host's (docs/TESTING.md "Pack steeds in co-op")
   grant SLOT TYPE N          debug.grant_steed for SLOT on the host, then waits until all N show it
+  coinfall N                 the Coinfall table on every instance side by side (hands per slot, kingdom writs,
+                             vote, open screens); exits 1 when hands or kingdom differ from the host's
   twopc                      two copies per PC on one rig (docs/design/TWO-COPIES-PER-PC.md): launch with
                              --count 4 --second-copy 1,3 --local-ports 47391,47391,47392,47392; i0 hosts
                              (local copy port 47391), i1 auto-joins it, i2 joins over the "link" port 47300 and
@@ -324,6 +326,21 @@ def counts(n):
         print(f"i{i}: " + " ".join(f"{k}={count(i, p, pl)}" for k, p, pl in TROUBLE))
 
 
+def coinfall(n):
+    bad = 0
+    host = None
+    for i in range(n):
+        s = cmd(i, {"cmd": "coinfall"})
+        host = host or s
+        same = (s.get("hands"), s.get("kingdom")) == (host.get("hands"), host.get("kingdom"))
+        bad += not same
+        screens = ["{id}:{owner}".format(**x) for x in s.get("screens") or []]
+        print(f"i{i} {s.get('role')} slot {s.get('slot')} active {s.get('active')} {s.get('why_inactive') or ''}{'' if same else ' DIFFERS from the host'}")
+        print(f"   hands {json.dumps(s.get('hands'))} kingdom {json.dumps(s.get('kingdom'))}")
+        print(f"   screens {screens} front {s.get('front')} vote {json.dumps(s.get('vote'))} answers {json.dumps((s.get('table') or {}).get('answers'))}")
+    return 1 if bad else 0
+
+
 def steed_rows(i):
     """slot -> (pack/key or the vanilla type, net id) as instance i shows it."""
     co = cmd(i, {"cmd": "content.packs"}).get("co_op", {})
@@ -473,6 +490,8 @@ def main():
         while time.time() < end and steeds(int(a[1]), quiet=True):
             time.sleep(0.5)
         return steeds(int(a[1]))
+    if a[0] == "coinfall":
+        return coinfall(int(a[1]))
     if a[0] == "grant":
         return grant(int(a[1]), a[2], int(a[3]))
     if a[0] == "twopc-play":
