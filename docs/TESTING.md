@@ -67,6 +67,7 @@ Agent note: a launch from a tool shell can hold that tool call open until the de
 - **Memory floor.** It starts instances one at a time, each only after the previous one reached the menu. Before each start it checks that free RAM will stay above `--min-free-gb` (default 12) after about 2 GB more.
 - **Audio watched.** It reads each instance's Windows audio session peak once a second. If the peak goes over 0.01 it mutes that session, and it unmutes before the kill, because Windows remembers per-app mute by exe path.
 - **Kills only its own processes.** Instances are killed by PID plus process creation time, together with their own child processes (crash handler). Untracked game processes are reported, never killed.
+- **One owner per run.** `<run>/owner` names the tree whose `kmp-rig` launched it. `cmd`, `shot`, `kill`, the MCP tools and `drive.py` from any other tree answer `REFUSED` (exit 4); `status` and `logs` only read and always work. `KMP_RIG_OWNER` sets the name by hand. Send ctl requests through these tools, not through your own socket code, or the check is skipped.
 - **Auto-stop.** The run stops on `kmp-rig kill`, when the TTL runs out (default 900 s), or when every instance has exited.
 
 Run folders are `%LOCALAPPDATA%\kingdom-multiplayer\rig\run-<unix time>\`. Each holds `rig.log`, `state.txt`, `measure.txt`, `before.txt`, `isolation.txt`, `dll.txt`, `steam-version-dll.txt`, `noio-registry.reg`, and `i<k>\` with `Player.log` and `home\logs\kmp.log`. `rig\current` names the latest run.

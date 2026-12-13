@@ -623,6 +623,7 @@ fn supervise(o: &LaunchOpts, run: &Path) -> i32 {
             return 3;
         }
     };
+    let _ = std::fs::write(run.join("owner"), my_owner());
     let _ = state::set_current(run);
     log.say(&format!("rig mutex taken; run {}", run.display()));
     if !restore_registry(&log) {
@@ -1003,6 +1004,38 @@ fn load_current() -> Option<State> {
     State::load(&run)
 }
 
+/// The tree this rig (or drive.py, which computes the same text) works for: `KMP_RIG_OWNER`, else the
+/// repo or worktree the exe was built in, else the exe's folder.
+fn owner_of(exe: &Path) -> String {
+    let dir = exe.ancestors().skip(1).find(|d| d.join("Cargo.toml").is_file() && d.join("crates").is_dir()).or(exe.parent()).unwrap_or(exe);
+    dir.to_string_lossy().trim_start_matches("\\\\?\\").replace('\\', "/").trim_end_matches('/').to_ascii_lowercase()
+}
+
+fn my_owner() -> String {
+    match std::env::var("KMP_RIG_OWNER") {
+        Ok(o) if !o.trim().is_empty() => o.trim().to_string(),
+        _ => owner_of(&std::env::current_exe().unwrap_or_default()),
+    }
+}
+
+/// None = this caller may control the run; else why not. A run without an owner file is anyone's.
+fn foreign(run: &Path, me: &str) -> Option<String> {
+    let o = std::fs::read_to_string(run.join("owner")).ok()?;
+    let o = o.trim();
+    (!o.is_empty() && o != me).then(|| format!("REFUSED: {} belongs to {o}, not to {me}. It is another agent's game: wait for it to end.", run.display()))
+}
+
+/// The current run, for commands that change it: only its owner's. Exits with code 4 otherwise
+/// (two agents once drove one run, and neither result could be used, 2026-12-12).
+fn load_own() -> Option<State> {
+    let st = load_current()?;
+    if let Some(why) = foreign(&st.run_dir, &my_owner()) {
+        eprintln!("{why}");
+        std::process::exit(4);
+    }
+    Some(st)
+}
+
 fn print_status(st: &State) {
     println!("run {} phase {}: {}", st.run_dir.display(), st.phase, st.message);
     let sup_alive = sys::alive(st.supervisor_pid, st.supervisor_ctime);
@@ -1037,7 +1070,7 @@ fn cmd_cmd(args: &[String]) -> i32 {
         eprintln!("usage: kmp-rig cmd <i> <json>");
         return 2;
     };
-    let Some(st) = load_current() else {
+    let Some(st) = load_own() else {
         eprintln!("no rig run recorded");
         return 1;
     };
@@ -1062,7 +1095,7 @@ fn cmd_shot(args: &[String]) -> i32 {
         eprintln!("usage: kmp-rig shot <i>");
         return 2;
     };
-    let Some(st) = load_current() else {
+    let Some(st) = load_own() else {
         eprintln!("no rig run recorded");
         return 1;
     };
@@ -1114,7 +1147,7 @@ fn cmd_logs(args: &[String]) -> i32 {
 }
 
 fn cmd_kill() -> i32 {
-    let Some(mut st) = load_current() else {
+    let Some(mut st) = load_own() else {
         println!("no rig run recorded");
         return 0;
     };
@@ -1166,6 +1199,23 @@ mod tests {
         assert_eq!(b, root.join("run-1797073995-2"));
         assert_eq!(c, root.join("run-1797073995-3"));
         assert!(a.is_dir() && b.is_dir() && c.is_dir());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_run_is_controlled_only_by_its_owner() {
+        let root = std::env::temp_dir().join(format!("kmp-rig-owner-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let tree = root.join("Tree");
+        std::fs::create_dir_all(tree.join("crates")).unwrap();
+        std::fs::create_dir_all(tree.join("target/release")).unwrap();
+        std::fs::write(tree.join("Cargo.toml"), "").unwrap();
+        let me = owner_of(&tree.join("target").join("release").join("kmp-rig.exe"));
+        assert!(me.ends_with("/tree") && !me.contains('\\'), "{me}");
+        assert_eq!(foreign(&root, &me), None);
+        std::fs::write(root.join("owner"), &me).unwrap();
+        assert_eq!(foreign(&root, &me), None);
+        assert!(foreign(&root, "c:/other").unwrap().starts_with("REFUSED"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

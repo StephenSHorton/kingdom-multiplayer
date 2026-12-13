@@ -46,7 +46,26 @@ def run_dir():
         return f.read().strip()
 
 
+def owner():
+    """The same text kmp-rig writes into <run>/owner (main.rs owner_of)."""
+    o = os.environ.get("KMP_RIG_OWNER", "").strip()
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    return o or root.replace("\\", "/").rstrip("/").lower()
+
+
+def check_owner():
+    try:
+        with open(os.path.join(run_dir(), "owner"), encoding="utf-8") as f:
+            o = f.read().strip()
+    except FileNotFoundError:
+        return
+    if o and o != owner():
+        print(f"REFUSED: {run_dir()} belongs to {o}, not to {owner()}. It is another agent's game: wait for it to end.")
+        sys.exit(4)
+
+
 def cmd(i, obj, timeout=30):
+    check_owner()
     with socket.create_connection(("127.0.0.1", BASE_PORT + i), timeout=timeout) as s:
         s.sendall((json.dumps(obj) + "\n").encode())
         buf = b""

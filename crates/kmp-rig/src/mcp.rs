@@ -76,7 +76,7 @@ fn run_self(args: &[String], wait: bool) -> Result<String, String> {
 
 impl Backend for RealBackend {
     fn state(&self) -> Option<State> {
-        crate::load_current()
+        crate::load_current().filter(|st| crate::foreign(&st.run_dir, &crate::my_owner()).is_none())
     }
     fn alive(&self, pid: u32, ctime: u64) -> bool {
         crate::sys::alive(pid, ctime)
