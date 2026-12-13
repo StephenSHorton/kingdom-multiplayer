@@ -50,10 +50,18 @@ function Get-LocalPort([string]$TomlText) {
     return $port
 }
 
-function New-SecondToml([int]$Port) {
+# Everything from the first [section] of a kmp.toml text on: the second copy must run the same mods
+# with the same settings as the first, or the join is refused ("mods differ").
+function Get-TomlSections([string]$TomlText) {
+    $m = [regex]::Match($TomlText, '(?m)^[ \t]*\[')
+    if (-not $m.Success) { return '' }
+    return "`r`n" + $TomlText.Substring($m.Index).TrimEnd() + "`r`n"
+}
+
+function New-SecondToml([int]$Port, [string]$Sections = '') {
     return "# Written by second-copy.ps1 for the second game copy on this PC. Rewritten on every start.`r`n" +
         "enabled = true`r`nmute_audio = false`r`ntick_hooks = false`r`nctl_port = 0`r`ncoop_hooks = true`r`n" +
-        "# The first copy on this PC listens here while it hosts or is joined.`r`nlocal_port = $Port`r`n"
+        "# The first copy on this PC listens here while it hosts or is joined.`r`nlocal_port = $Port`r`n" + $Sections
 }
 
 # The game's window values (Unity "Screenmanager*") under $Key: name -> @{ value; kind }.
@@ -106,7 +114,12 @@ if ($full -ieq [System.IO.Path]::GetFullPath($mainHome).TrimEnd('\')) { throw "T
 if ($full -match '\\LocalLow\\' -or $full -match '\\noio(\\|$)') { throw "$full is inside the game's real save tree." }
 $mainToml = Join-Path $mainHome 'kmp.toml'
 $port = $DefaultLocalPort
-if (Test-Path -LiteralPath $mainToml) { $port = Get-LocalPort (Get-Content -Raw -LiteralPath $mainToml) }
+$sections = ''
+if (Test-Path -LiteralPath $mainToml) {
+    $mainText = Get-Content -Raw -LiteralPath $mainToml
+    $port = Get-LocalPort $mainText
+    $sections = Get-TomlSections $mainText
+}
 if ($port -le 0 -or $port -gt 65535) { throw "local_port = $port in ${mainToml}: second copies are off. Set local_port = $DefaultLocalPort (or another free port) and start the first copy again." }
 
 $exe = Join-Path $game $ExeName
@@ -119,7 +132,7 @@ $profileDir = Join-Path $env:LOCALAPPDATA 'kingdom-multiplayer\profiles\second'
 if ($DryRun) {
     [ordered]@{
         exe = $exe; workdir = $game; args = $gameArgs; env = $envSet; env_removed = $envRemove
-        home = $SecondHome; toml = (New-SecondToml $port); local_port = $port; saves = $profileDir; registry_key = $RegistryKey
+        home = $SecondHome; toml = (New-SecondToml $port $sections); local_port = $port; saves = $profileDir; registry_key = $RegistryKey
     } | ConvertTo-Json -Depth 4
     exit 0
 }
@@ -134,7 +147,7 @@ try {
         Write-Warn2 "The first copy is not running. Start it and host or join; this copy joins it on 127.0.0.1:$port once both are in a game."
     }
     New-Item -ItemType Directory -Force -Path $SecondHome | Out-Null
-    Write-Utf8NoBom (Join-Path $SecondHome 'kmp.toml') (New-SecondToml $port)
+    Write-Utf8NoBom (Join-Path $SecondHome 'kmp.toml') (New-SecondToml $port $sections)
     $saved = Save-WindowPrefs $RegistryKey
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo

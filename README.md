@@ -61,11 +61,21 @@ What the installer does (`tools\install.ps1`):
   `tools\install.ps1 -Force`, which backs it up to `version.dll.kmp-backup-<timestamp>`
   (the uninstaller puts it back). An older kingdom-multiplayer `version.dll` is simply replaced;
 - copies `version.dll` into the game folder;
-- writes a default `%LOCALAPPDATA%\kingdom-multiplayer\kmp.toml` only if you have none;
+- copies the content packs of the release (extra steeds) into
+  `%LOCALAPPDATA%\kingdom-multiplayer\packs`. Packs of your own there, and one you changed, are left
+  alone;
+- writes a default `%LOCALAPPDATA%\kingdom-multiplayer\kmp.toml` if you have none. If you changed
+  yours, every line stays, only settings it does not have yet are added (at their defaults), and your
+  old file is kept next to it as `kmp.toml.backup-<timestamp>`;
 - records every file it wrote (with its sha256) and every backup in
   `<game>\kingdom-multiplayer.install.json`.
 
 `tools\install.ps1 -DryRun` prints what it would do and writes nothing.
+
+**Test versions** have `-test<n>` in the zip name, in the installer's window and in the version that
+"Can't join" messages show. Everyone in a session needs the same zip. What is new in one, how to turn
+it on and how to go back is in [`docs/TEST-VERSION.md`](docs/TEST-VERSION.md) (`TEST-VERSION.md` in
+the zip).
 
 It never changes the game's own files or your saves. Steam "Verify integrity of game files" does not
 remove `version.dll`; use the uninstaller.
@@ -77,7 +87,9 @@ Double-click `Uninstall.bat` (`tools\uninstall.ps1`). It:
 - deletes only the files the installer recorded, and only if they are unchanged (a file that changed
   since install is left alone with a warning; `-Force` removes it anyway);
 - restores a backed-up `version.dll` from another mod;
-- removes `kmp.toml` only if you never edited it;
+- removes `kmp.toml` only if you never edited it; one the installer only added settings to is put
+  back as it was;
+- removes the content packs it installed, but not one you changed and none of your own;
 - with `-RemoveUserData`, also deletes the whole `%LOCALAPPDATA%\kingdom-multiplayer` folder (config,
   logs, and on a developer PC the test rig's profiles and runs).
 
@@ -135,8 +147,19 @@ and `[difficulty]` matter in a session.
 | `log_max_kb` | `4096` | Rotate `logs\kmp.log` at this size (keeps 3). |
 | `mute_audio` | `false` | Mutes the game. For the test rig. |
 | `tick_hooks` | `false` | Loader self-test: logs per-second Update counters. |
-| `ctl_port` | `0` | Localhost control channel for the test rig (127.0.0.1 only, 0 = off). |
+| `ctl_port` | `0` | Localhost control channel for the test rig and debug commands (127.0.0.1 only, 0 = off). |
+| `local_port` | `47390` | Where a second copy on this PC joins the first (127.0.0.1 only, 0 = off). |
+| `[mods] coinfall` | `false` | Coinfall, the draft-a-writ mode. Turns the threat director on too. Also needs `[coinfall] opt_in_new = true`. |
+| `[mods] director` | not set (off) | `true`: the threat director without Coinfall. Also needs `[director] opt_in_new = true`. |
+| `[mods] <mod>` | on | `false` turns another mod off: `counter`, `offscreen`, `content` (pack steeds), `riders`. In co-op everyone needs the same mods on. |
+| `[coinfall] opt_in_new` | `false` | `true`: campaigns you start from now on play with Coinfall. Older ones stay as they are. |
+| `[coinfall] step` | `0` | 0-5: draft prices and odds when the director is not running. |
+| `[director] opt_in_new` | `false` | `true`: campaigns you start from now on play with the director. |
+| `[director] tier` | `0` | 0 (Dusk) to 5 (Last Light): how hard; fixed for a campaign once it has started with the director. |
 | `[counter] enabled` | `true` | The villager counter: press **Tab** to show it in the middle of the view, Tab again to hide it. |
+| `[offscreen] enabled` | `true` | Co-op: a small portrait at the screen edge for every player who is off screen. |
+| `[offscreen] distance` | `"digits"` | The distance under it: `"digits"`, `"arrow"` or `"off"`; nothing within `near` (24) world units. |
+| `[offscreen] dim` | `"palette"` | The portrait's look: `"palette"`, `"dither"` or `"none"`. |
 | `[rules] any_crown_loss` | `true` | The run is lost when any player's crown is lost (`false`: vanilla, lost only when every crown is). |
 | `[rules] all_aboard` | `true` | The boat sails only when every player is at the sail point. |
 | `[rules] extras_host_only` | `true` | Only the host can free the dog (`false`: player 2 keeps vanilla's dog; players 3+ never get one). Steeds are never limited. |
@@ -212,7 +235,7 @@ The mod never patches game files and finds everything it uses by name when the g
 
 ## Building from source
 
-Requirements: Windows, Rust (stable, `x86_64-pc-windows-msvc`), Python 3, PowerShell 5.1+.
+Requirements: Windows, Rust (stable, `x86_64-pc-windows-msvc`), Python 3 with Pillow, PowerShell 5.1+.
 
 Peers must run the exact same build: a dll you build yourself has its own build id and cannot join
 (or host) players who run the release zip, only others with the same dll.
@@ -224,7 +247,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\build.ps1 build --rele
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\install.ps1
 # player release zip in dist\ (builds, runs every check and test; publishes nothing)
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\release.ps1
+# the same as test version 1 (dist\kingdom-multiplayer-<version>-test1.zip)
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\release.ps1 -Test 1
 ```
+
+`install.ps1` from the repo installs no content packs: the repo holds their specs, and their sprites
+are drawn when a release is built (Python with Pillow).
 
 `tools\build.ps1` is the only supported way to run cargo here: it serialises builds machine-wide and
 runs them at low priority with 4 jobs.

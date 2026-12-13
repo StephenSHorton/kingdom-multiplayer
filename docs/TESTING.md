@@ -14,6 +14,15 @@ kmp-rig launch --count 2 --dll <your folder>\version.dll
 - Run `kmp-rig.exe` from a copy, for example `%LOCALAPPDATA%\kingdom-multiplayer\rigbin\`, so a running rig does not lock `target\release` for the next build.
 - Use only a rig built with the mirror (below). Older rig copies (`final-rc`, `gaps`, `m7-steam`, `repin-27314101`, `rigbin-m5`, `rigbin-m6`, `soak\*\bin`) run the game from the Steam folder and, with `--dll`, overwrite its `version.dll`, which is the player's installed release. Never run them with `--dll`.
 
+### Testing a release zip
+
+`tools\release.ps1 -Test <n>` builds `dist\kingdom-multiplayer-<version>-test<n>.zip` and checks it (`tools\check_release.py`). To run exactly what a player gets, without touching the Steam folder or your own settings:
+
+1. Unzip it into a scratch folder. Make a scratch game folder that holds an empty `KingdomTwoCrowns.exe`.
+2. `tools\install.ps1 -GameDir <scratch game> -HomeDir <scratch home>` from the unzipped folder.
+3. `kmp-rig launch --dll <copy of the scratch game's version.dll> --seed-home <scratch home> ...`: every instance gets the installed packs in its own `home\packs`. The rig writes its own muted `kmp.toml`; do not pass the installed one with `--extra-toml`, it would undo the rig's settings.
+4. `status` shows `build.loader_release` (`<version>-test<n>`) and `loader_full`; `content.packs` shows the packs with their hash and every steed entry.
+
 ## The rig's own game folder (mirror)
 
 Rig runs never start the game from the Steam folder. The supervisor keeps its own mirror at `%LOCALAPPDATA%\kingdom-multiplayer\rig-game\` and starts every instance from there (exe path and working folder). The Steam folder is only read: `GameAssembly.dll` for the build check, and the game files to mirror. Its `version.dll` (Stephen's installed release, for example 0.1.0) stays as it is during and after rig runs.

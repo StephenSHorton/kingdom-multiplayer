@@ -43,3 +43,44 @@ wave_per_extra_player = 0.25
 boss_per_extra_player = 0.15
 stealer_per_extra_player = 0.0
 max_multiplier = 2.0
+
+[counter]
+# Villager counter: unit icons with their numbers. Tab shows it, Tab again hides it.
+enabled = true
+
+[offscreen]
+# Co-op: a small portrait at the screen edge for every player who is off screen.
+enabled = true
+# Distance under the portrait: "digits" (world units), "arrow" (longer arrow = farther) or "off".
+distance = "digits"
+# Portrait look: "palette" (darker colours), "dither" (50% checkerboard) or "none".
+dim = "palette"
+# No distance shown within this many world units.
+near = 24
+
+[mods]
+# Mods that are off until you turn them on. In co-op everyone needs the same ones on.
+# Coinfall: draft a writ (an upgrade) after landings, blood moons and fallen portals.
+# It also needs opt_in_new = true under [coinfall]. It turns the threat director on too.
+coinfall = false
+# The threat director (waves that answer to how strong you are) without Coinfall: take the # off.
+# It also needs opt_in_new = true under [director].
+# director = true
+# To turn any other mod off, name it here: counter, offscreen, content (pack steeds), riders.
+# counter = false
+
+[coinfall]
+# Settings for Coinfall; they count only with coinfall = true under [mods].
+enabled = true
+# true: every campaign you START from now on plays with Coinfall. Campaigns you already have stay as they are.
+opt_in_new = false
+# 0 Dusk .. 5 Last Light: draft prices and odds when the threat director is not running.
+step = 0
+
+[director]
+# Settings for the threat director; they count only when it is on.
+enabled = true
+# true: every campaign you START from now on plays with the director.
+opt_in_new = false
+# 0 Dusk .. 5 Last Light; fixed for a campaign once it has started with the director.
+tier = 0

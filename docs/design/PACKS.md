@@ -19,8 +19,10 @@ Two forms of the same pack:
 | Form | Where | Holds |
 |---|---|---|
 | **Source** (in git) | `packs/<id>/` | `mod.toml`, `content/*.toml`, `src/*.toml` (Mint spec sources, our own art as text). No PNGs (decision 22; `.gitignore` has `packs/**/*.png` and `packs/**/sprites/`) |
-| **Exported / installed** | `%LOCALAPPDATA%/kingdom-multiplayer/mods/<id>/` (ECOSYSTEM 2.7) | the same files plus `sprites/*.png` rendered by Mint's `pack_export` (S8) |
+| **Exported / installed** | `%LOCALAPPDATA%/kingdom-multiplayer/packs/<id>/` | the same files plus `sprites/*.png`, rendered by `tools/render_packs.py` (with `tools/art/gen_art.py`) when a release is built; Mint's `pack_export` (S8) later |
 
+- **In a release:** every folder under `packs/` goes into the zip. `render_packs.py` copies the text files byte for byte, draws each sheet twice in two processes and refuses a sheet that differs, then runs `validate_packs.py --strict`; `check_release.py` draws every sheet again from the spec inside the zip and refuses a missing, stale or extra PNG. The bytes of a sheet depend on the Pillow build that wrote it, so two PCs may build zips with different pack hashes; every copy of one zip has the same.
+- **Installing:** `tools/install.ps1` puts each pack into `<mod home>/packs/<id>/` and records every file with its sha256. An update replaces a pack whole, so no old file is left in it. A pack folder that was there before, or that the player changed, is never written, replaced or deleted.
 - Only `mod.toml`, `content/`, `src/`, `sprites/` and an optional `README.md` may sit at the top level.
 - `content/` holds one `.toml` file per entry, and the file name equals the entry's `key`.
 - `src/` holds only `.toml` specs, each named by its `[asset] id`.

@@ -19,6 +19,20 @@ function Write-Bytes([string]$Path, [string]$Text) {
     [System.IO.File]::WriteAllBytes($Path, [System.Text.Encoding]::ASCII.GetBytes($Text))
 }
 
+# A content pack folder as a release carries it.
+function New-Pack([string]$Dir, [string]$Body = 'v1') {
+    Write-Bytes (Join-Path $Dir 'mod.toml') "id = `"test`" # $Body"
+    Write-Bytes (Join-Path $Dir 'content\a.toml') "a $Body"
+    Write-Bytes (Join-Path $Dir 'sprites\a.png') "png $Body"
+}
+
+# The kmp.toml the 0.1.3 installer wrote (the default file up to [difficulty], without local_port).
+function Get-OldDefault {
+    $t = [System.IO.File]::ReadAllText((Join-Path $tools 'kmp.default.toml'))
+    $t = $t.Substring(0, $t.IndexOf('[counter]')).TrimEnd() + "`r`n"
+    return [regex]::Replace($t, '(?s)# A second game copy.*?local_port = \d+\r\n', '')
+}
+
 # Fresh fake world: steam root with a second library holding the game, a mod home, our dll.
 function New-World([string]$name) {
     $w = Join-Path $base $name
@@ -128,13 +142,13 @@ try {
     $r = Uninstall $w
     Check 'adopt: uninstall leaves no version.dll' ($r.code -eq 0 -and -not (Test-Path (Join-Path $w.game 'version.dll'))) $r.out
 
-    # 6. pre-existing kmp.toml untouched and kept; an edited one is kept too
+    # 6. the player's own kmp.toml keeps its lines and comes back on uninstall; an edited one is kept too
     $w = New-World 'toml'
     Write-Bytes (Join-Path $w.home 'kmp.toml') "tick_hooks = false`r`n# user's own`r`n"
     $before = Get-Tree @($w.home)
     $r = Install $w
     Check 'toml: install exit 0' ($r.code -eq 0) $r.out
-    Check 'toml: existing kmp.toml untouched' (Same-Tree $before (Get-Tree @($w.home)))
+    Check 'toml: the player''s lines are kept' ([System.IO.File]::ReadAllText((Join-Path $w.home 'kmp.toml')).StartsWith("tick_hooks = false`r`n") -and [System.IO.File]::ReadAllText((Join-Path $w.home 'kmp.toml')).Contains("# user's own"))
     $r = Uninstall $w
     Check 'toml: survives uninstall' ($r.code -eq 0 -and (Same-Tree $before (Get-Tree @($w.home)))) $r.out
     $w = New-World 'toml-edited'
@@ -142,6 +156,104 @@ try {
     Add-Content -LiteralPath (Join-Path $w.home 'kmp.toml') -Value 'mute_audio = true'
     $r = Uninstall $w
     Check 'toml: edited default kept on uninstall' ($r.code -eq 0 -and (Test-Path (Join-Path $w.home 'kmp.toml'))) $r.out
+
+    # 6b. upgrade from a 0.1.3 kmp.toml the player changed: every line stays, missing settings are added
+    $w = New-World 'toml-old'
+    $old = (Get-OldDefault).Replace('max_players = 8', 'max_players = 5   # us five').Replace('all_aboard = true', 'all_aboard = false')
+    Check 'old toml: the fixture lacks the new keys' ($old -notmatch 'local_port|\[mods\]|\[counter\]' -and $old -match 'max_multiplier')
+    $tomlPath = Join-Path $w.home 'kmp.toml'
+    Write-Bytes $tomlPath $old
+    $r = Install $w
+    $new = [System.IO.File]::ReadAllText($tomlPath)
+    Check 'old toml: install exit 0' ($r.code -eq 0) $r.out
+    $want = @($old -split "`r`n" | Where-Object { $_ }); $i = 0
+    foreach ($l in ($new -split "`r`n")) { if ($i -lt $want.Count -and $l -ceq $want[$i]) { $i++ } }
+    Check 'old toml: every line of the player is still there, in order' ($i -eq $want.Count) "$i of $($want.Count)"
+    Check 'old toml: every section once' (@('rules', 'difficulty', 'counter', 'offscreen', 'mods', 'coinfall', 'director' | Where-Object { [regex]::Matches($new, "(?m)^\[$_\]").Count -ne 1 }).Count -eq 0) $new
+    Check 'old toml: local_port is above the first section' ($new.IndexOf('local_port = 47390') -gt 0 -and $new.IndexOf('local_port = 47390') -lt $new.IndexOf('[rules]'))
+    Check 'old toml: coinfall is there and off' ($new -match '(?s)\[mods\].*\ncoinfall = false')
+    $bk = @(Get-ChildItem $w.home -Filter 'kmp.toml.backup-*')
+    Check 'old toml: one backup, byte-identical' ($bk.Count -eq 1 -and [System.IO.File]::ReadAllText($bk[0].FullName) -ceq $old)
+    $r = Install $w
+    Check 'old toml: a second install changes nothing' ([System.IO.File]::ReadAllText($tomlPath) -ceq $new -and @(Get-ChildItem $w.home -Filter 'kmp.toml.backup-*').Count -eq 1) $r.out
+    $r = Uninstall $w
+    Check 'old toml: uninstall puts the old file back' ($r.code -eq 0 -and [System.IO.File]::ReadAllText($tomlPath) -ceq $old -and @(Get-ChildItem $w.home -Force).Count -eq 1) $r.out
+    $null = Install $w
+    [System.IO.File]::WriteAllText($tomlPath, [System.IO.File]::ReadAllText($tomlPath).Replace('coinfall = false', 'coinfall = true'))
+    $r = Install $w
+    Check 'old toml: coinfall = true survives an update' ([System.IO.File]::ReadAllText($tomlPath) -match '\ncoinfall = true') $r.out
+    $r = Uninstall $w
+    Check 'old toml: edited after the install: kept on uninstall' ($r.code -eq 0 -and [System.IO.File]::ReadAllText($tomlPath) -match '\ncoinfall = true') $r.out
+
+    # 6c. the same with an untouched 0.1.3 default we recorded: replaced by the new default file
+    $w = New-World 'toml-ours'
+    $tomlPath = Join-Path $w.home 'kmp.toml'
+    Write-Bytes $tomlPath (Get-OldDefault)
+    Write-Bytes (Join-Path $w.game 'version.dll') 'MZ kingdom-multiplayer 0.1.3'
+    $rec = @{ installed_at = 'x'; version = '0.1.3'; home_dir = $w.home; home_created = $true; backups = @(); files = @(
+        @{ root = 'game'; rel = 'version.dll'; sha256 = (Get-FileHash (Join-Path $w.game 'version.dll')).Hash.ToLowerInvariant() },
+        @{ root = 'home'; rel = 'kmp.toml'; sha256 = (Get-FileHash $tomlPath).Hash.ToLowerInvariant() }) }
+    [System.IO.File]::WriteAllText((Join-Path $w.game 'kingdom-multiplayer.install.json'), ($rec | ConvertTo-Json -Depth 5))
+    $r = Install $w
+    Check 'toml ours: replaced by the new default' ($r.code -eq 0 -and (Get-FileHash $tomlPath).Hash -eq (Get-FileHash (Join-Path $tools 'kmp.default.toml')).Hash) $r.out
+    Check 'toml ours: no backup file' (@(Get-ChildItem $w.home -Filter 'kmp.toml.backup-*').Count -eq 0)
+    $r = Uninstall $w
+    Check 'toml ours: home gone after uninstall' ($r.code -eq 0 -and -not (Test-Path $w.home)) $r.out
+
+    # 6d. odd files: LF line ends, a key only in a comment, an unknown section, an accent in ANSI
+    $w = New-World 'toml-odd'
+    $tomlPath = Join-Path $w.home 'kmp.toml'
+    New-Item -ItemType Directory -Force -Path $w.home | Out-Null
+    $odd = [System.Text.Encoding]::GetEncoding(28591).GetBytes("# caf$([char]0xE9)`nenabled = true`n[mods]`ndirector = true`n`n[mine]`nx = 1")
+    [System.IO.File]::WriteAllBytes($tomlPath, $odd)
+    $r = Install $w
+    $t = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($tomlPath))
+    Check 'odd toml: LF kept, accent byte kept' ($r.code -eq 0 -and -not $t.Contains("`r") -and $t.StartsWith("# caf$([char]0xE9)`nenabled = true`n")) $r.out
+    Check 'odd toml: coinfall joins the [mods] that is there' ($t -match '(?s)\[mods\]\ndirector = true\n#.*?\ncoinfall = false\n\n\[mine\]\nx = 1\n' -and [regex]::Matches($t, '(?m)^\[mods\]').Count -eq 1) $t
+
+    # 6e. content packs
+    $w = New-World 'packs'
+    $packs = Join-Path $w.root 'packs'
+    New-Pack (Join-Path $packs 'steeds-test')
+    $mine = Join-Path $w.home 'packs\my-own'
+    New-Pack $mine 'mine'
+    Write-Bytes (Join-Path $w.home 'kmp.toml') ([System.IO.File]::ReadAllText((Join-Path $tools 'kmp.default.toml')))
+    $before = Get-Tree @($w.home, $w.game)
+    $inst = Join-Path $w.home 'packs\steeds-test'
+    $pa = @('-PacksDir', $packs)
+    $r = Install $w ($pa + '-DryRun')
+    Check 'packs: dry run writes nothing and names the pack' ((Same-Tree $before (Get-Tree @($w.home, $w.game))) -and $r.out -match 'pack steeds-test: install') $r.out
+    $r = Install $w $pa
+    Check 'packs: installed as shipped' ($r.code -eq 0 -and (@(Get-ChildItem $inst -Recurse -File).Count -eq 3) -and [System.IO.File]::ReadAllText((Join-Path $inst 'sprites\a.png')) -eq 'png v1') $r.out
+    Remove-Item (Join-Path $packs 'steeds-test\content\a.toml')
+    New-Pack (Join-Path $packs 'steeds-test') 'v2'
+    Move-Item (Join-Path $packs 'steeds-test\content\a.toml') (Join-Path $packs 'steeds-test\content\b.toml')
+    $r = Install $w $pa
+    Check 'packs: an update replaces the pack and leaves nothing of the old one' ($r.code -eq 0 -and ((Get-ChildItem $inst -Recurse -File | Sort-Object FullName | ForEach-Object { $_.Name }) -join ' ') -eq 'b.toml mod.toml a.png' -and [System.IO.File]::ReadAllText((Join-Path $inst 'sprites\a.png')) -eq 'png v2') $r.out
+    $r = Uninstall $w
+    Check 'packs: uninstall leaves the player''s own pack and config, nothing else' ($r.code -eq 0 -and (Same-Tree $before (Get-Tree @($w.home, $w.game))) -and -not (Test-Path $inst)) $r.out
+    $null = Install $w $pa
+    Write-Bytes (Join-Path $inst 'content\b.toml') 'changed by the player'
+    New-Pack (Join-Path $packs 'steeds-test') 'v3'
+    $edited = Get-Tree @($inst)
+    $r = Install $w $pa
+    Check 'packs: a changed pack stays on update, with a message' ($r.code -eq 0 -and (Same-Tree $edited (Get-Tree @($inst))) -and $r.out -match 'steeds-test.*so it') $r.out
+    $r = Uninstall $w
+    Check 'packs: a changed pack stays on uninstall' ($r.code -eq 0 -and (Same-Tree $edited (Get-Tree @($inst)))) $r.out
+    $w = New-World 'packs-drop'
+    $packs = Join-Path $w.root 'packs'
+    New-Pack (Join-Path $packs 'one'); New-Pack (Join-Path $packs 'two')
+    $null = Install $w @('-PacksDir', $packs)
+    Write-Bytes (Join-Path $w.home 'packs\one\content\extra.toml') 'the player added this'
+    $r = Uninstall $w
+    Check 'packs: a pack with an added file stays whole, the other goes' ($r.code -eq 0 -and @(Get-ChildItem (Join-Path $w.home 'packs\one') -Recurse -File).Count -eq 4 -and -not (Test-Path (Join-Path $w.home 'packs\two'))) $r.out
+    Remove-Item -Recurse -Force $w.home
+    $null = Install $w @('-PacksDir', $packs)
+    Remove-Item -Recurse -Force (Join-Path $packs 'two')
+    $r = Install $w @('-PacksDir', $packs)
+    Check 'packs: a pack the new version lacks is removed' ($r.code -eq 0 -and -not (Test-Path (Join-Path $w.home 'packs\two')) -and (Test-Path (Join-Path $w.home 'packs\one'))) $r.out
+    $r = Uninstall $w
+    Check 'packs: home folder gone after uninstall' ($r.code -eq 0 -and -not (Test-Path $w.home)) $r.out
 
     # 7. game running -> refused (process name injected: this test's own process)
     $w = New-World 'running'

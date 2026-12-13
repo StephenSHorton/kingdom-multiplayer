@@ -71,6 +71,7 @@ try {
     Check 'rig-only env removed' (@($plan.env_removed) -contains 'KMP_TEST_PROFILE' -and @($plan.env_removed) -contains 'KMP_CTL_PORT')
     Check 'local_port read from the main kmp.toml (top level only)' ($plan.local_port -eq 47395) "$($plan.local_port)"
     Check 'second toml: ctl off, no mute, same local_port' ($plan.toml -match 'ctl_port = 0' -and $plan.toml -match 'mute_audio = false' -and $plan.toml -match 'local_port = 47395')
+    Check 'second toml: the mods and settings of the first copy' ($plan.toml -match '(?s)local_port = 47395.*\[rules\].*local_port = 1')
     Check 'saves in profiles\second' ($plan.saves -like '*\kingdom-multiplayer\profiles\second')
     Check 'dry run wrote nothing' (-not (Test-Path -LiteralPath $second) -and (Get-Content -Raw -LiteralPath (Join-Path $w.home 'kmp.toml')) -eq $tomlBefore)
 

@@ -52,6 +52,13 @@ use std::sync::OnceLock;
 use win::*;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// What players see and peers must match, before the build id: the crate version, or for a test
+/// build `<crate version>-test<n>`. tools/release.ps1 -Test sets `KMP_RELEASE_VERSION` for the build
+/// (nothing else does); the code mods keep [`VERSION`].
+pub const RELEASE_VERSION: &str = match option_env!("KMP_RELEASE_VERSION") {
+    Some(v) => v,
+    None => VERSION,
+};
 const HOST_EXE: &str = "KingdomTwoCrowns.exe";
 
 /// True when the MethodInfo layout check passed and every required contract entry resolved by name.
@@ -112,7 +119,7 @@ pub fn build_json() -> json::Json {
         Some((label, gate, sha)) => json::Json::obj().with("label", label.as_str()).with("gate", gate.as_str()).with("game_assembly_sha256", sha.as_str()),
         None => json::Json::obj().with("gate", "pending"),
     };
-    j.with("loader_version", VERSION).with("loader_sha256", SELF_SHA.get().cloned()).with("loader_full", full_version()).with("test_build_stamp", test_build_stamp(testmode::resolved().is_some()))
+    j.with("loader_version", VERSION).with("loader_sha256", SELF_SHA.get().cloned()).with("loader_release", RELEASE_VERSION).with("loader_full", full_version()).with("test_build_stamp", test_build_stamp(testmode::resolved().is_some()))
 }
 
 /// Env `KMP_TEST_BUILD_STAMP`: stands in for the dll's build id in [`full_version`], so a rig run
@@ -127,14 +134,15 @@ fn test_build_stamp(test_profile: bool) -> Option<String> {
     std::env::var(TEST_BUILD_STAMP_ENV).ok().filter(|s| !s.is_empty() && s.len() <= 32 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_'))
 }
 
-/// The loader's full version, `<crate version>-<build id>` (e.g. `0.2.0-3da26f97`): the build id
+/// The loader's full version, `<release version>-<build id>` (e.g. `0.2.0-3da26f97`, a test build
+/// `0.2.0-test1-3da26f97`): the build id
 /// is the first 8 hex digits of this dll's own sha256. It goes in the kmp handshake
 /// (`Hello.mod_version`) and the `kmp_ver` lobby tag, and peers must match it exactly (Stephen
 /// 2026-12-12): every copy of one release zip (or one rig dll) matches, any other build does not.
 /// `None` until the dll has hashed itself (no session starts before; a placeholder would match
 /// another unhashed peer).
 pub fn full_version() -> Option<String> {
-    compose_full_version(VERSION, SELF_SHA.get().map(|s| s.as_str()), test_build_stamp(testmode::resolved().is_some()).as_deref())
+    compose_full_version(RELEASE_VERSION, SELF_SHA.get().map(|s| s.as_str()), test_build_stamp(testmode::resolved().is_some()).as_deref())
 }
 
 fn compose_full_version(version: &str, self_sha: Option<&str>, test_stamp: Option<&str>) -> Option<String> {
@@ -153,6 +161,11 @@ mod full_version_tests {
     fn full_version_is_crate_version_and_dll_build_id() {
         let sha = "3DA26F97aa00bb11cc22dd33ee44ff5566778899aabbccddeeff001122334455";
         assert_eq!(compose_full_version("0.2.0", Some(sha), None).as_deref(), Some("0.2.0-3da26f97"));
+        // A test build says so, and both versions still fit the game's refusal dialog.
+        let t = compose_full_version("0.2.0-test12", Some(sha), None).unwrap();
+        assert_eq!(t, "0.2.0-test12-3da26f97");
+        assert!(kmp_net::steam_lobby::version_message(&t, &t).contains(&t), "versions left out");
+        assert!(RELEASE_VERSION.starts_with(VERSION));
         // Not hashed yet: no version, so no session can start with a placeholder.
         assert_eq!(compose_full_version("0.2.0", None, None), None);
         assert_eq!(compose_full_version("0.2.0", Some("abc"), None), None);
@@ -227,7 +240,7 @@ fn attach(h: HMODULE, missing_exports: usize) {
     log::set_max_bytes((cfg.log_max_kb.max(64) as u64) * 1024);
     log::init();
     info!(
-        "kmp-loader {VERSION} attached: pid={} exe={exe} self={} home={}",
+        "kmp-loader {RELEASE_VERSION} attached: pid={} exe={exe} self={} home={}",
         unsafe { GetCurrentProcessId() },
         module_path(h),
         log::home_dir().display()
@@ -598,7 +611,7 @@ fn hash_gate(ga_path: &str, known_pe: Option<builds::Build>) {
     if let Some(me) = SELF_PATH.get() {
         match builds::sha256_file(std::path::Path::new(me)) {
             Ok(h) => {
-                info!("loader build: kmp-loader {VERSION} sha256 {h}");
+                info!("loader build: kmp-loader {RELEASE_VERSION} sha256 {h}");
                 let _ = SELF_SHA.set(h);
             }
             Err(e) => warn!("loader build hash failed: {e:?}"),

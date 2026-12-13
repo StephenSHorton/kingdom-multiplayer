@@ -104,6 +104,12 @@ impl Default for Config {
     }
 }
 
+/// A `kmp.toml` as a player's editor may have saved it: a UTF-8 byte order mark is dropped, and bytes
+/// that are not UTF-8 (an ANSI save with an accent in a comment) do not lose the whole file.
+fn file_text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b)).into_owned()
+}
+
 pub fn parse(text: &str) -> (BTreeMap<String, Value>, Vec<String>) {
     let mut map = BTreeMap::new();
     let mut errs = Vec::new();
@@ -257,8 +263,14 @@ impl Config {
     /// Loads `<home>/kmp.toml`, writing the default file if it does not exist.
     pub fn load() -> Config {
         let path = crate::log::home_dir().join("kmp.toml");
-        match std::fs::read_to_string(&path) {
-            Ok(t) => Config::from_text(&t),
+        match std::fs::read(&path) {
+            Ok(b) => Config::from_text(&file_text(&b)),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                // Never write over a file that is there but cannot be read (open in an editor).
+                let mut c = Config::from_text(DEFAULT_TEXT);
+                c.warnings.push(format!("cannot read {}: {e}; using the defaults", path.display()));
+                c
+            }
             Err(_) => {
                 let _ = std::fs::create_dir_all(crate::log::home_dir());
                 let _ = std::fs::write(&path, format!("{DEFAULT_TEXT}{}{}{}{}{}", crate::rules::DEFAULT_TEXT, crate::counter::DEFAULT_TEXT, crate::offscreen::DEFAULT_TEXT, crate::director::DEFAULT_TEXT, crate::coinfall::DEFAULT_TEXT));
@@ -278,6 +290,39 @@ mod tests {
         assert!(c.warnings.is_empty(), "{:?}", c.warnings);
         assert!(c.enabled && !c.mute_audio && !c.tick_hooks && c.coop_hooks);
         assert_eq!(c.tick_methods.len(), 3);
+    }
+
+    /// The file Install.bat writes (and adds missing keys from) says what the loader's own defaults
+    /// say, with no debug port, and names every key the loader would write itself (a key may be
+    /// commented out there).
+    #[test]
+    fn the_installers_default_file_matches_the_loader() {
+        let text = include_str!("../../../tools/kmp.default.toml");
+        let c = Config::from_text(text);
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        assert_eq!(c.ctl_port, 0);
+        let (ours, errs) = parse(text);
+        assert!(errs.is_empty(), "{errs:?}");
+        let full = [DEFAULT_TEXT, crate::rules::DEFAULT_TEXT, crate::counter::DEFAULT_TEXT, crate::offscreen::DEFAULT_TEXT, crate::director::DEFAULT_TEXT, crate::coinfall::DEFAULT_TEXT].concat();
+        let (loader, _) = parse(&full);
+        let shown = |k: &str| text.lines().any(|l| l.trim_start().trim_start_matches(['#', ' ']).split_once('=').is_some_and(|(n, _)| n.trim() == k.rsplit('.').next().unwrap()));
+        for (k, v) in &loader {
+            assert!(shown(k), "tools/kmp.default.toml does not mention {k}");
+            assert!(ours.get(k).is_none_or(|o| o == v), "{k}: the installer writes {:?}, the loader {v:?}", ours.get(k));
+        }
+        for k in ours.keys() {
+            assert!(loader.contains_key(k), "{k} is in tools/kmp.default.toml only");
+        }
+        assert!(!c.mod_enabled(crate::coinfall::ID) && !c.mod_enabled(crate::director::ID));
+    }
+
+    #[test]
+    fn a_file_saved_by_notepad_keeps_its_settings() {
+        for b in [&b"\xEF\xBB\xBFenabled = false\r\nmax_players = 4\r\n"[..], b"enabled = false\r\n# caf\xE9\r\nmax_players = 4\r\n"] {
+            let c = Config::from_text(&file_text(b));
+            assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+            assert!(!c.enabled && c.max_players == 4);
+        }
     }
 
     #[test]
