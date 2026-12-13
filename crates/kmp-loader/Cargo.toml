@@ -1,6 +1,6 @@
 [package]
 name = "kmp-loader"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 description = "version.dll proxy loader for kingdom-multiplayer (Kingdom Two Crowns N-player co-op)"
 license = "MIT"
