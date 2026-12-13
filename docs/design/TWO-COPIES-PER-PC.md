@@ -133,6 +133,8 @@ opened as conn 0x8000000n`, `forward: sub-peer k closed (...)`.
   (`Game.PreExitCampaign` enters an unjoinable segment), so a copy that left cannot rejoin. That is
   vanilla behaviour. On the rig, night 1's wave takes idle crowns a few minutes into a fresh
   campaign, and `twopc-play` has to finish before that.
+  A peer that waits 20 s for a closed host is now refused with the reason (lost crown, cave, sail,
+  loading, leaving; `joinable.rs`). The second copy shows it once and goes on trying every 10 s.
 - **Host after repeated joins that end mid-admission (seen once, before OP_GO).** In
   run-1797023825 a forwarded copy timed out during its admission three times in a row. The third
   time, the host's Pk reuse logged `SetLocalSyncState` NullReferenceException. About 10 s later

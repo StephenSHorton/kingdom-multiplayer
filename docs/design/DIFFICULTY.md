@@ -659,6 +659,6 @@ Built in `crates/kmp-loader/src/director.rs` as the `director` mod, inside the l
   - A file whose counters are ahead of the game (a later reign, or the same reign more than 3 nights ahead) is taken as another campaign's: the backstop for a campaign replaced in its slot while the mod was off, on the same day and in the same biome. It is kept as `<key>-prev` (one generation), and this campaign starts over, not opted in unless `opt_in_new` applies.
   - Deleting a campaign in the save-slots menu (`TryDeleteCampaignAsync`) or replacing it (`CreateNewCampaign` into its slot) deletes its files; the director never writes a deleted campaign's file back.
   - A new reign (`CampaignSaveData.reign` going up) restarts the night counter.
-  - State is written at opt-in, at every dawn plan, and with every game save (`GlobalSaveData.SaveAsync` hook in `sidecar.rs`).
+  - State is written at opt-in, at every dawn plan, and with every game save that succeeded (`SaveAsync` and `Save`, `sidecar.rs`). A file of an older reign restarts the night counter at load, the first reign's too (reigns count from 0).
   - A night already planned before a reload gets the product only, never a second plan.
 - **Roll seed**: a dawn dry run seeds the remainder roll with the night it prices (`dry_scope(side, n)`), so the dusk build of the same night rolls the same.
