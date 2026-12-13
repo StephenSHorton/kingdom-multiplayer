@@ -238,16 +238,22 @@ unsafe fn poll_keys(rt: &Runtime) {
     use crate::win::{focused, key_held};
     let tab = key_held(VK_TAB);
     let tab_was = TAB_HELD.swap(tab, Ordering::Relaxed);
-    // Focus first: the same check as before for Tab, and Rewired itself reads no pad then.
+    // Tab: the same focus and modifier check as before.
     let tab_fresh = fresh_press(tab, tab_was, [VK_SHIFT, VK_CONTROL, VK_MENU].iter().any(|k| key_held(*k)), focused());
     let now = crate::win::tick_ms();
     let (mut pad_fresh, mut fake) = (false, false);
     if now.saturating_sub(PAD_READ_MS.load(Ordering::Relaxed)) >= PAD_POLL_MS {
         PAD_READ_MS.store(now, Ordering::Relaxed);
         fake = now < PAD_FAKE_UNTIL.load(Ordering::Relaxed);
-        let pad = fake || cfg().pad_button.element_id().is_some_and(|id| pad_held(rt, id).held);
-        let pad_was = PAD_HELD.swap(pad, Ordering::Relaxed);
-        pad_fresh = fresh_press(pad, pad_was, false, true);
+        if fake || focused() {
+            let pad = fake || cfg().pad_button.element_id().is_some_and(|id| pad_held(rt, id, false).held);
+            let pad_was = PAD_HELD.swap(pad, Ordering::Relaxed);
+            pad_fresh = fresh_press(pad, pad_was, false, true);
+        } else {
+            // Another window has the focus: no read (a press would be dropped anyway), and the
+            // button counts as held, so one still down when the focus comes back is no press.
+            PAD_HELD.store(true, Ordering::Relaxed);
+        }
     }
     if !tab_fresh && !pad_fresh {
         return;
@@ -320,16 +326,20 @@ unsafe fn list_of(rt: &Runtime, list: Ptr, max: usize) -> Option<Vec<Ptr>> {
 /// count. Each pad is read through its gamepad template, so the id means the same button on
 /// every pad Rewired knows; a joystick without that template (a wheel, an unknown device) is
 /// skipped.
-unsafe fn pad_held(rt: &Runtime, element: i32) -> PadRead {
+/// `detail`: also each player's pads with class and hardware name (ctl only, not the 10 ms read).
+unsafe fn pad_held(rt: &Runtime, element: i32, detail: bool) -> PadRead {
     let mut r = PadRead::default();
     let Some(players) = rt.call_static("Rewired_Core.dll", "Rewired", "ReInput", "get_players", &mut []).ok().filter(|p| !p.is_null()) else {
         r.error = Some("ReInput.players unreadable (Rewired not up)".into());
         return r;
     };
-    let Some(tmpl) = rt.class("Assembly-CSharp.dll", "Rewired", "GamepadTemplate").and_then(|k| rt.type_object(k)) else {
-        r.error = Some("Rewired.GamepadTemplate not found".into());
+    // Rewired's own form is `GetTemplate<IGamepadTemplate>()`: the interface first, the class as
+    // a fallback, then a look through `Templates` by class name.
+    let types: Vec<Ptr> = ["IGamepadTemplate", "GamepadTemplate"].iter().filter_map(|n| rt.class("Assembly-CSharp.dll", "Rewired", n).and_then(|k| rt.type_object(k))).collect();
+    if types.is_empty() {
+        r.error = Some("Rewired.IGamepadTemplate / GamepadTemplate not found".into());
         return r;
-    };
+    }
     let int_arg = |m: Ptr| rt.param_type_name(m, 0) == "System.Int32";
     for mut n in 0..2i32 {
         let player = call(rt, players, "GetPlayer", &mut [&mut n as *mut i32 as *mut c_void], int_arg).filter(|p| !p.is_null());
@@ -337,17 +347,25 @@ unsafe fn pad_held(rt: &Runtime, element: i32) -> PadRead {
         let pads = helper.and_then(|h| call(rt, h, "get_Joysticks", &mut [], |_| true)).and_then(|l| list_of(rt, l, 8));
         let mut seen = Vec::new();
         for pad in pads.iter().flatten().copied().filter(|p| !p.is_null()) {
-            let hw = call(rt, pad, "get_hardwareName", &mut [], |_| true).and_then(|s| rt.read_string(s));
-            let t = call(rt, pad, "GetTemplate", &mut [tmpl], |m| rt.param_type_name(m, 0) == "System.Type").filter(|p| !p.is_null());
+            let hw = if detail { call(rt, pad, "get_hardwareName", &mut [], |_| true).and_then(|s| rt.read_string(s)) } else { None };
+            let by_type = types.iter().find_map(|ty| call(rt, pad, "GetTemplate", &mut [*ty], |m| rt.param_type_name(m, 0) == "System.Type").filter(|p| !p.is_null()));
+            let t = by_type.or_else(|| {
+                let all = call(rt, pad, "get_Templates", &mut [], |_| true).and_then(|l| list_of(rt, l, 8))?;
+                all.into_iter().find(|t| !t.is_null() && rt.class_name_of(*t).ends_with("GamepadTemplate"))
+            });
             let mut id = element;
             let el = t.and_then(|t| call(rt, t, "GetElement", &mut [&mut id as *mut i32 as *mut c_void], int_arg)).filter(|p| !p.is_null());
             // The button element implements IControllerTemplateButton explicitly; the same class
             // has an axis `get_value` (a float), so the full name it is.
             let v = el.and_then(|e| call(rt, e, "Rewired.IControllerTemplateButton.get_value", &mut [], |_| true)).and_then(|b| rt.unbox::<u8>(b)).map(|b| b != 0);
             r.held |= v == Some(true);
-            seen.push((rt.class_name_of(pad), hw, t.is_some(), v));
+            if detail {
+                seen.push((rt.class_name_of(pad), hw, t.is_some(), v));
+            }
         }
-        r.players.push((n, pads.as_ref().map(|p| p.len()), seen));
+        if detail {
+            r.players.push((n, pads.as_ref().map(|p| p.len()), seen));
+        }
     }
     r
 }
@@ -369,10 +387,11 @@ unsafe fn pad_json(rt: &Runtime) -> Json {
         .with("Player.controllers", core("Player").and_then(|k| rt.field(k, "controllers")).is_some())
         .with("Controller.GetTemplate(Type)", core("Controller").and_then(|k| find_method(rt, k, "GetTemplate", 1, |m| rt.param_type_name(m, 0) == "System.Type")).is_some())
         .with("ControllerTemplate.GetElement(Int32)", core("ControllerTemplate").and_then(|k| find_method(rt, k, "GetElement", 1, |m| rt.param_type_name(m, 0) == "System.Int32")).is_some())
+        .with("IGamepadTemplate", rt.class("Assembly-CSharp.dll", "Rewired", "IGamepadTemplate").is_some())
         .with("GamepadTemplate", rt.class("Assembly-CSharp.dll", "Rewired", "GamepadTemplate").is_some());
     j.set("names", names);
     if let Some(id) = b.element_id() {
-        let r = pad_held(rt, id);
+        let r = pad_held(rt, id, true);
         let players: Vec<Json> = r
             .players
             .iter()
@@ -1063,6 +1082,8 @@ fn cmd_pad(req: &Json) -> Json {
     let Some(s) = crate::shared() else { return Json::obj().with("ok", false).with("error", "runtime not up") };
     if req.bool("press") == Some(true) {
         PAD_FAKE_ANY_FOCUS.store(req.bool("any_focus") == Some(true), Ordering::Relaxed);
+        // A press starts from a released button (an unfocused window keeps it marked held).
+        PAD_HELD.store(false, Ordering::Relaxed);
         PAD_FAKE_UNTIL.store(crate::win::tick_ms() + 150, Ordering::Relaxed);
     }
     unsafe { pad_json(&s.rt).with("ok", true).with("shown", SHOWN.load(Ordering::Relaxed)) }
