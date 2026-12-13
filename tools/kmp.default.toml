@@ -59,21 +59,23 @@ dim = "palette"
 near = 24
 
 [mods]
-# Mods that are off until you turn them on. In co-op everyone needs the same ones on.
+# Which mods are on. The Mods screen in the game's menu changes these lines for you.
+# In co-op everyone needs the same ones on.
 # Coinfall: draft a writ (an upgrade) after landings, blood moons and fallen portals.
-# It also needs opt_in_new = true under [coinfall]. It turns the threat director on too.
-coinfall = false
+# It plays in campaigns started with opt_in_new = true under [coinfall]. It turns the threat director on too.
+coinfall = true
 # The threat director (waves that answer to how strong you are) without Coinfall: take the # off.
 # It also needs opt_in_new = true under [director].
 # director = true
 # To turn any other mod off, name it here: counter, offscreen, content (pack steeds), riders.
 # counter = false
+# Content packs are turned off by folder name under [packs], e.g. steeds-extra = false.
 
 [coinfall]
 # Settings for Coinfall; they count only with coinfall = true under [mods].
 enabled = true
 # true: every campaign you START from now on plays with Coinfall. Campaigns you already have stay as they are.
-opt_in_new = false
+opt_in_new = true
 
 [director]
 # Settings for the threat director; they count only when it is on.

@@ -32,6 +32,7 @@ pub fn register_builtin() {
     crate::overlay::register_commands();
     crate::players::register_commands();
     crate::sidecar::register_commands();
+    crate::manager::register_commands();
 }
 
 fn ping(_: &Json) -> Json {

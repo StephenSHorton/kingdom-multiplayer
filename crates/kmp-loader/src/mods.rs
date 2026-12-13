@@ -22,9 +22,11 @@ pub const COUNTER: &str = crate::counter::ID;
 pub const DIRECTOR: &str = crate::director::ID;
 
 /// Whether a mod with no `[mods]` entry loads. Every mod is on by default except the threat
-/// director and Coinfall, which change the game's rules and must be asked for.
+/// director on its own; Coinfall is on (Stephen, 2026-12-13: players turn mods off in the mod
+/// manager now) and brings the director with it ([`wanted`]). Coinfall still acts only in a
+/// campaign that opted in (`[coinfall] opt_in_new`, on by default for new campaigns).
 pub fn default_on(id: &str) -> bool {
-    id != DIRECTOR && id != crate::coinfall::ID
+    id != DIRECTOR
 }
 
 /// Whether `[mods]` (`listed`) leaves mod `id` on. Coinfall brings the threat director with it
@@ -540,8 +542,10 @@ mod tests {
         let c = Config::from_text("[mods]\nriders = false\n");
         let specs = specs_of(list());
         let enabled: Vec<bool> = specs.iter().map(|s| c.mod_enabled(s.id)).collect();
-        assert_eq!(enabled, [true, true, false, true, true, true, false, true, false], "the director and Coinfall are off unless listed");
-        let c = Config::from_text("[mods]\ndirector = true\n");
+        assert_eq!(enabled, [true, true, false, true, true, true, true, true, true], "Coinfall is on unless listed, and brings the director");
+        let c = Config::from_text("[mods]\ncoinfall = false\n");
+        assert!(!c.mod_enabled(DIRECTOR) && !c.mod_enabled(crate::coinfall::ID), "the director alone is off unless listed");
+        let c = Config::from_text("[mods]\ndirector = true\ncoinfall = false\n");
         assert!(c.mod_enabled(DIRECTOR) && !c.mod_enabled(crate::coinfall::ID), "the director alone stays possible");
         // Coinfall brings the director, whatever is written for it: every such setup has the same
         // mods on, so the join check sees one list.
@@ -551,6 +555,7 @@ mod tests {
         assert_eq!(on("[mods]\ncoinfall = true\ndirector = false\n"), tied);
         assert_eq!(on("[mods]\ncoinfall = true\ndirector = true\n"), tied);
         assert!(!on("[mods]\ncoinfall = false\n").contains(&DIRECTOR));
+        assert_eq!(on(""), tied, "nothing listed: Coinfall and the director are on");
         let c = Config::from_text("[mods]\nmultiplayer = false\n");
         let mp_disabled = |id: &str| (id == MULTIPLAYER && !c.mod_enabled(id)).then(|| "disabled".to_string());
         assert_eq!(skip_reason(&specs[1], c.mod_enabled(COOP_RULES), mp_disabled).as_deref(), Some("needs multiplayer (disabled)"));

@@ -88,9 +88,9 @@ pub const DEFAULT_TEXT: &str = "\n[mods]\n\
 # The threat director (docs/design/DIFFICULTY.md). Off unless turned on here, and then it acts\n\
 # only in a campaign that opted in (opt_in_new below, or the ctl command director {set:{opt_in:true}}).\n\
 director = false\n\
-# Coinfall, the draft-a-writ mode (docs/design/AUGMENTS.md); settings under [coinfall]. It turns the\n\
-# director on as well, in the same campaigns, whatever is written above.\n\
-coinfall = false\n\
+# Coinfall, the draft-a-writ mode (docs/design/AUGMENTS.md); settings under [coinfall]. On unless\n\
+# false here. It turns the director on as well, in the same campaigns, whatever is written above.\n\
+coinfall = true\n\
 \n[director]\n\
 # Not used in a campaign that plays Coinfall: the director always runs there.\n\
 enabled = true\n\
@@ -2473,12 +2473,14 @@ mod tests {
 
     #[test]
     fn config_text_turns_the_mod_off_by_default() {
-        let c = crate::config::Config::from_text("");
-        assert!(!c.mod_enabled(ID), "no [mods] entry: the director stays off");
+        let c = crate::config::Config::from_text("[mods]\ncoinfall = false\n");
+        assert!(!c.mod_enabled(ID), "no [mods] entry and no Coinfall: the director stays off");
         assert!(c.mod_enabled(crate::mods::COUNTER), "other mods stay on by default");
+        assert!(crate::config::Config::from_text("").mod_enabled(ID), "Coinfall is on by default and brings the director");
         let c = crate::config::Config::from_text(DEFAULT_TEXT);
         assert!(c.warnings.is_empty(), "{:?}", c.warnings);
-        assert!(!c.mod_enabled(ID));
+        assert!(c.mod_enabled(ID) && c.mod_enabled(crate::coinfall::ID), "the default file: Coinfall on, the director with it");
+        assert!(!crate::config::Config::from_text(&DEFAULT_TEXT.replace("coinfall = true", "coinfall = false")).mod_enabled(ID));
         let c = crate::config::Config::from_text("[mods]\ndirector = true\n[director]\nopt_in_new = true\ntier = 2\n");
         assert!(c.mod_enabled(ID));
         assert!(c.director.opt_in_new);
@@ -2507,11 +2509,12 @@ mod tests {
     }
 
     #[test]
-    fn the_whole_default_kmp_toml_parses_clean_with_the_director_off() {
+    fn the_whole_default_kmp_toml_parses_clean_with_the_director_tied_on() {
         let full = format!("{}{}{}{}", crate::config::DEFAULT_TEXT, crate::rules::DEFAULT_TEXT, crate::counter::DEFAULT_TEXT, DEFAULT_TEXT);
         let c = crate::config::Config::from_text(&full);
         assert!(c.warnings.is_empty(), "{:?}", c.warnings);
-        assert!(!c.mod_enabled(ID));
+        assert!(c.mod_enabled(ID), "on through Coinfall (director = false, coinfall = true)");
+        assert_eq!(c.mods.get(ID), Some(&false));
         assert_eq!(c.director, Settings::default());
         for m in [crate::mods::MULTIPLAYER, crate::mods::COOP_RULES, crate::mods::RIDERS, crate::mods::COUNTER] {
             assert!(c.mod_enabled(m), "{m} stays on");

@@ -51,6 +51,9 @@ pub struct Config {
     pub coinfall: crate::coinfall::Settings,
     /// `[mods]`: `<mod id> = true|false` per mod (ECOSYSTEM R4). A mod not listed is on.
     pub mods: BTreeMap<String, bool>,
+    /// `[packs]`: `<pack folder> = false` turns an installed content pack off (the mod manager
+    /// writes it). A pack not listed is on.
+    pub packs: BTreeMap<String, bool>,
     pub warnings: Vec<String>,
 }
 
@@ -99,6 +102,7 @@ impl Default for Config {
             director: crate::director::Settings::default(),
             coinfall: crate::coinfall::Settings::default(),
             mods: BTreeMap::new(),
+            packs: BTreeMap::new(),
             warnings: Vec::new(),
         }
     }
@@ -215,6 +219,9 @@ impl Config {
                 (k, Value::Bool(b)) if k.strip_prefix("mods.").is_some_and(|id| !id.is_empty()) => {
                     c.mods.insert(k[5..].to_string(), *b);
                 }
+                (k, Value::Bool(b)) if k.strip_prefix("packs.").is_some_and(|id| !id.is_empty()) => {
+                    c.packs.insert(k[6..].to_string(), *b);
+                }
                 (k, v) if crate::offscreen::OffscreenConfig::is_key(k) => {
                     if !c.offscreen.apply(k, v) {
                         warnings.push(format!("unknown or mistyped key '{k}'"));
@@ -250,6 +257,11 @@ impl Config {
     /// Whether `[mods]` leaves mod `id` on (the default; Coinfall brings the director with it).
     pub fn mod_enabled(&self, id: &str) -> bool {
         crate::mods::wanted(id, |m| self.mods.get(m).copied())
+    }
+
+    /// Whether `[packs]` leaves content pack `id` (its folder name) on (the default).
+    pub fn pack_enabled(&self, id: &str) -> bool {
+        self.packs.get(id).copied().unwrap_or(true)
     }
 
     /// Effective control port: env `KMP_CTL_PORT` (if a valid port) wins over `ctl_port`.
@@ -313,7 +325,8 @@ mod tests {
         for k in ours.keys() {
             assert!(loader.contains_key(k), "{k} is in tools/kmp.default.toml only");
         }
-        assert!(!c.mod_enabled(crate::coinfall::ID) && !c.mod_enabled(crate::director::ID));
+        assert!(c.mod_enabled(crate::coinfall::ID) && c.mod_enabled(crate::director::ID), "Coinfall on by default, the director with it");
+        assert!(c.coinfall.opt_in_new, "new campaigns play Coinfall");
     }
 
     #[test]
@@ -408,6 +421,14 @@ mod tests {
         assert_eq!(c.mods.get("coop-rules"), Some(&true));
         assert!(Config::from_text("").mods.is_empty(), "default: nothing listed, every mod on");
         assert_eq!(Config::from_text("[mods]\nriders = 0\n").warnings.len(), 1, "a non-bool value warns");
+    }
+
+    #[test]
+    fn packs_section_turns_packs_off_by_folder_name() {
+        let c = Config::from_text("[packs]\nsteeds-extra = false\nother = true\n");
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        assert!(!c.pack_enabled("steeds-extra") && c.pack_enabled("other") && c.pack_enabled("not-listed"));
+        assert_eq!(Config::from_text("[packs]\nsteeds-extra = 0\n").warnings.len(), 1);
     }
 
     /// `true` unless `[mods]` turns the mod off.

@@ -171,7 +171,7 @@ try {
     Check 'old toml: every line of the player is still there, in order' ($i -eq $want.Count) "$i of $($want.Count)"
     Check 'old toml: every section once' (@('rules', 'difficulty', 'counter', 'offscreen', 'mods', 'coinfall', 'director' | Where-Object { [regex]::Matches($new, "(?m)^\[$_\]").Count -ne 1 }).Count -eq 0) $new
     Check 'old toml: local_port is above the first section' ($new.IndexOf('local_port = 47390') -gt 0 -and $new.IndexOf('local_port = 47390') -lt $new.IndexOf('[rules]'))
-    Check 'old toml: coinfall is there and off' ($new -match '(?s)\[mods\].*\ncoinfall = false')
+    Check 'old toml: coinfall is there and on (the default since 12-13)' ($new -match '(?s)\[mods\].*\ncoinfall = true')
     $bk = @(Get-ChildItem $w.home -Filter 'kmp.toml.backup-*')
     Check 'old toml: one backup, byte-identical' ($bk.Count -eq 1 -and [System.IO.File]::ReadAllText($bk[0].FullName) -ceq $old)
     $r = Install $w
@@ -179,11 +179,11 @@ try {
     $r = Uninstall $w
     Check 'old toml: uninstall puts the old file back' ($r.code -eq 0 -and [System.IO.File]::ReadAllText($tomlPath) -ceq $old -and @(Get-ChildItem $w.home -Force).Count -eq 1) $r.out
     $null = Install $w
-    [System.IO.File]::WriteAllText($tomlPath, [System.IO.File]::ReadAllText($tomlPath).Replace('coinfall = false', 'coinfall = true'))
+    [System.IO.File]::WriteAllText($tomlPath, [System.IO.File]::ReadAllText($tomlPath).Replace('coinfall = true', 'coinfall = false'))
     $r = Install $w
-    Check 'old toml: coinfall = true survives an update' ([System.IO.File]::ReadAllText($tomlPath) -match '\ncoinfall = true') $r.out
+    Check 'old toml: coinfall = false survives an update' ([System.IO.File]::ReadAllText($tomlPath) -match '\ncoinfall = false') $r.out
     $r = Uninstall $w
-    Check 'old toml: edited after the install: kept on uninstall' ($r.code -eq 0 -and [System.IO.File]::ReadAllText($tomlPath) -match '\ncoinfall = true') $r.out
+    Check 'old toml: edited after the install: kept on uninstall' ($r.code -eq 0 -and [System.IO.File]::ReadAllText($tomlPath) -match '\ncoinfall = false') $r.out
 
     # 6c. the same with an untouched 0.1.3 default we recorded: replaced by the new default file
     $w = New-World 'toml-ours'
@@ -209,7 +209,7 @@ try {
     $r = Install $w
     $t = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($tomlPath))
     Check 'odd toml: LF kept, accent byte kept' ($r.code -eq 0 -and -not $t.Contains("`r") -and $t.StartsWith("# caf$([char]0xE9)`nenabled = true`n")) $r.out
-    Check 'odd toml: coinfall joins the [mods] that is there' ($t -match '(?s)\[mods\]\ndirector = true\n#.*?\ncoinfall = false\n\n\[mine\]\nx = 1\n' -and [regex]::Matches($t, '(?m)^\[mods\]').Count -eq 1) $t
+    Check 'odd toml: coinfall joins the [mods] that is there' ($t -match '(?s)\[mods\]\ndirector = true\n#.*?\ncoinfall = true\n\n\[mine\]\nx = 1\n' -and [regex]::Matches($t, '(?m)^\[mods\]').Count -eq 1) $t
 
     # 6d2. a byte order mark before a first [section], and keys written as section.key at the top
     $w = New-World 'toml-bom'

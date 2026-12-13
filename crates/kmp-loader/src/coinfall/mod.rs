@@ -1,7 +1,8 @@
 //! Coinfall in the game (docs/design/AUGMENTS.md build steps C3-C9).
 //!
-//! Off by default: `[mods] coinfall = true` loads it, and then it acts only in a campaign that
-//! opted in (`[coinfall] opt_in_new = true` opts in new campaigns at their first day, or the ctl
+//! On by default (Stephen, 2026-12-13; `[mods] coinfall = false` or the mod manager turns it off),
+//! and it acts only in a campaign that opted in (`[coinfall] opt_in_new`, true by default, opts in
+//! new campaigns at their first day; campaigns that already exist stay as they are; or the ctl
 //! command `coinfall {set:{opt_in:true}}`). It brings the threat director with it, in the same
 //! campaigns ([`tie`]); the director's tier is the draft rules' step.
 //!
@@ -35,7 +36,7 @@ mod game;
 mod input;
 mod net;
 mod save;
-mod ui;
+pub(crate) mod ui;
 
 use crate::coop::lock;
 use crate::ctl::{self, Command};
@@ -70,16 +71,17 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { enabled: true, opt_in_new: false }
+        Settings { enabled: true, opt_in_new: true }
     }
 }
 
 pub const DEFAULT_TEXT: &str = "\n[coinfall]\n\
-# Coinfall, the draft-a-writ mode (docs/design/AUGMENTS.md). Loads only with coinfall = true under\n\
+# Coinfall, the draft-a-writ mode (docs/design/AUGMENTS.md). On unless coinfall = false under\n\
 # [mods], and then acts only in a campaign that opted in. In co-op the host's campaign decides.\n\
 # It brings the threat director: the difficulty step of the drafts is [director] tier.\n\
 enabled = true\n\
-opt_in_new = false\n";
+# true: every campaign you START from now on plays Coinfall; campaigns you have stay as they are.\n\
+opt_in_new = true\n";
 
 impl Settings {
     pub fn is_key(k: &str) -> bool {

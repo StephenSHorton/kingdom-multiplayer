@@ -37,6 +37,7 @@ pub mod overlay;
 pub mod png;
 pub mod gun;
 pub mod layer;
+pub mod manager;
 pub mod players;
 pub mod riders;
 pub mod rules;
@@ -44,6 +45,7 @@ pub mod sidecar;
 pub mod steam_session;
 pub mod steeds;
 pub mod testmode;
+pub mod tomledit;
 pub mod win;
 
 use std::ffi::{c_char, c_void};
@@ -450,14 +452,16 @@ fn post_init(via: &str, ret: i32) {
     // whichever mods load, so a create, delete or restart is never missed. Pass-through hooks.
     if layout_ok {
         unsafe { sidecar::install(&shared.rt) };
+        // The mod manager (manager.rs): core, always on, not in the mod list or the handshake.
+        unsafe { manager::install(&shared.rt) };
     }
     let cx = mods::LoadCx { rt: &shared.rt, cfg: &shared.cfg, mp, test, layout_ok, missing_required: &report.missing_required };
     unsafe { mods::load_all(&cx) };
     let seam = mods::is_on(mods::MULTIPLAYER);
     // The main-thread pump drives co-op (admission, leaves, rules, Steam lobby flow) as well as
     // the control channel: without it a normal launch could host but never admit anyone. The
-    // villager counter ticks on it too; with `coop_hooks = false` (game vanilla) and no ctl port
-    // there is no pump, so the counter stays off screen there.
+    // villager counter and the mod manager tick on it too, so it runs on every launch whose
+    // layout checked out.
     let pump = pump_wanted(layout_ok, test, ctl_port, seam);
     // Self-test tick hooks only on a build whose contract fully resolved (co-op off = game untouched);
     // the test/ctl pump is separate.
@@ -509,10 +513,13 @@ fn post_init(via: &str, ret: i32) {
 }
 
 /// Whether the main-thread pump (SteamManager/Game.Update hooks driving `ctl::drain` and
-/// `coop::tick`) runs: test profiles and the control channel need it, and so does every launch
-/// where the co-op seam is installed (normal players: `coop_hooks = true`, no ctl port).
+/// `coop::tick`) runs: test profiles and the control channel need it, so does every launch where
+/// the co-op seam is installed (normal players: `coop_hooks = true`, no ctl port), and since the
+/// mod manager (manager.rs, core) every launch whose layout checked out: with `multiplayer`
+/// turned off a player must still reach the Mods screen to turn it back on.
 pub fn pump_wanted(layout_ok: bool, test: bool, ctl_port: u16, seam_installed: bool) -> bool {
-    layout_ok && (test || ctl_port != 0 || seam_installed)
+    let _ = (test, ctl_port, seam_installed);
+    layout_ok
 }
 
 #[cfg(test)]
@@ -526,8 +533,10 @@ mod pump_tests {
     }
 
     #[test]
-    fn normal_launch_without_the_seam_stays_untouched() {
-        assert!(!pump_wanted(true, false, 0, false));
+    fn normal_launch_without_the_seam_still_runs_the_mod_manager() {
+        // multiplayer off (or coop_hooks = false): the Mods screen must still open and tick.
+        assert!(pump_wanted(true, false, 0, false));
+        // A failed layout check never hooks anything.
         assert!(!pump_wanted(false, false, 0, true));
         assert!(!pump_wanted(false, true, 47100, true));
     }
@@ -730,6 +739,7 @@ fn on_tick(i: usize) {
                 }
                 commands::maybe_quit(&s.rt);
                 sidecar::tick(&s.rt);
+                manager::tick(&s.rt);
                 mods::tick(&s.rt);
             }
             players::players().poll();

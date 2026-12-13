@@ -1,6 +1,6 @@
 //! kmp-rig: runs several Kingdom Two Crowns instances on one PC to test clients.
 //!
-//!   kmp-rig launch --count N [--base-port 47100] [--ttl 900] [--fps N] [--min-free-gb 12] [--dll <version.dll>] [--max-players N] [--extra-toml <file>] [--mods-off i:id,..] [--stamp i:stamp,..] [--seed-home <dir>] [--packs <i>:<pack folder>,...]
+//!   kmp-rig launch --count N [--base-port 47100] [--ttl 900] [--fps N] [--min-free-gb 12] [--dll <version.dll>] [--max-players N] [--extra-toml <file>] [--mods-off i:id,..] [--stamp i:stamp,..] [--seed-home <dir> [--keep-seed-toml]] [--packs <i>:<pack folder>,...]
 //!   kmp-rig status
 //!   kmp-rig cmd <i> '<json>'          e.g. kmp-rig cmd 0 '{"cmd":"status"}'
 //!   kmp-rig logs <i> [--player] [--tail N]
@@ -71,7 +71,7 @@ fn main() {
         Some("shot") => cmd_shot(&args[1..]),
         Some("mcp") => mcp::run(&args[1..]),
         _ => {
-            eprintln!("usage: kmp-rig launch --count N [--base-port P] [--ttl S] [--fps N] [--min-free-gb G] [--dll PATH] [--max-players N] [--extra-toml FILE] [--mods-off i:id,..] [--stamp i:stamp,..] [--seed-home DIR] [--packs I:DIR,...] [--foreground]\n       kmp-rig status | cmd <i> <json> | logs <i> [--player] [--tail N] | shot <i> | kill | mcp [--allow-raw]");
+            eprintln!("usage: kmp-rig launch --count N [--base-port P] [--ttl S] [--fps N] [--min-free-gb G] [--dll PATH] [--max-players N] [--extra-toml FILE] [--mods-off i:id,..] [--stamp i:stamp,..] [--seed-home DIR [--keep-seed-toml]] [--packs I:DIR,...] [--foreground]\n       kmp-rig status | cmd <i> <json> | logs <i> [--player] [--tail N] | shot <i> | kill | mcp [--allow-raw]");
             2
         }
     };
@@ -118,6 +118,10 @@ struct LaunchOpts {
     /// it exists, else the whole folder), e.g. a previous run's `home/sidecar/` tree, so a relaunch
     /// sees the sidecars before the first campaign loads.
     seed_home: Option<PathBuf>,
+    /// With `--seed-home`: a seeded `kmp.toml` is kept as it is (no rig header, no `--mods-off`,
+    /// no `--extra-toml`), so a relaunch reads the file a player's game left (the mod manager's
+    /// writes). Test profiles mute the game whatever the file says.
+    keep_seed_toml: bool,
     /// `[mods] <id> = false` per instance (`--mods-off 1:riders,2:counter`): peers with different
     /// mod lists, for the handshake's mods log (R7).
     mods_off: Vec<(usize, String)>,
@@ -263,6 +267,7 @@ fn parse_launch(args: &[String]) -> Result<LaunchOpts, String> {
             }
             None => None,
         },
+        keep_seed_toml: flag(args, "--keep-seed-toml"),
         dll: match opt(args, "--dll") {
             Some(p) => {
                 let p = std::fs::canonicalize(p).map_err(|e| format!("--dll {p}: {e}"))?;
@@ -353,6 +358,9 @@ fn launch_args(o: &LaunchOpts, run: &Path) -> Vec<String> {
     if let Some(t) = &o.seed_home {
         v.push("--seed-home".into());
         v.push(t.to_string_lossy().into_owned());
+    }
+    if o.keep_seed_toml {
+        v.push("--keep-seed-toml".into());
     }
     if let Some(d) = &o.dll {
         v.push("--dll".into());
@@ -747,7 +755,11 @@ fn supervise(o: &LaunchOpts, run: &Path) -> i32 {
             }
         }
         let second = o.second_copy.contains(&k);
-        let _ = std::fs::write(home.join("kmp.toml"), toml);
+        if o.keep_seed_toml && home.join("kmp.toml").is_file() {
+            log.say(&format!("i{k}: kept the seeded kmp.toml as it is (--keep-seed-toml)"));
+        } else {
+            let _ = std::fs::write(home.join("kmp.toml"), toml);
+        }
         for (_, src) in o.packs.iter().filter(|(i, _)| *i == k) {
             let name = src.file_name().map(|n| n.to_os_string()).unwrap_or_default();
             match copy_pack(src, &home.join("packs").join(&name)) {
@@ -1300,5 +1312,14 @@ mod tests {
         assert!(parse_launch(&args("--count 1")).unwrap().extra_toml.is_none());
         let _ = std::fs::remove_file(&f);
         assert!(parse_launch(&args(&format!("--count 1 --extra-toml {}", f.display()))).is_err());
+    }
+
+    #[test]
+    fn keep_seed_toml_round_trips_to_the_supervisor() {
+        let d = std::env::temp_dir();
+        let o = parse_launch(&args(&format!("--count 1 --seed-home {} --keep-seed-toml", d.display()))).unwrap();
+        assert!(o.keep_seed_toml);
+        assert!(parse_launch(&launch_args(&o, Path::new("x"))[1..]).unwrap().keep_seed_toml);
+        assert!(!parse_launch(&args("--count 1")).unwrap().keep_seed_toml);
     }
 }

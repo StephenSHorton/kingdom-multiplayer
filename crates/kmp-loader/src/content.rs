@@ -80,7 +80,7 @@ impl crate::mods::Mod for ContentMod {
             return Ok(Loaded::Off("MethodInfo layout check failed".into()));
         }
         let dirs = pack_dirs();
-        let (packs, defs, bundles) = load_packs_full(&dirs);
+        let (packs, defs, bundles) = load_packs_with(&dirs, |id| cx.cfg.pack_enabled(id));
         for p in &packs {
             match (&p.error, &p.hash) {
                 (None, Some(h)) => info!("content: pack {} {} ({}, {} bytes, hash {})", p.id, p.version, p.multiplayer, p.bytes, &crate::packfiles::hex(h)[..16]),
@@ -771,6 +771,15 @@ type Bundles = std::collections::BTreeMap<String, std::sync::Arc<Vec<u8>>>;
 /// is read once into memory under the packfiles.rs rules and parsed from those bytes, so what is
 /// hashed and offered is exactly what was loaded.
 pub fn load_packs_full(dirs: &[PathBuf]) -> (Vec<PackInfo>, Vec<SteedDef>, Bundles) {
+    load_packs_with(dirs, |_| true)
+}
+
+/// Why a pack the player turned off is not loaded (`[packs] <id> = false`, the mod manager).
+pub const PACK_OFF: &str = "turned off ([packs] in kmp.toml)";
+
+/// [`load_packs_full`] where `on(pack id)` false leaves a pack out: listed with [`PACK_OFF`] as its
+/// error, no entries, no bundle, so it is never offered to joiners and takes no steed ids.
+pub fn load_packs_with(dirs: &[PathBuf], on: impl Fn(&str) -> bool) -> (Vec<PackInfo>, Vec<SteedDef>, Bundles) {
     let mut packs: Vec<PackInfo> = Vec::new();
     let mut defs = Vec::new();
     let mut bundles = Bundles::new();
@@ -784,6 +793,11 @@ pub fn load_packs_full(dirs: &[PathBuf]) -> (Vec<PackInfo>, Vec<SteedDef>, Bundl
                 continue;
             }
             let mut info = PackInfo { id: folder.clone(), version: String::new(), dir: dir.display().to_string(), error: None, multiplayer: String::new(), hash: None, bytes: 0 };
+            if !on(&folder) {
+                info.error = Some(PACK_OFF.into());
+                packs.push(info);
+                continue;
+            }
             let read = crate::packfiles::scan_dir(&dir).and_then(|files| read_pack_files(&files, &folder).map(|r| (r, files)));
             match read {
                 Ok(((ver, mp, mut d), files)) => {
@@ -2281,6 +2295,16 @@ mod tests {
         }
         let grey = defs.iter().find(|d| d.key == "grey_warhorse").expect("grey_warhorse");
         assert_eq!((grey.mod_type, grey.skipped.clone()), (MOD_TYPE_BASE + gun_live as i32, None));
+    }
+
+    /// A pack turned off in `[packs]` is listed with the reason and gives no entries and no bundle.
+    #[test]
+    fn a_pack_turned_off_loads_nothing() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs");
+        let (packs, defs, bundles) = load_packs_with(&[root], |id| id != "steeds-extra");
+        let p = packs.iter().find(|p| p.id == "steeds-extra").expect("listed");
+        assert_eq!((p.error.as_deref(), p.hash), (Some(PACK_OFF), None));
+        assert!(defs.iter().all(|d| d.pack != "steeds-extra") && !bundles.contains_key("steeds-extra"));
     }
 
     /// A copy of the example pack: without its sheet the chain gun is skipped and the grey
