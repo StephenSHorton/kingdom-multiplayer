@@ -1,0 +1,236 @@
+/* Crownkit site. Hard edges, flat colours from the dusk scene, pixel fonts. */
+@font-face {
+  font-family: "Press Start 2P";
+  src: url("fonts/PressStart2P-Regular.ttf") format("truetype");
+  font-display: swap;
+}
+@font-face {
+  font-family: "Pixelify Sans";
+  src: url("fonts/PixelifySans.ttf") format("truetype");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+:root {
+  --night: #140f26;
+  --ink: #120a1a;
+  --panel: #1f1330;
+  --panel-2: #2b1d48;
+  --plum: #633062;
+  --rose: #8c3f62;
+  --ember: #de7458;
+  --amber: #f29d5e;
+  --gold: #f8c674;
+  --cream: #f3e3c8;
+  --mist: #c9b8d8;
+  --px: 4px;
+}
+
+* { box-sizing: border-box; }
+
+html { background: var(--night); }
+
+body {
+  margin: 0;
+  color: var(--cream);
+  font: 400 20px/1.5 "Pixelify Sans", ui-monospace, monospace;
+  -webkit-font-smoothing: none;
+  font-smooth: never;
+}
+
+.scene-box {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+}
+#scene {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  display: block;
+}
+
+.skip {
+  position: absolute;
+  left: 8px;
+  top: -100px;
+  background: var(--gold);
+  color: var(--ink);
+  padding: 8px 12px;
+  z-index: 10;
+}
+.skip:focus { top: 8px; }
+
+h1, h2, h3, .btn, .kicker {
+  font-family: "Press Start 2P", ui-monospace, monospace;
+  font-weight: 400;
+  line-height: 1.5;
+  letter-spacing: 0;
+}
+h1 { font-size: 48px; margin: 8px 0 16px; color: var(--gold); text-transform: uppercase; }
+h2 { font-size: 24px; margin: 0 0 24px; color: var(--gold); }
+h3 { font-size: 16px; margin: 0 0 8px; color: var(--amber); }
+
+p { margin: 0 0 16px; }
+a { color: var(--gold); text-decoration-thickness: 2px; text-underline-offset: 4px; }
+a:hover { color: var(--cream); }
+code, kbd {
+  font-family: inherit;
+  background: var(--ink);
+  border: 2px solid var(--plum);
+  padding: 0 6px;
+  color: var(--gold);
+}
+strong { color: var(--cream); font-weight: 700; }
+
+:focus-visible {
+  outline: 4px solid var(--gold);
+  outline-offset: 4px;
+}
+
+/* A hard-edged pixel frame: outer dark line, plum border, notched corners. */
+.panel, .plaque, dialog {
+  background: var(--panel);
+  border: var(--px) solid var(--plum);
+  box-shadow: inset 0 0 0 var(--px) var(--ink), 0 0 0 var(--px) var(--ink);
+  clip-path: polygon(
+    0 8px, 4px 8px, 4px 4px, 8px 4px, 8px 0,
+    calc(100% - 8px) 0, calc(100% - 8px) 4px, calc(100% - 4px) 4px, calc(100% - 4px) 8px, 100% 8px,
+    100% calc(100% - 8px), calc(100% - 4px) calc(100% - 8px), calc(100% - 4px) calc(100% - 4px), calc(100% - 8px) calc(100% - 4px), calc(100% - 8px) 100%,
+    8px 100%, 8px calc(100% - 4px), 4px calc(100% - 4px), 4px calc(100% - 8px), 0 calc(100% - 8px));
+}
+
+.hero {
+  min-height: min(92vh, 880px);
+  min-height: min(92svh, 880px);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 48px 16px 16px;
+}
+@media (min-width: 1100px) {
+  .hero { justify-content: flex-start; padding-left: max(16px, calc((100vw - 1100px) / 2)); }
+}
+.plaque {
+  max-width: 640px;
+  padding: 32px 36px 24px;
+  text-align: center;
+}
+.kicker { font-size: 8px; color: var(--mist); margin: 0; text-transform: uppercase; }
+.lede { font-size: 24px; color: var(--cream); }
+.fine { font-size: 16px; color: var(--mist); margin: 16px 0 0; }
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  justify-content: center;
+  margin-top: 24px;
+}
+.btn {
+  display: inline-block;
+  font-size: 16px;
+  padding: 16px 20px;
+  color: var(--cream);
+  background: var(--panel-2);
+  border: var(--px) solid var(--rose);
+  text-decoration: none;
+  box-shadow: 0 var(--px) 0 var(--ink);
+  cursor: pointer;
+}
+.btn:hover { background: var(--plum); color: var(--cream); }
+.btn:active { transform: translateY(var(--px)); box-shadow: none; }
+.btn-main {
+  background: var(--ember);
+  border-color: var(--gold);
+  color: var(--ink);
+}
+.btn-main:hover { background: var(--gold); color: var(--ink); }
+
+main {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 0 16px;
+  display: grid;
+  gap: 48px;
+}
+main > * { min-width: 0; }
+main .panel { padding: 36px 40px 24px; }
+
+.mods {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  gap: 16px;
+}
+.mods li {
+  background: var(--panel-2);
+  border: var(--px) solid var(--ink);
+  border-top-color: var(--rose);
+  padding: 20px 20px 8px;
+}
+.mods p { font-size: 18px; color: var(--cream); }
+
+.note { color: var(--mist); }
+.gallery { display: grid; gap: 32px; }
+figure { margin: 0; }
+.shot {
+  display: block;
+  margin: 0 auto;
+  padding: 0;
+  border: var(--px) solid var(--ink);
+  background: var(--ink);
+  cursor: zoom-in;
+  width: 100%;
+  max-width: calc(var(--w) * 1px + 8px);
+}
+.shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  image-rendering: pixelated;
+}
+.shot:hover { border-color: var(--gold); }
+figcaption { text-align: center; color: var(--mist); font-size: 18px; margin-top: 12px; }
+
+.steps { padding-left: 32px; margin: 0 0 24px; }
+.steps li { margin-bottom: 8px; }
+.steps li::marker { color: var(--gold); font-family: "Press Start 2P", monospace; font-size: 16px; }
+.plain { padding-left: 24px; margin: 0 0 24px; }
+.plain li { margin-bottom: 8px; }
+.plain li::marker { content: "\25A0  "; color: var(--ember); }
+.center { text-align: center; margin-top: 32px; }
+
+.foot {
+  max-width: 1100px;
+  margin: 48px auto 32px;
+  padding: 28px 40px 16px;
+  font-size: 16px;
+  color: var(--mist);
+}
+
+dialog {
+  padding: 24px;
+  color: var(--cream);
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  text-align: center;
+}
+dialog::backdrop { background: #0a0612e6; }
+dialog img { display: block; margin: 0 auto 16px; image-rendering: pixelated; max-width: 100%; height: auto; }
+dialog form { margin: 0; }
+
+@media (max-width: 640px) {
+  body { font-size: 18px; }
+  h1 { font-size: 32px; }
+  h2 { font-size: 16px; }
+  h3 { font-size: 16px; }
+  .lede { font-size: 20px; }
+  .btn { font-size: 8px; padding: 14px 12px; }
+  .hero { padding-top: 24px; min-height: 0; padding-bottom: 50vh; }
+  .plaque { padding: 24px 20px 16px; }
+  main .panel, .foot { padding: 28px 20px 16px; }
+  main { gap: 32px; }
+}

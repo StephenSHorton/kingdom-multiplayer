@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crownkit: online co-op for more than two players in Kingdom Two Crowns</title>
+<meta name="description" content="Crownkit is an unofficial fan mod for Kingdom Two Crowns: online co-op for more than two players, plus Coinfall writs, a threat director, new steeds and small helpers.">
+<meta name="color-scheme" content="dark">
+<link rel="preload" href="fonts/PressStart2P-Regular.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="scene-box" aria-hidden="true"><canvas id="scene"></canvas></div>
+
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="hero">
+  <div class="plaque">
+    <p class="kicker">Unofficial fan mod for Kingdom Two Crowns</p>
+    <h1>Crownkit</h1>
+    <p class="lede">Online co-op for more than two players. One host, up to 8 players by default (12 at most), each with their own crown and steed.</p>
+    <div class="actions">
+      <a class="btn btn-main" href="https://github.com/StephenSHorton/kingdom-multiplayer/releases/latest">Download the latest release</a>
+      <a class="btn" href="https://github.com/StephenSHorton/kingdom-multiplayer">Source on GitHub</a>
+    </div>
+    <p class="fine">Windows, Steam copy of the game. Not affiliated with Raw Fury, Fury Studios, noio or Coatsink. AI-assisted (Anthropic's Claude).</p>
+  </div>
+</header>
+
+<main id="main">
+
+<section class="panel" aria-labelledby="what">
+  <h2 id="what">What it is</h2>
+  <p>The game's own online co-op is built for exactly two monarchs. Crownkit lets one host run a kingdom with more players, each with their own crown. You still play through the game's own online co-op menu; the mod turns that two-player lobby into a bigger one underneath.</p>
+  <p>It is a <code>version.dll</code> mod that loads with the game. It never changes the game's files or your saves, and it contains none of the game's code or art. Next to co-op it carries a few more mods, and you can switch each one on or off from the game's menu.</p>
+</section>
+
+<section class="panel" aria-labelledby="mods">
+  <h2 id="mods">The mods</h2>
+  <ul class="mods">
+    <li>
+      <h3>Online co-op</h3>
+      <p>N players in one kingdom over Steam, through a friends-only lobby. Friends can join while you play, one at a time. When someone leaves, their slot opens for the next player.</p>
+    </li>
+    <li>
+      <h3>Co-op rules</h3>
+      <p>The run is lost when any crown is lost. The boat sails only when everyone is aboard. Only the host gets the dog; every player gets their own steed. Enemy waves grow with the player count (host settings).</p>
+    </li>
+    <li>
+      <h3>Coinfall</h3>
+      <p>Draft writs, small lasting upgrades, after landings, blood moons and portals. Reroll, gamble, banish or skip. In co-op each player drafts on their own screen and pays from their own purse; kingdom-wide cards go to a vote. On by default for campaigns you start from now on.</p>
+    </li>
+    <li>
+      <h3>Threat director</h3>
+      <p>Night waves that answer to how strong your kingdom is, with tiers from Dusk to Last Light. It comes on with Coinfall, or runs alone.</p>
+    </li>
+    <li>
+      <h3>Content packs</h3>
+      <p>Extra steeds as drop-in data packs, including a grey warhorse and a chain-gun steed. The gun fires for every rider in co-op, and its rounds stop at your own walls.</p>
+    </li>
+    <li>
+      <h3>Villager counter</h3>
+      <p>Press <kbd>Tab</kbd> to show how many of each kind of villager you have, in the middle of the view. Tab again hides it.</p>
+    </li>
+    <li>
+      <h3>Off-screen markers</h3>
+      <p>In co-op, a small portrait at the screen edge for every player who is fully off screen, with the distance under it.</p>
+    </li>
+    <li>
+      <h3>Loading-screen riders</h3>
+      <p>The loading screen shows a rider for every player in the session, not just two.</p>
+    </li>
+    <li>
+      <h3>Mods screen</h3>
+      <p>Press <kbd>Esc</kbd> (or Start on a pad) and pick <strong>Mods</strong> under Options. Switch any mod or content pack on or off; changes apply the next time you start the game. In a co-op session the switches are locked.</p>
+    </li>
+  </ul>
+</section>
+
+<section class="panel" aria-labelledby="shots">
+  <h2 id="shots">Screenshots</h2>
+  <p class="note">Taken from test runs on one PC. Select one to see it at full size.</p>
+  <div class="gallery">
+    <figure>
+      <button class="shot" type="button" data-full="shots/coop-chaingun.png" data-w="960" style="--w:960" data-h="540" aria-label="Open screenshot: three riders on chain-gun steeds">
+        <img src="shots/coop-chaingun.png" width="960" height="540" alt="Three monarchs on armoured steeds ride through a forest at the water's edge; the left rider's mounted gun fires a round at a Greed portal.">
+      </button>
+      <figcaption>Three players in one kingdom, all on chain-gun steeds. The gun fires for every rider.</figcaption>
+    </figure>
+    <figure>
+      <button class="shot" type="button" data-full="shots/coinfall-draft.png" data-w="960" style="--w:960" data-h="540" aria-label="Open screenshot: Coinfall draft">
+        <img src="shots/coinfall-draft.png" width="960" height="540" loading="lazy" alt="A panel titled A Writ for the Crown with three cards: Autumn Blessing, Sunlit Road and Long Stride, and buttons Reroll, Gamble, Banish and Skip.">
+      </button>
+      <figcaption>Coinfall: pick one of three writs, or reroll, gamble, banish or skip.</figcaption>
+    </figure>
+    <figure>
+      <button class="shot" type="button" data-full="shots/mods-screen.png" data-w="692" style="--w:692" data-h="420" aria-label="Open screenshot: the Mods screen">
+        <img src="shots/mods-screen.png" width="692" height="420" loading="lazy" alt="The in-game Mods screen listing Coinfall, Threat Director, Online Co-op, Co-op Rules, Loading Riders, Villager Counter, Off-screen Markers and Content Packs, each switched On, with a Back button and the line Restart the game to apply.">
+      </button>
+      <figcaption>The Mods screen in the game's menu. Changes apply after a restart.</figcaption>
+    </figure>
+    <figure>
+      <button class="shot" type="button" data-full="shots/villager-counter.png" data-w="960" style="--w:960" data-h="480" aria-label="Open screenshot: the villager counter">
+        <img src="shots/villager-counter.png" width="960" height="480" loading="lazy" alt="Night by a lake. A dark box in the middle of the view shows villager icons with counts: 5, 2, 3, 2 on the top row and 2, 3, 8, 4 below.">
+      </button>
+      <figcaption>The villager counter, shown with Tab (here at 2x).</figcaption>
+    </figure>
+    <figure>
+      <button class="shot" type="button" data-full="shots/chaingun-night.png" data-w="696" style="--w:696" data-h="460" aria-label="Open screenshot: chain-gun steed at night">
+        <img src="shots/chaingun-night.png" width="696" height="460" loading="lazy" alt="At night a monarch on a steed with a mounted gun rides along a stone wall; sparks fly from the gun.">
+      </button>
+      <figcaption>The chain-gun steed at night. Content-pack steeds are not placed in the world yet.</figcaption>
+    </figure>
+    <figure>
+      <button class="shot" type="button" data-full="shots/coop-steeds.png" data-w="680" style="--w:680" data-h="460" aria-label="Open screenshot: two players on pack steeds in town">
+        <img src="shots/coop-steeds.png" width="680" height="460" loading="lazy" alt="Two monarchs in a town by the water: one on a grey horse with a red cloth, one on an armoured steed with a mounted gun.">
+      </button>
+      <figcaption>Two players on pack steeds, the grey warhorse and the chain gun, in a test campaign.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="panel" aria-labelledby="install">
+  <h2 id="install">Install</h2>
+  <ol class="steps">
+    <li>Close Kingdom Two Crowns.</li>
+    <li><a href="https://github.com/StephenSHorton/kingdom-multiplayer/releases/latest">Download the zip</a> and unzip it anywhere, for example your Desktop.</li>
+    <li>Double-click <code>Install.bat</code>. It finds the game through Steam. If Windows SmartScreen asks, choose "More info", then "Run anyway".</li>
+    <li>Start the game through Steam as usual.</li>
+  </ol>
+  <p><strong>Everyone in a session needs the same Crownkit version and the same mods turned on.</strong> The mod refuses to connect anything else and tells the joiner why.</p>
+  <p>To host, start or load a campaign and host through the game's online co-op option, then invite friends from the game or the Steam overlay. To remove the mod, double-click <code>Uninstall.bat</code>.</p>
+  <p class="center"><a class="btn btn-main" href="https://github.com/StephenSHorton/kingdom-multiplayer/releases/latest">Download the latest release</a></p>
+</section>
+
+<section class="panel" aria-labelledby="limits">
+  <h2 id="limits">Known limits</h2>
+  <ul class="plain">
+    <li>Tested game build: Steam buildid 27314101 (game 2.5.3). After a game update the mod checks what it needs and turns co-op off if something is missing.</li>
+    <li>Early testing: mostly tested with several game copies on one PC, not yet much played over Steam with real players.</li>
+    <li>Sailing to the next island with three or more players is not proven yet.</li>
+    <li>The new steeds are not placed in the world yet, so you cannot find them in a normal game.</li>
+    <li>Online only, no split screen. Players with the mod cannot play online with players without it.</li>
+  </ul>
+  <p>Read the <a href="https://github.com/StephenSHorton/kingdom-multiplayer#readme">README</a> for settings, troubleshooting and the full list.</p>
+</section>
+
+</main>
+
+<footer class="panel foot">
+  <p><strong>Unofficial fan mod, not affiliated with or endorsed by Raw Fury, Fury Studios, noio or Coatsink.</strong> You need to own Kingdom Two Crowns on Steam. Screenshots are from the game; the scene behind this page is our own.</p>
+  <p>AI-assisted: written with Anthropic's Claude. If the official Kingdom communities don't accept AI-made mods, please don't post or promote it in their official spaces.</p>
+  <p>Fonts: <a href="fonts/PressStart2P-OFL.txt">Press Start 2P</a> and <a href="fonts/PixelifySans-OFL.txt">Pixelify Sans</a>, both under the SIL Open Font License.</p>
+</footer>
+
+<dialog id="lightbox" closedby="any" aria-label="Screenshot">
+  <img id="lightbox-img" alt="">
+  <p id="lightbox-cap"></p>
+  <form method="dialog"><button class="btn" type="submit">Close</button></form>
+</dialog>
+
+<script src="scene.js"></script>
+<script src="site.js"></script>
+</body>
+</html>
