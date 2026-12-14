@@ -898,3 +898,76 @@ Only real decisions. Each has a recommendation; the build runs on the recommenda
    - [Yes. It changes the loss condition, and it already prints Tithe +5 for that reason.]
 6. **S6: One Crown Between Us.** It changes who can build. Is it in the pool (`crown_saver`, later), or a Greedmark-style dare taken with a Surge?
    - [A Greedmark-style dare. It changes the whole run's shape, and a price makes that a choice the crew makes on purpose.]
+
+---
+
+## 11. Built (2026-12-13, first co-op writs)
+
+S1-S6 run on the recommendations; they are DECISIONS-2026-12-12 items 18-23. The pure rules are in `crates/kmp-coinfall/src/crew.rs`, with numbers and unit tests. The game side is in `crates/kmp-loader/src/coinfall/crew.rs`: the host sweep, the owner's own monarch and the cues.
+
+**Engine.**
+- `Banner::Kin` (axis Monarch). A Kin writ must be `multiplayer_only`, which the validator checks. Kin ranks count toward the Crown's Edge, like Saddle and Camp.
+- One verb, `verb = "crew"` with `kind`. Its effects come from the loader, keyed by the kind. A crew writ cannot be endless.
+- Field windows in `field_plans`:
+  - Kin Raised near a crewmate (within 8 u): steed stamina ×0.9 in its cap groups.
+  - Two-Crown Siege under way: knight portal damage ×1.5 in `knight_portal_damage`.
+  - Hue and Cry while answering: steed speed ×1.25-1.4 and no run drain. This is outside the caps, like other short windows.
+- `Reign::open_crew_crown` gives Two-Crown Siege its repeating crew Crown screen (K21).
+- Common Purse alone: +15 stash, through `stash_plan`.
+
+**Step 0: the host hit notice (K17/K25).** `Player.OnReceiveDamageHandler` runs only on the host for a client's monarch (run-1797208798).
+- The client tells the host its stash count with `STASH`.
+- In its pre-hook, the host spends that client's Strongbox armour into the host's copy of the wallet, the copy the hit knocks coins out of.
+- The host then sends the owner `HIT {lost, armour}`. The owner books the armour and stops its own refill for 5 s, as a local hit does.
+- Every hit the host sees also goes into a queue for Hue and Cry and Lead Rein.
+- Kin Full ("shoulder to shoulder") is built in the same pre-hook. The first hit of a night, taken with coins in the purse and a crewmate within 6 u, skips the game's hit handler.
+
+**The signal (S3, K1, K24).**
+- Settings: `[coinfall] signal_key = "q"` and `signal_pad = "l3"`.
+- The press checks, in order:
+  - focus;
+  - the Mods screen;
+  - an open draft (the press is dropped);
+  - a 1 s cooldown;
+  - that the game is in play.
+- The steed rears through `Player.Rear(true)`, the game's own animation on every screen. The owner sends `SIGNAL`; on the host it resolves locally.
+- The host reads the context with `crew::resolve`. The order is: shake off followers, Raise the Roof, Rook Post at a perch, hitch behind a walking crewmate, walk home alone outside the walls, nothing.
+- The paired 1 s wait of K24 is not needed yet: none of the paired cards (Changeling, Answer the Horn) is built.
+
+**Messages.** These are new kinds on `MOD_RELIABLE`, all under the 1 KB limit:
+
+| Kind | Name | Direction | Purpose |
+|---|---|---|---|
+| 6 | `STASH` | client → host | stash coins, capacity, coins caught into the pool |
+| 7 | `POOL` | host → owner | pool count, capacity, room, own balance |
+| 8 | `CREW` | host → all | open alarm, perched rooks, rooks in flight, siege and roof crowns, reins, steeds walking home; sent on a change, once a second while a timer runs |
+| 9 | `SIGNAL` | client → host | the signal was pressed |
+| 10 | `HIT` | host → owner | coins lost and armour spent |
+| 11 | `SEND` | client → host | a rook's load |
+| 12 | `LEVY` | host → owner | coins to take from the owner's purse |
+| 13 | `LEVIED` | owner → host | what was taken for a `LEVY` |
+| 14 | `LET` | owner → host | the follower let go of the rein |
+
+`PAY` gained `sparkle`, which plays the bag's own `PlayUpgradeEffect`.
+
+**Cards built** (`mods/coinfall/cards`, all `multiplayer_only`, launch set unless noted):
+
+| # | Writ | What runs | Cue |
+|---|---|---|---|
+| 142 | Common Purse (`shared_saddlebags`) | Host pool in the camp's caps (sidecar). The pool's capacity is the sum of `stash_plan` capacities, so Deep Pockets counts. Catches go STASH up and POOL down, against the room the host sent; an overfill comes back by PAY. Refills are one batched PAY per purse at 30 or less, up to 35, within the draw limit `15 + 5·island` a day, never by night or within 5 s of a hit. Strongbox armour spends only the owner's own balance (deposits less draws). Press takes only what overflows the pool. A leaver's share goes to the bench under their name, and a returner brings it back. When the writ ends, the pool goes back to the purses. | The game's `coin_spin_0` sprite, the pool count in our 3×5 digits, and a 2-px tie with one copper pixel per monarch, in the bottom-left corner (the draft badge has the top-left one) |
+| 150 | Rook Post | The signal at a tower (seal 2: a wall too) inside the borders, more than 4 u from the castle, opens a 4 s perch (10/15 coins, 40 a day, 8 s between sends). While it is open the rook takes a coin from the purse every 0.4 s (the game's pay cadence) as long as the monarch stands, and riding off more than 1.5 u sends it early. This changed from the draft's "drop coins into it" after the live run: every tower is a payable, so the pay key there pays the tower, not the rook. A coin dropped with nothing to pay still goes in (`Player.TryDropCurrency` pre-hook). The Common Purse does not refill a purse while a rook takes from it. The host flies them to the nearest crewmate ahead (`rook_to`) at 14 u/s. By night, outside the walls, 1 in 4 is lost to Greed. Alone, the coins go into the sender's own stash, with the rest at the castle. | Our own 7×5 rook (two wing frames at 8 fps, the dark text palette) over the steed with the coins in it in our digits, flying across at 70% of the screen with a copper glint; the bag's sparkle on arrival |
+| 151 | Raise the Roof | Two crowned monarchs (one alone) within 4 u of a `ConstructionBuildingComponent` that `NeedsMoreWork`, then a signal: `ForceComplete()`. Limit 3 a day (5 with seal 2). | The game's crown sprite, one per monarch at the build |
+| 152 | Even Keel | At landfall and the winter turn, after that event's top-ups: levies the richest above the mean by at most 20 each (`LEVY`/`LEVIED`, 3 s wait) and pays the poorest up toward the mean. It mints nothing. Alone: a top-up to 12 at landfall. | The bag's sparkle on every purse paid |
+| 154 | Hue and Cry | A hit that costs coins opens an alarm on the host: 10 s (15 with seal 2). There is a 20 s gap per victim and 8 s for the whole crew (K13). A crewmate moving toward the victim gets the speed window. | A 3×7 "!" in the gem's red, blinking at 2.5 Hz over the struck monarch |
+| 156 | Two-Crown Siege | A host sweep counts monarchs within 15 u of a portal: `max(2, ⌈N/3⌉)`, or 1 alone. That crowd gets knight portal damage ×1.5. When the portal crumbles with the crowd within 20 u, the crew gets a Crown screen (`open_crew_crown`), once an island. | Crown pips over the portal, one per monarch counted |
+| 159 | Lead Rein | A signal right behind a walking crewmate (2 u, at most 2 followers) hitches. The follower's input is steered from `UpdateActionState` toward 1.5 u behind the leader. A held direction of its own (300 ms) lets go, sending `LET`. The rein breaks past 6 u, on a hit, or outside the walls at night. The leader's signal shakes followers off for 60 s. A led steed does not tire. When the leader's purse drops, other than from a hit or a rook, the follower's purse pays it back: `LEVY` then `PAY`, at most 30 a day, keeping the follower at 6 or more (K20). Alone, the signal outside the walls walks the steed home. | A 1-px stepped leather rope with 1-2 px of sag, from the follower to the leader |
+
+**Parked, with reasons:**
+- **#166 Changeling Crowns** (card written, `set = "later"`, `playable` refuses it): it needs the oath (sworn partners, §2.7), which is not built.
+- **#143 Ragged Riders, #144 Poorhouse** (step 4): not started. Ragged Riders needs V8, the riders' hook pass 2 parked.
+- **Raise the Roof's +0.2 wall bonus** (`bonusHitPointsMultiplier` per wall, not reapplied) is not built. A build finishes at once, and that is all.
+- **Even Keel's coin arc** between purses: only the sparkle is shown.
+- **Hue and Cry's flash on the off-screen markers:** only the "!" over the struck monarch is shown.
+- **Lead Rein's purse link** counts any drop in the leader's purse as a payment. The game gives no way to tell a coin paid into a build from a coin tossed on the ground. Hits and rook loads are excluded.
+- **Golden Thread** (#169) is not built, so its place in the overflow chain is untested.
+- **K24's paired-signal wait:** no paired card is built yet.

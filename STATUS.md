@@ -1137,3 +1137,60 @@ Design and build record: `docs/design/COINFALL-PASS-2.md` (§12 lists what was b
   - Hits (night robbery, client outside the walls): the host's ledger wrote seat 1 = 66 (the purse went 65 to 0), and at dawn "66 knocked out, 8 paid back"; the 8 reached the client by PAY. The client's `fell_from_bag` stayed at 29 throughout, so the stash caught nothing during the hits. Daytime greed spawns never reached the client (3 tries).
   - **Bug, not fixed:** `Player.OnReceiveDamageHandler` runs only on the host for a client's monarch (client `stash.hits` 0, host hits for seat 1). On a client, Strongbox armour never fires, and `LAST_HIT` is never set, so the 5 s no-refill-after-hit rule is missing: by day a client's stash refills its purse during a robbery (read from the code, not seen live). A fix needs a host-to-owner hit message or purse-drop detection.
   - Skipped: top-ups (Dawn Alms needs a client that is broke at dusk and at dawn; Landfall needs a sail). `counts 2`: exc, kmpERR, noobj and inpool all 0 on both. Kill: 0 save changes, registry restored, audio peak 0, no game left, Steam version.dll a647d4d7 unchanged.
+
+## Coinfall co-op writs, first build (2026-12-13)
+
+Built from COINFALL-COOP-CARDS.md on the critique's amendments (§9). The build record and the parked list are in its §11. S1-S6 are DECISIONS-2026-12-12 items 18-23, each "recommendation taken, Stephen may change".
+
+**Engine (kmp-coinfall)**
+- The Kin Banner, `multiplayer_only` by rule.
+- The `crew` verb and `crew.rs`, the pure rules with their unit tests.
+- Crew field windows:
+  - Kin Raised stamina near a crewmate;
+  - the siege's knight portal damage;
+  - Hue and Cry's answering speed.
+- `open_crew_crown`.
+- 8 new card TOMLs:
+  - Common Purse, Rook Post, Raise the Roof, Even Keel, Hue and Cry, Two-Crown Siege and Lead Rein, in the launch set;
+  - Changeling Crowns, `later` and parked.
+- Strongbox is in the `crown_saver` exclusive group.
+
+**Loader**
+- Step 0, the host hit notice: STASH, then the host-side armour, then HIT to the owner.
+- The signal: `[coinfall] signal_key = "q"`, `signal_pad = "l3"`, and the game's own `Player.Rear`.
+- Messages, kinds 6-14.
+- The crew module, with its pixel cues and `press {signal}`.
+- Contract: `Player.Rear`, `ConstructionBuildingComponent.ForceComplete` / `get_NeedsMoreWork`, and the classes `Tower`, `Wall`, `Portal` and `ConstructionBuildingComponent`.
+
+**Live checks** (dll from this branch, prefix `kinwf`, seeded host plus 1 client, `drive.py join 2 --host-loaded`):
+
+- **run-1797213418**:
+  - Common Purse:
+    - The host's overflow filled the pool to 70/70 (cap = 40 for slot 1's Strongbox stash + 15 × 2). 16 coins spilled past the pool.
+    - The client was refilled in batched PAYs of 3 + 13 + 4 = 20, which is the draw limit at island 1. The host's log names each payment.
+  - The signal reached the host and opened a rook perch. Paying there paid the tower: every tower is a payable. This led to the rook-takes-coins change.
+  - A signal next to a tower resolved to the rook, as the signal table orders.
+  - Lead Rein hitched slot 1 behind the walking host:
+    - The client showed `led` true and 677 steered frames, and followed about 2 u behind.
+    - The rope cue was drawn as a 1-px stepped line. Checked at 1:1 and zoomed: hard pixels.
+  - Kin Raised: `Steed.walk/runStaminaRate` ×0.9 near the crewmate, on both machines.
+- **run-1797214193**:
+  - Rook Post: the rook took 9 coins while slot 1 stood at tower 16 and flew them 74 u to the host in 5566 ms; the host's log says "9 coins reached slot 0". Two shots: the perched rook with its count, and the rook in flight. The count first read "410" because our digits have no "/". It now shows only the coins in the rook.
+  - Two-Crown Siege:
+    - Both monarchs stood within 15 u of the portal at x 190: host `siege` true, `view.siege` slots [0, 1] on both machines.
+    - Knight `_portalDamage` went from 1 to 2: ×1.5, then the group's ceil.
+    - The crown pips came out as 6×1 strips because `crowns_1` crops to a strip. Changed to `crown_loading_0`, the Kin banner icon too.
+  - Hits (step 0):
+    - A GreedKnight next to slot 1 by the portal: the host saw 113 hits, and the client got 26 HIT notices, with `last_hit` from "host's word".
+    - Hue and Cry raised 2 alarms and refused 93 inside its gaps.
+    - The host's monarch lost its crown by the portal, so the reign passed on and the writs went with it (DECISIONS item 12). That ended the run's tests.
+  - `counts 2`: exc, inpool, noobj, failcall, denied and kmpERR all 0 on both.
+- Both kills: 0 save changes, registry restored, audio peak 0, no game left, Steam version.dll a647d4d7 unchanged.
+
+**Not seen live:**
+- Strongbox armour on the host for a client. Slot 1 had no own coins in the pool, and the reign ended first.
+- Raise the Roof: no build was under way on the seeded island.
+- Even Keel, which fires at landfall and the winter turn.
+- Lead Rein's purse link.
+- The alarm "!" cue: the only alarm while a shot was taken came with the crown-loss screen.
+- The cue changes made after run 2 (the rook's count, the Common Purse tally moved to the bottom-left because the draft badge's size follows the canvas, and the crown pips). They need one `kmp-rig shot` at 1:1.

@@ -379,13 +379,40 @@ Launch with `--extra-toml` holding `[mods]` `coinfall = true` (the director come
 | `draft` `{writs?, slot?, crew?}` | host: a draft now, at any hour, on every player's screen; `writs` puts named writs on the front screen, on slot `slot`'s or on the crew's |
 | `act` `{do, k?}` | pick, reroll, banish, gamble or skip on this player's front screen without keys; on the crew's screen in co-op pick and skip are votes. On a client it goes to the host: poll `table.answers` |
 | `grant` `{writ, seals?, slot?}` | host: adds seals to the monarch in `slot` or to the kingdom |
-| `press` `{dir?, pay?, sprint?, ms?, reopen?, any_focus?}` | keys held at `Player.UpdateActionState` / `UpdatePayState`, where the game hands the monarch any device's input. `pay` (the co-op driver's) works too. `reopen: true` makes the reopen key/button read as pressed once (150 ms), through the same edge and checks as a real press (focus, play, Mods screen); `any_focus` skips only the focus check, since a rig window is never in front. While a draft is open it minimizes it, while one is minimized it brings it back |
+| `press` `{dir?, pay?, sprint?, ms?, reopen?, signal?, any_focus?}` | keys held at `Player.UpdateActionState` / `UpdatePayState`, where the game hands the monarch any device's input. `pay` (the co-op driver's) works too. `signal: true` makes the crew signal read as pressed once through the same checks (focus, Mods screen, open draft, 1 s cooldown, play). `reopen: true` makes the reopen key/button read as pressed once (150 ms), through the same edge and checks as a real press (focus, play, Mods screen); `any_focus` skips only the focus check, since a rig window is never in front. While a draft is open it minimizes it, while one is minimized it brings it back |
 
 Pass 2 economy (solo, seeded, morning): `grant` `deep_pockets` (seals 3: a 40-coin stash) and `goldsmiths_press`, then `debug.give {"amount":900}`: `stash.caught` fills to the capacity, and every 12 coins past it becomes a gem (`press.gems_this_island`, 2 an island). `debug.give {"amount":-985}` and wait about 10 s: `stash.refilled` climbs. Trees: `grant twin_rings`, stand at a tree (`payables {class:"WorkableTree"}`), `teleport` there, `pay {ms:2500}`; when a builder fells it, `economy.trees.felled` and `last` show the extra bursts. Ledger: `grant grudge_ledger`, `teleport {x:-40}`, `spawn {name:"GreedKnight",dx:3}`, back inside; the next dawn logs "N coins knocked out since the last dawn, M paid back". Do not stay outside the walls at dusk: the seeded campaign is lost in one night.
 
 Minimize and reopen: `coinfall` gives `draft.put_aside` (minimized), `can_open`, `waiting` (the badge's number), `minimized` (count per cause: sprint, the reopen control, "greed came close", "coins lost"), `last_minimize`, `badge` (shown, count, controls, picture, rect in canvas units), and `reopen` (key, pad, presses, ignored presses and why, the danger `ranges` with `live` when read from a builder, `last_look`: nearest greed, range used, close). Recipe (solo, seeded): `debug.set_time {"time":8}` first (the seed starts near dusk), opt in, `press {dir:1}` twice so the selection is off 0, `press {sprint:true}`, `kmp-rig shot 0`, `move`, `press {reopen:true, any_focus:true}`: same `screens[0].offers`, `sel` 2. Danger: `debug.teleport {"x":-40}`, reopen, `debug.spawn {"name":"GreedKnight","dx":7}`; coins: `debug.give {"amount":-2}` with the draft open.
 
 Relaunch check: copy the run's `i0/home/sidecar` to `<dir>/sidecar` and launch again with `--seed-home <dir>`. A fresh campaign never gets past the opening on the rig (it waits for a real key), so a draft stays closed there.
+
+Co-op writs (COINFALL-COOP-CARDS §11).
+- **Setup:** `kmp-rig launch --count 2` on the seeded campaign, then `drive.py join 2 --host-loaded`. On the host: `debug.set_time {"time":8}`, opt in, then `grant` the kingdom writs (`shared_saddlebags`, `hue_and_cry`, `two_crown_siege`, `raise_the_roof`, `lead_rein`, `even_keel`). Grant `rook_post` and `strongbox` with `"slot":1`. Put the landing draft away on both instances with `press {"sprint":true}`, because the signal is dropped while a draft holds input.
+- **What `coinfall` shows:**
+  - `crew`: signals, ignored ones and why, rears, `last_signal` (what the host made of it), `near_crew`, `answering`, `siege`, `led`, `steered_frames`, `alarms` raised/refused, `rook` (open, max, loaded, coins taken), `pool`, `view` (the host's `CREW`), `x`, the host's `log`;
+  - `places`: portals, builds under way, borders;
+  - `stash.pooled`, `stash.host_notices` and `stash.seats` (what the host keeps for each seat's armour);
+  - `signal` (key and pad).
+- **Common Purse:** `debug.give {"amount":250}` on the host. Its overflow fills the pool (`crew.pool.count` up to `cap`), and the client's purse is refilled in one PAY per second up to the draw limit `15 + 5·island` a day; the host's log names each payment.
+- **Signal:**
+  - `press {"signal":true,"any_focus":true}` on an instance: `crew.rears` goes up there, and the host's `last_signal` says what it did.
+- **Rook Post:**
+  - The client stands at `teleport {"x":16.3}` (tower 16) with the host far away (`x` 90), then signals.
+  - The rook takes up to 10 coins while the client stands, then `view.flights` shows the flight.
+  - The host's log ends "N coins reached slot 0".
+- **Lead Rein:**
+  - Host at 35, client at 34 (no tower within 3 u).
+  - Run `debug.move {"dx":25,"speed":1.0}` on the host, wait 0.7 s, then signal on the client.
+  - `view.reins` [[0,1]], and on the client `led` true with `steered_frames` climbing.
+- **Two-Crown Siege:**
+  - Both monarchs go within 15 u of a portal in `places.portals`.
+  - The host gets `siege` true, `view.siege` lists both slots, and `fields` has `Knight._portalDamage` set.
+  - Do this by day only, and leave before greed come: the run-1797214193 host lost its crown by the portal.
+- **Hits:**
+  - Run `spawn {"name":"GreedKnight","dx":-8}` next to the client, outside the walls.
+  - The client's `stash.host_notices` climbs and its `last_hit` says "host's word"; the host's `alarms.raised` goes up.
+  - This ends the campaign if a crown goes, so do it last.
 
 ## Mod manager (core, `manager.rs`)
 

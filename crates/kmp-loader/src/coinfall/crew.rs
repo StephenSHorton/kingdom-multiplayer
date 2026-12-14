@@ -148,6 +148,14 @@ static ROOK_MAX: AtomicU32 = AtomicU32::new(0);
 static ROOK_LOADED: AtomicU32 = AtomicU32::new(0);
 /// When the last perch seen here ends: a new one comes only after the 8 s gap.
 static ROOK_SEEN_END: AtomicU64 = AtomicU64::new(0);
+/// Where the monarch stood when the rook landed (bits of f32), and when it takes the next coin.
+static ROOK_X: AtomicU32 = AtomicU32::new(0);
+static ROOK_NEXT: AtomicU64 = AtomicU64::new(0);
+/// The rook takes a coin this often while its monarch stands under the tower (the game's own
+/// pay cadence), and flies early when the monarch rides off.
+const ROOK_TAKE_MS: u64 = 400;
+const ROOK_STAND: f32 = 0.6;
+const ROOK_LEAVE: f32 = 1.5;
 pub static C_ROOK_COINS: AtomicU64 = AtomicU64::new(0);
 
 /// The crew windows for this machine's own monarch (and the host's siege), read by the sweep.
@@ -416,7 +424,7 @@ unsafe fn deposit(rt: &Runtime, c: &mut Camp, h: &mut Host, seat: usize, put: u3
     }
 }
 
-unsafe fn pool_tick(rt: &Runtime, c: &mut Camp, h: &mut Host, f: Option<super::game::Facts>, now: u64) {
+unsafe fn pool_tick(rt: &Runtime, c: &mut Camp, h: &mut Host, f: Option<super::game::Facts>, now: u64) -> PoolView {
     let on = pool_on(c);
     // Seat 0 is this machine.
     let (put, took) = stash::take_pool_moves();
@@ -473,7 +481,7 @@ unsafe fn pool_tick(rt: &Runtime, c: &mut Camp, h: &mut Host, f: Option<super::g
             }
         }
         h.pool_told.clear();
-        return;
+        return PoolView::default();
     }
     let cap = pool_cap(c);
     let mut count = cap_n(c, "pool").min(cap);
@@ -484,7 +492,8 @@ unsafe fn pool_tick(rt: &Runtime, c: &mut Camp, h: &mut Host, f: Option<super::g
         let island = c.reign.island();
         for seat in &present {
             let hit_ago = now.saturating_sub(h.last_hit.get(seat).copied().unwrap_or(0));
-            if hit_ago < 5000 || now.saturating_sub(h.last_refill.get(seat).copied().unwrap_or(0)) < REFILL_SETTLE_MS {
+            // Not while a rook takes coins from this purse (the refill would feed the rook).
+            if h.perched.contains_key(seat) || hit_ago < 5000 || now.saturating_sub(h.last_refill.get(seat).copied().unwrap_or(0)) < REFILL_SETTLE_MS {
                 continue;
             }
             let Some(purse) = economy::purse_of(rt, *seat, ME) else { continue };
@@ -502,6 +511,7 @@ unsafe fn pool_tick(rt: &Runtime, c: &mut Camp, h: &mut Host, f: Option<super::g
     set_pool_count(c, count);
     let room = cap.saturating_sub(count);
     stash::set_pool(true, room, own_balance(c, ME, f));
+    let mine = PoolView { count, cap, room, own: own_balance(c, ME, f) };
     let mut seats = Vec::new();
     for (seat, s) in &c.seats {
         let v = PoolView { count, cap, room, own: own_balance(c, *seat, f) };
@@ -512,6 +522,7 @@ unsafe fn pool_tick(rt: &Runtime, c: &mut Camp, h: &mut Host, f: Option<super::g
             h.pool_told.insert(seat, v);
         }
     }
+    mine
 }
 
 // ------------------------------------------------------------------ host: the signal
@@ -936,7 +947,8 @@ unsafe fn host_tick(rt: &Runtime, l: &mut Live, now: u64) {
         let siege = siege_sweep(rt, c, h);
         roof_sweep(rt, c, h);
         reins_tick(rt, c, h, f);
-        pool_tick(rt, c, h, f, now);
+        let mine = pool_tick(rt, c, h, f, now);
+        s.own.pool = mine;
         // Armour and Kin Full for every seat the host hits.
         let kin_full = rules::kin(&c.reign) == kmp_coinfall::engine::Threshold::Full;
         let reach = rules::reach(&c.reign);
@@ -1017,9 +1029,26 @@ unsafe fn own_tick(rt: &Runtime, l: &mut Live, me: usize, host: bool) {
         let left = p.1.saturating_sub(age) as u64;
         if left > 0 && now > ROOK_SEEN_END.load(Ordering::Acquire) + 1000 {
             ROOK_SEEN_END.store(now + left, Ordering::Release);
+            ROOK_X.store(my_x.unwrap_or(0.0).to_bits(), Ordering::Release);
+            ROOK_NEXT.store(now + ROOK_TAKE_MS, Ordering::Release);
             ROOK_MAX.store(p.2, Ordering::Release);
             ROOK_LOADED.store(0, Ordering::Release);
             ROOK_UNTIL.store(now + left, Ordering::Release);
+        }
+    }
+    // Every tower in the game is a payable, so the pay key there pays the tower: the rook takes
+    // coins from the purse itself while the monarch stands, one at the game's pay cadence.
+    if now < ROOK_UNTIL.load(Ordering::Acquire) {
+        let at = f32::from_bits(ROOK_X.load(Ordering::Acquire));
+        let d = my_x.map_or(f32::MAX, |x| (x - at).abs());
+        if d > ROOK_LEAVE {
+            ROOK_UNTIL.store(now, Ordering::Release);
+        } else if d <= ROOK_STAND && now >= ROOK_NEXT.load(Ordering::Acquire) && ROOK_LOADED.load(Ordering::Acquire) < ROOK_MAX.load(Ordering::Acquire) {
+            ROOK_NEXT.store(now + ROOK_TAKE_MS, Ordering::Release);
+            if game::charge(rt, 1, 0) {
+                ROOK_LOADED.fetch_add(1, Ordering::AcqRel);
+                C_ROOK_COINS.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
     if let Some(k) = rook_ready() {
@@ -1131,6 +1160,9 @@ static ART: Mutex<Option<Art>> = Mutex::new(None);
 const RED: [u8; 4] = [0xf9, 0x5e, 0x39, 255];
 const COPPER: [u8; 4] = [0xcb, 0xa2, 0x4c, 255];
 const LEATHER: [u8; 4] = [0x6b, 0x4a, 0x2a, 255];
+/// The Common Purse's tally sits in the bottom-left corner, over the water: the draft badge has
+/// the top-left one, and its size on screen is the canvas's, not the overlay's (seen live).
+const POOL_Y: i32 = 4;
 
 fn rgba(c: [f32; 4]) -> [u8; 4] {
     c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
@@ -1168,7 +1200,8 @@ unsafe fn art(rt: &Runtime) -> Option<std::sync::MutexGuard<'static, Option<Art>
         let up = sprite(rt, "kmp_crew_rook_up", &["#.....#", "##...##", ".#####.", "..###o#", "...#..."], dark, dark)?;
         let down = sprite(rt, "kmp_crew_rook_down", &[".......", "..###..", "#######", "#.###o#", "...#..."], dark, dark)?;
         let glint = sprite(rt, "kmp_crew_glint", &["*"], COPPER, dark)?;
-        let crown = ["crowns_1", "crown_loading_0"].iter().find_map(|n| crate::counter::sprite_named(rt, n)).and_then(|s| overlay::crop_to_pixels(rt, s, 0).ok()).map(|(s, _)| handle(rt, s));
+        // crowns_1 crops to a 6x1 strip (seen live); crown_loading_0 is the badge's own crown.
+        let crown = ["crown_loading_0"].iter().find_map(|n| crate::counter::sprite_named(rt, n)).and_then(|s| overlay::crop_to_pixels(rt, s, 0).ok()).map(|(s, _)| handle(rt, s));
         let coin = crate::counter::sprite_named(rt, "coin_spin_0").and_then(|s| overlay::crop_to_pixels(rt, s, 0).ok()).map(|(s, _)| handle(rt, s));
         *g = Some(Art { bang, rook: [up, down], glint, crown, coin, ropes: BTreeMap::new(), tie: BTreeMap::new() });
     }
@@ -1272,7 +1305,9 @@ unsafe fn cues(rt: &Runtime, me: usize) {
         let loaded = if *slot as usize == me { ROOK_LOADED.load(Ordering::Relaxed) } else { 0 };
         if p.on(px) {
             let k = format!("rook_n{slot}");
-            overlay::text(rt, OWNER, &k, &format!("{loaded}/{max}"), Anchor::BottomLeft, px - 6, py + 7);
+            // The overlay's digits have no "/": the coins in it, under its own number.
+            let _ = max;
+            overlay::text(rt, OWNER, &k, &loaded.to_string(), Anchor::BottomLeft, px - 1, py + 7);
             keep.push(k);
         }
     }
@@ -1316,18 +1351,18 @@ unsafe fn cues(rt: &Runtime, me: usize) {
             }
         }
     }
-    // The Common Purse: the game's coin, the pool in our digits, the crew's tie.
+    // The Common Purse: the game's coin, the pool in our digits, the crew's tie under them.
     if pool.cap > 0 || stash::pooled() {
         let count = if crate::modnet::role() == crate::modnet::Role::Client { pool.count } else { with(|s| s.host.pool_told.values().next().map(|v| v.count)).unwrap_or(pool.count) };
         let n = monarchs.len().clamp(1, 8);
         if let Some(c) = a.coin {
-            overlay::icon(rt, OWNER, "pool_coin", target(rt, c), Anchor::TopLeft, 4, 30);
+            overlay::icon(rt, OWNER, "pool_coin", target(rt, c), Anchor::BottomLeft, 4, POOL_Y + 3);
             keep.push("pool_coin".into());
         }
-        overlay::text(rt, OWNER, "pool_n", &count.to_string(), Anchor::TopLeft, 14, 30);
+        overlay::text(rt, OWNER, "pool_n", &count.to_string(), Anchor::BottomLeft, 16, POOL_Y + 5);
         keep.push("pool_n".into());
         if let Some(t) = tie(rt, a, n) {
-            overlay::icon(rt, OWNER, "pool_tie", t, Anchor::TopLeft, 4, 40);
+            overlay::icon(rt, OWNER, "pool_tie", t, Anchor::BottomLeft, 4, POOL_Y);
             keep.push("pool_tie".into());
         }
     }
@@ -1366,6 +1401,18 @@ pub fn state() -> Json {
             .with("x", Json::Obj(h.x.iter().map(|(k, v)| (k.to_string(), Json::from(*v))).collect()))
             .with("log", Json::Arr(h.log.iter().map(|s| Json::from(s.as_str())).collect()))
     })
+    .with("places", places())
+}
+
+/// Where the crew writs can act on this island: portals, builds under way, towers.
+fn places() -> Json {
+    let Some(sh) = crate::shared() else { return Json::Null };
+    let rt = &sh.rt;
+    let xs = |v: Vec<(Ptr, f32)>| Json::Arr(v.into_iter().map(|(_, x)| Json::from((x * 100.0).round() / 100.0)).collect());
+    unsafe {
+        let sites: Vec<(Ptr, f32)> = objects_x(rt, "ConstructionBuildingComponent").into_iter().filter(|(o, _)| call_bool(rt, *o, "get_NeedsMoreWork") == Some(true)).collect();
+        Json::obj().with("portals", xs(objects_x(rt, "Portal"))).with("builds", xs(sites)).with("borders", borders_now(rt).map(|b| Json::Arr(vec![Json::from(b.0), Json::from(b.1)])))
+    }
 }
 
 fn net_view(v: &CrewView) -> Json {

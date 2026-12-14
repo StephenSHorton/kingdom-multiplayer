@@ -333,8 +333,8 @@ unsafe fn icon(rt: &Runtime, b: Option<Banner>) -> Option<(Ptr, i32, i32)> {
             crop(crate::counter::renderer_sprite(rt, obj(rt, steed, "get_gameObject").ok()?)?)?
         }
         None => crop(crate::counter::sprite_named(rt, "crown_loading_0")?)?,
-        // Kin (the crew writs): the game's crown counter, the one that shows more than one crown.
-        Some(Banner::Kin) => crop(crate::counter::sprite_named(rt, "crowns_1").or_else(|| crate::counter::sprite_named(rt, "crown_loading_0"))?)?,
+        // Kin (the crew writs): the game's crown, as for the draft rules (crowns_1 crops to a strip).
+        Some(Banner::Kin) => crop(crate::counter::sprite_named(rt, "crown_loading_0")?)?,
     };
     let mut v = lock(&ICONS);
     v.retain(|e| e.0 != b);

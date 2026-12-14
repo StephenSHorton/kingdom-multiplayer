@@ -304,6 +304,8 @@ Higher steps also print more Tithe pips per writ, because `k_up` rises.
 
 > **Pass 2 (2026-12-13):** [COINFALL-PASS-2.md](COINFALL-PASS-2.md) is the source for the pool now: 21 writs cut, 9 retuned, 9 rewritten and 13 added (11 built, 2 parked), with the new verbs (season events and island scaling, `top_up`, coin fields, the saddlebag stash, felled trees, the granary, the hit ledger). Its §12 records what was built. The tables below are the first pass; where they disagree, the pass-2 doc and the card TOMLs win.
 
+> **Co-op writs (2026-12-13):** [COINFALL-COOP-CARDS.md](COINFALL-COOP-CARDS.md) holds the cards that need a crew, with the seventh Banner **Kin** (`multiplayer_only`), the crew signal key and the messages kinds 6-14. Its §11 records what was built: Common Purse, Rook Post, Raise the Roof, Even Keel, Hue and Cry, Two-Crown Siege and Lead Rein, plus the host's hit notice for a client's monarch. Changeling Crowns is parked.
+
 **Column key**
 - **Diff** (difficulty to build):
   - S = stat tweak;

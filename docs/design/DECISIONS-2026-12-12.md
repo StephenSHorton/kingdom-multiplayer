@@ -30,3 +30,13 @@ These answer the open questions in ECOSYSTEM.md §5 and settle a few rules for s
 15. **A lost crown resets the director's bank too.** The run is over, so its saved-up threat goes with it: bank, Surge clock, owed Surges and Toll start fresh in the new reign, with the night counter and the lagged power measure (item 12).
 16. **Test zips include `Give test steed.bat`**; public zips do not.
 17. **A joiner gets 20 s while the host loads a campaign**, then the "loading" message; kept as built.
+
+## Co-op writs (COINFALL-COOP-CARDS §10, 2026-12-13)
+Recommendations taken by the build; Stephen may change any of them.
+
+18. **S1: Crown-softening writs are allowed later, at most one per reign** (recommendation taken, Stephen may change). They share the `crown_saver` exclusive group and none is in the launch set. None is built yet (Catch the Crown, Run Them Down, Spare Gold, Stand Together).
+19. **S2: Kin is the seventh Banner** (recommendation taken, Stephen may change). Built: `Banner::Kin`, axis Monarch; every Kin writ must be `multiplayer_only`, so a solo game never sees it (critique K3). Its icon is the game's crown (`crown_loading_0`), as for the draft-rule writs; `crowns_1` crops to a strip.
+20. **S3: The signal is its own key and controller button** (recommendation taken, Stephen may change). Built as `[coinfall] signal_key = "q"` and `signal_pad = "l3"` in kmp.toml. View is the villager counter's button and R3 reopens a minimized draft, so L3 (left stick click) is the one known-free button left; Q is not a key the game uses. A pad set to the counter's or the reopen button yields to them. The press makes the steed rear through the game's own `Player.Rear`, so every screen sees it without a message of ours.
+21. **S4: Leaving while one's crown is held open ends the reign for everyone** (recommendation taken, Stephen may change). Applies to Catch the Crown and Run Them Down, neither built yet.
+22. **S5: Strongbox joins the `crown_saver` group** (recommendation taken, Stephen may change). Built: `exclusive_group = "crown_saver"` in strongbox.toml.
+23. **S6: One Crown Between Us is a Greedmark-style dare taken with a Surge, not a pool writ** (recommendation taken, Stephen may change). Not built.

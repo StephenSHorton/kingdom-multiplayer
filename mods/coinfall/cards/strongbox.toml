@@ -11,6 +11,8 @@ set = "launch"
 gate = "personal:saddle>=3 or portal_destroyed"
 # Changes how the crown is lost: Tithe +5 (COINFALL-PASS-2 principle 6).
 power_weight = 15
+# It turns stash coins into crown saves: one crown saver a reign (DECISIONS 2026-12-12 item 22).
+exclusive_group = "crown_saver"
 
 # 40 more stash room. A hit on an empty purse spends 5 of this monarch's own stash coins
 # instead of the crown, at most 8 hits a night (critique C7).
