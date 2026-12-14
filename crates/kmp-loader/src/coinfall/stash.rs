@@ -48,6 +48,10 @@ static NIGHT: AtomicBool = AtomicBool::new(false);
 static LAST_HIT: AtomicU64 = AtomicU64::new(0);
 static NEXT_REFILL: AtomicU64 = AtomicU64::new(0);
 static REFILLING: AtomicBool = AtomicBool::new(false);
+/// Set while the game's hit handler runs for this machine's monarch: coins a hit knocks out
+/// fall through `CoinFellFromBag` too (seen live), and those are Greed's to grab, never the
+/// stash's (otherwise the stash would be free armour).
+static IN_HIT: AtomicBool = AtomicBool::new(false);
 static LEDGER: Mutex<BTreeMap<usize, u32>> = Mutex::new(BTreeMap::new());
 static LOADED: Mutex<Option<String>> = Mutex::new(None);
 
@@ -83,6 +87,9 @@ pub fn coins() -> u32 {
 pub fn set_night(night: bool, island_changed: bool) {
     if NIGHT.swap(night, Ordering::AcqRel) && !night {
         ARMOUR_USED.store(0, Ordering::Release);
+    }
+    if night {
+        REFILLING.store(false, Ordering::Release);
     }
     if island_changed {
         PRESS_GEMS.store(0, Ordering::Release);
@@ -166,7 +173,7 @@ type FellFn = unsafe extern "C-unwind" fn(Ptr, i32, *const c_void);
 unsafe extern "C-unwind" fn h_fell(this: Ptr, ty: i32, mi: *const c_void) {
     let caught = catch_unwind(AssertUnwindSafe(|| {
         C_FELL.fetch_add(1, Ordering::Relaxed);
-        if ty != 0 || REFILLING.load(Ordering::Acquire) {
+        if ty != 0 || IN_HIT.load(Ordering::Acquire) {
             return false;
         }
         let Some(sh) = crate::shared() else { return false };
@@ -238,12 +245,19 @@ unsafe extern "C-unwind" fn h_hit(this: Ptr, mult: i32, damager: Ptr, source: i3
                 }
             }
         }
-        Some((seat, coins_before, armour))
+        Some((seat, coins_before, armour, local))
     }))
     .ok()
     .flatten();
+    let local = before.is_some_and(|b| b.3);
+    if local {
+        IN_HIT.store(true, Ordering::Release);
+    }
     std::mem::transmute::<usize, HitFn>(T_HIT.load(Ordering::Acquire))(this, mult, damager, source, mi);
-    let Some((seat, coins_before, armour)) = before else { return };
+    if local {
+        IN_HIT.store(false, Ordering::Release);
+    }
+    let Some((seat, coins_before, armour, _)) = before else { return };
     let _ = catch_unwind(AssertUnwindSafe(|| {
         let Some(sh) = crate::shared() else { return };
         let after = purse(&sh.rt, this).unwrap_or(coins_before + armour);
