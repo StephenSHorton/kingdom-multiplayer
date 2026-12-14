@@ -1,0 +1,19 @@
+# Coinfall writ #159 (docs/design/COINFALL-COOP-CARDS.md §3.3, redesigned by critique K20). Our own name and text.
+[card]
+id = "lead_rein"
+number = 159
+name = "Lead Rein"
+tier = "gem"
+scope = "kingdom"
+banner = "kin"
+text = "Signal behind a crewmate's steed and it leads yours on a rein; your purse pays for what they build."
+set = "launch"
+multiplayer_only = true
+
+# The follower (within 2 u behind a walking leader) signals: their steed follows 1.5 u behind
+# and does not tire; the leader tires x1.15 per follower. What the leader pays, the follower's
+# purse pays back (kept at 6 or more, 30 a day). A held direction, the leader's signal, 6 u
+# apart, a hit or dusk outside the walls breaks it. Alone outside the walls: your steed walks home.
+[effect_1]
+verb = "crew"
+kind = "lead_rein"

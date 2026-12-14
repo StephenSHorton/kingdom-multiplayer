@@ -1,0 +1,17 @@
+# Coinfall writ #166 (docs/design/COINFALL-COOP-CARDS.md §3.6). Our own name and text.
+# Parked: it needs the oath (sworn partners, overlay rows Swear / Break), which is not built.
+[card]
+id = "changeling_crowns"
+number = 166
+name = "Changeling Crowns"
+tier = "gem"
+scope = "personal"
+banner = "kin"
+tags = "loud"
+text = "Sworn crowns who signal at the same moment trade places."
+set = "later"
+multiplayer_only = true
+
+[effect_1]
+verb = "crew"
+kind = "changeling_crowns"

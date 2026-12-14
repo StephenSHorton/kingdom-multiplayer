@@ -23,6 +23,12 @@ pub struct Now {
     pub night: bool,
     /// From the first snow to spring (Moneylender's Favour's window).
     pub winter: bool,
+    /// Crew windows (docs/design/COINFALL-COOP-CARDS.md), set by the loader, never sent: a crewmate
+    /// within 8 u of this monarch (Kin Raised), this monarch answers an open alarm (Hue and Cry),
+    /// the host's siege counts at a portal (Two-Crown Siege).
+    pub near_crew: bool,
+    pub answering: bool,
+    pub siege: bool,
 }
 
 /// One game field and what happens to it: `set`, or `base x mul + add` inside the bounds, then
@@ -105,6 +111,10 @@ pub struct StashPlan {
 
 pub fn stash_plan(r: &Reign, p: usize) -> StashPlan {
     let mut s = StashPlan::default();
+    // Common Purse with nobody left to share it: 15 more room of one's own (§3.1, solo fallback).
+    if r.players() <= 1 && crate::crew::plan(r, p).contains_key(&crate::card::CrewKind::CommonPurse) {
+        s.capacity += crate::crew::PURSE_EACH;
+    }
     for (_, c, seals) in held(r, p) {
         for e in &r.card(c).effects {
             if let Effect::Stash { capacity, armour, armour_hits, press, press_cap } = e {
@@ -179,6 +189,11 @@ pub fn playable(c: &Card) -> Result<(), &'static str> {
     for e in &c.effects {
         match e {
             Effect::Field(_) | Effect::DraftRule { .. } | Effect::Stash { .. } => {}
+            Effect::Crew(k) => {
+                if let Some(why) = crew_kept_out(*k) {
+                    return Err(why);
+                }
+            }
             Effect::Window { open, close, .. } => {
                 if window(*open, *close, Now::default()).is_none() {
                     return Err("window events not raised in game");
@@ -207,6 +222,15 @@ pub fn playable(c: &Card) -> Result<(), &'static str> {
         }
     }
     Ok(())
+}
+
+/// Crew writs the loader does not run yet (COINFALL-COOP-CARDS §11 lists why).
+pub fn crew_kept_out(k: crate::card::CrewKind) -> Option<&'static str> {
+    use crate::card::CrewKind::*;
+    match k {
+        ChangelingCrowns => Some("needs the oath (sworn partners), not built"),
+        _ => None,
+    }
 }
 
 /// Whether a window is open now; None for a pair of events the loader does not raise.
@@ -254,7 +278,7 @@ pub fn owner_side(class: &str, field: &str) -> bool {
 /// The Crown's Edge: ranks whose own bonus is not wired yet (Saddle's is an area around the
 /// monarch, Camp's a free recruit) give their step here, realm-wide.
 pub fn edge_ranks(r: &Reign, p: usize) -> u32 {
-    ranks(r, p, Banner::Saddle) + ranks(r, p, Banner::Camp)
+    ranks(r, p, Banner::Saddle) + ranks(r, p, Banner::Camp) + ranks(r, p, Banner::Kin)
 }
 
 /// The fields monarch `p`'s own machine writes for them: their steed, purse and item of power,
@@ -360,6 +384,17 @@ pub fn field_plans(r: &Reign, p: usize, now: Now) -> Vec<FieldPlan> {
         // Stands in for the free recruit a dawn: one more wanderer waits in each camp.
         at(&mut m, "BeggarCamp", "maxBeggars", "camp full").edge += 1.0;
     }
+    // Crew windows (COINFALL-COOP-CARDS): Kin Raised near a crewmate, the siege at a portal.
+    if now.near_crew && crate::crew::kin(r) != Threshold::None {
+        for (field, g) in [("walkStaminaRate", "steed_walk_stamina"), ("runStaminaRate", "steed_run_stamina")] {
+            at(&mut m, "Steed", field, "kin raised").mul *= 0.9;
+            groups.insert(("Steed".into(), field.into()), cap_group(g).expect("cap group"));
+        }
+    }
+    if now.siege && r.kingdom().iter().any(|c| r.card(*c).effects.contains(&Effect::Crew(crate::card::CrewKind::TwoCrownSiege))) {
+        at(&mut m, "Knight", "_portalDamage", "two_crown_siege").mul *= crate::crew::SIEGE_PORTAL_MUL;
+        groups.insert(("Knight".into(), "_portalDamage".into()), cap_group("knight_portal_damage").expect("cap group"));
+    }
     // Cap groups bound the writs' total, at every seal.
     for (k, g) in groups {
         let f = m.get_mut(&k).expect("planned");
@@ -369,6 +404,13 @@ pub fn field_plans(r: &Reign, p: usize, now: Now) -> Vec<FieldPlan> {
             SumMax(_) => f.add = g.kind.clip(f.add),
             ValueMax(x) => f.max = Some(f.max.map_or(x, |y| y.min(x))),
         }
+    }
+    // Hue and Cry: an answering steed runs faster and does not tire (owner side, outside caps).
+    if let Some(s) = crate::crew::plan(r, p).get(&crate::card::CrewKind::HueAndCry).filter(|_| now.answering) {
+        let v = crate::crew::alarm_speed(*s);
+        at(&mut m, "Steed", "walkSpeed", "hue_and_cry").mul *= v;
+        at(&mut m, "Steed", "runSpeed", "hue_and_cry").mul *= v;
+        at(&mut m, "Steed", "runStaminaRate", "hue_and_cry").set = Some(0.0);
     }
     // Ranks past Full: uncapped axes.
     let mut edge = |class: &str, field: &str, x: f64, from: &str| {
@@ -380,7 +422,8 @@ pub fn field_plans(r: &Reign, p: usize, now: Now) -> Vec<FieldPlan> {
     edge("Wall", "bonusHitPointsMultiplier", 0.04 * all_ranks(Banner::Bastion) as f64, "bastion ranks");
     edge("Knight", "_attackDamage", 0.1 * all_ranks(Banner::Bounty) as f64, "bounty ranks");
     edge("Knight", "_portalDamage", 0.05 * all_ranks(Banner::Bounty) as f64, "bounty ranks");
-    let e = 0.05 * (all_ranks(Banner::Saddle) + all_ranks(Banner::Camp)) as f64;
+    // Kin ranks stand in on the Crown's Edge until "soldiers near two monarchs" is wired.
+    let e = 0.05 * (all_ranks(Banner::Saddle) + all_ranks(Banner::Camp) + all_ranks(Banner::Kin)) as f64;
     edge("Arrow", "hitDamage", e, "crown's edge");
     edge("Knight", "_attackDamage", e, "crown's edge");
     m.into_values().collect()
@@ -487,7 +530,7 @@ mod tests {
     use crate::rules::{Rules, Step};
 
     /// Launch writs the loader honours (COINFALL-PASS-2 §5).
-    const LIVE_POOL: usize = 71;
+    const LIVE_POOL: usize = 78;
 
     fn pool() -> Vec<Card> {
         crate::pack::builtin(&FieldTable::builtin()).cards.into_iter().filter(|c| c.set == SetKind::Launch && playable(c).is_ok()).collect()
@@ -560,11 +603,11 @@ mod tests {
     fn windows_open_and_close() {
         let mut r = reign();
         give(&mut r, "red_sky_embers", 1);
-        let moon = Now { red_moon: true, night: true, winter: false };
+        let moon = Now { red_moon: true, night: true, winter: false, ..Now::default() };
         assert_eq!(plan(&r, moon, "Arrow", "isFireArrow").unwrap().set, Some(1.0));
-        assert!(plan(&r, Now { red_moon: false, night: true, winter: false }, "Arrow", "isFireArrow").is_none());
+        assert!(plan(&r, Now { red_moon: false, night: true, winter: false, ..Now::default() }, "Arrow", "isFireArrow").is_none());
         // Day and night windows (no writ uses them since pass 2 cut Moonlit Pace and Sunlit Road).
-        let night = Now { red_moon: false, night: true, winter: false };
+        let night = Now { red_moon: false, night: true, winter: false, ..Now::default() };
         assert_eq!((window(Event::Dusk, Event::DayStart, night), window(Event::DayStart, Event::Dusk, night)), (Some(true), Some(false)));
     }
 
@@ -671,7 +714,7 @@ mod tests {
     #[test]
     fn no_writs_change_nothing() {
         let r = reign();
-        for now in [Now::default(), Now { red_moon: true, night: true, winter: false }] {
+        for now in [Now::default(), Now { red_moon: true, night: true, winter: false, ..Now::default() }] {
             assert!(field_plans(&r, 0, now).is_empty());
         }
         for e in EVENTS {
@@ -729,7 +772,7 @@ mod tests {
         give(&mut r, "fletchers_due", 2);
         let c = r.index_of("ashen_vigil").unwrap();
         r.grant(Owner::Crew, c).unwrap();
-        let moon = Now { red_moon: true, night: true, winter: false };
+        let moon = Now { red_moon: true, night: true, winter: false, ..Now::default() };
         let f = plan(&r, moon, "Archer", "_cooldownReduction").unwrap();
         assert!((f.add - 0.3).abs() < 1e-9 && (f.edge - 0.3).abs() < 1e-9, "{f:?}");
         assert!(plan(&r, Now::default(), "Archer", "_cooldownReduction").unwrap().edge == 0.0);

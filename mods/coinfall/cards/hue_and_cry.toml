@@ -1,0 +1,19 @@
+# Coinfall writ #154 (docs/design/COINFALL-COOP-CARDS.md §3.2, critique K13). Our own name and text.
+[card]
+id = "hue_and_cry"
+number = 154
+name = "Hue and Cry"
+tier = "copper"
+scope = "kingdom"
+banner = ["kin", "saddle"]
+text = "When a crown is struck, every other steed runs to help."
+set = "launch"
+multiplayer_only = true
+seals = 2
+
+# A Greed hit that costs a monarch coins raises an alarm for 10 s (seal 2: 15 s): every other
+# steed riding toward the victim runs x1.25 (seal 2: x1.4) and does not tire. One alarm per
+# victim per 20 s; for the crew, a new one only 8 s after the last one closed.
+[effect_1]
+verb = "crew"
+kind = "hue_and_cry"

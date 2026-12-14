@@ -855,3 +855,11 @@ method opt Assembly-CSharp.dll - Wallet RemoveCurrency 2
 method opt Assembly-CSharp.dll - Wallet AddCurrency 2
 method opt Assembly-CSharp.dll - Player get_hasCrown 0
 method opt Assembly-CSharp.dll - Farmland DropCoins 0
+# --- Coinfall crew writs (docs/design/COINFALL-COOP-CARDS.md)
+method opt Assembly-CSharp.dll - Player Rear 1
+class  opt Assembly-CSharp.dll - Tower
+class  opt Assembly-CSharp.dll - Wall
+class  opt Assembly-CSharp.dll - Portal
+class  opt Assembly-CSharp.dll - ConstructionBuildingComponent
+method opt Assembly-CSharp.dll - ConstructionBuildingComponent ForceComplete 0
+method opt Assembly-CSharp.dll - ConstructionBuildingComponent get_NeedsMoreWork 0

@@ -788,6 +788,13 @@ impl Reign {
         ids
     }
 
+    /// A bonus Crown screen for the crew with its gates waived (Two-Crown Siege's reward,
+    /// COINFALL-COOP-CARDS #156); the caller keeps it to once an island.
+    pub fn open_crew_crown(&mut self) -> u32 {
+        let ids = self.open_bonus(Who::Crew, Owner::Crew, true);
+        ids[0]
+    }
+
     /// Bonus Crown screens (quests, Greedmarks). `waive` waives Crown gates on them once;
     /// without it a screen with no eligible Crown fills with Gems (then Coppers).
     fn open_bonus(&mut self, who: Who, owner: Owner, waive: bool) -> Vec<u32> {

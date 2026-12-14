@@ -1,0 +1,17 @@
+# Coinfall writ #152 (docs/design/COINFALL-COOP-CARDS.md §3.1). Our own name and text.
+[card]
+id = "even_keel"
+number = 152
+name = "Even Keel"
+tier = "copper"
+scope = "kingdom"
+banner = ["kin", "sheaf"]
+text = "At every landfall and first snow, the crew's purses even out."
+set = "launch"
+multiplayer_only = true
+
+# At land and season_winter: each purse over the mean gives at most 20, the poorest take it
+# first. Nothing moves when every purse is within 5 of the mean. No coin is made.
+[effect_1]
+verb = "crew"
+kind = "even_keel"

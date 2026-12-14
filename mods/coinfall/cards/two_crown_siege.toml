@@ -1,0 +1,17 @@
+# Coinfall writ #156 (docs/design/COINFALL-COOP-CARDS.md §3.2, replaces #47). Our own name and text.
+[card]
+id = "two_crown_siege"
+number = 156
+name = "Two-Crown Siege"
+tier = "gem"
+scope = "kingdom"
+banner = ["kin", "bounty"]
+text = "Bring two crowns to a portal and it cracks faster; break it together and the crew drafts a Crown."
+set = "launch"
+multiplayer_only = true
+
+# While max(2, N/3 rounded up) monarchs are within 15 u of a portal, knights hit it x1.5. When it
+# crumbles with that many within 20 u, the crew gets a Crown screen with gates waived, once an island.
+[effect_1]
+verb = "crew"
+kind = "two_crown_siege"

@@ -14,6 +14,16 @@
 //!   handler; what went is written down by seat and paid back in part at dawn (V7). Host only:
 //!   a co-op client's ledger is the host's to keep.
 //!
+//! - **Co-op** (docs/design/COINFALL-COOP-CARDS.md step 0): a client's monarch is hit on the host
+//!   (run-1797208798), so the host spends that client's armour from the stash count the client
+//!   reports (`STASH`), before the game's hit handler, into the host's copy of the purse; then it
+//!   sends the client `HIT` (coins lost, armour spent). The client books the armour and stops its
+//!   refill for 5 s, as a local hit does. Every hit the host sees goes into a queue for the crew
+//!   writs (Hue and Cry, Lead Rein).
+//! - **Common Purse** (`pooled`): the catch goes into the crew's pool on the host while the host's
+//!   word says there is room; the refill is the host's (one payment per purse); armour spends this
+//!   player's own balance in the pool.
+//!
 //! The vanilla bag type and its saved field are never touched. Counts live in the camp's caps
 //! (`stash@0`, `grow@0`, `ledger@<seat>`), so they ride the sidecar with the rest.
 
@@ -53,6 +63,37 @@ static REFILLING: AtomicBool = AtomicBool::new(false);
 /// stash's (otherwise the stash would be free armour).
 static IN_HIT: AtomicBool = AtomicBool::new(false);
 static LEDGER: Mutex<BTreeMap<usize, u32>> = Mutex::new(BTreeMap::new());
+/// Host: what it knows of another seat's stash, for that seat's armour (the client's `STASH`, or
+/// its own balance in the Common Purse), and Kin Full's "shoulder to shoulder" for every seat.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SeatStash {
+    pub plan: StashPlan,
+    pub coins: u32,
+    pub used: u32,
+    /// A crewmate within 6 u and Kin Full: the first hit tonight costs nothing.
+    pub shoulder: bool,
+    pub shoulder_used: bool,
+}
+static SEATS: Mutex<BTreeMap<usize, SeatStash>> = Mutex::new(BTreeMap::new());
+/// A hit the host (or a solo game) saw, for the crew writs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HitSeen {
+    pub seat: usize,
+    pub lost: u32,
+    pub armour: u32,
+    pub local: bool,
+    pub x: f32,
+}
+static HITS: Mutex<Vec<HitSeen>> = Mutex::new(Vec::new());
+/// Common Purse: the catch goes to the pool (room from the host), deposits waiting to be told,
+/// this player's own balance, and pool coins spent here as armour.
+static POOLED: AtomicBool = AtomicBool::new(false);
+static POOL_ROOM: AtomicU32 = AtomicU32::new(0);
+static POOL_OWN: AtomicU32 = AtomicU32::new(0);
+static PUT: AtomicU32 = AtomicU32::new(0);
+static TOOK: AtomicU32 = AtomicU32::new(0);
+pub static C_SHOULDER: AtomicU64 = AtomicU64::new(0);
+pub static C_NOTICES: AtomicU64 = AtomicU64::new(0);
 static LOADED: Mutex<Option<String>> = Mutex::new(None);
 
 pub static C_CAUGHT: AtomicU64 = AtomicU64::new(0);
@@ -87,6 +128,10 @@ pub fn coins() -> u32 {
 pub fn set_night(night: bool, island_changed: bool) {
     if NIGHT.swap(night, Ordering::AcqRel) && !night {
         ARMOUR_USED.store(0, Ordering::Release);
+        for s in lock(&SEATS).values_mut() {
+            s.used = 0;
+            s.shoulder_used = false;
+        }
     }
     if night {
         REFILLING.store(false, Ordering::Release);
@@ -137,6 +182,72 @@ pub fn sync(key: &str, caps: &mut BTreeMap<String, (String, u32)>) {
     }
 }
 
+/// Host: the seats it keeps armour for (plans and Kin Full), each poll. `coins` stays what the
+/// seat last said unless `pool_own` gives its Common Purse balance.
+pub fn set_seats(seats: &[(usize, StashPlan, bool, Option<u32>)]) {
+    let mut g = lock(&SEATS);
+    g.retain(|k, _| seats.iter().any(|s| s.0 == *k));
+    for (seat, plan, shoulder, own) in seats {
+        let e = g.entry(*seat).or_default();
+        e.plan = *plan;
+        e.shoulder = *shoulder;
+        if let Some(o) = own {
+            e.coins = *o;
+        }
+    }
+}
+
+/// Host: a client's own stash count (`STASH`).
+pub fn seat_coins(seat: usize, coins: u32) {
+    lock(&SEATS).entry(seat).or_default().coins = coins;
+}
+
+/// Hits the host (or a solo game) saw since the last call.
+pub fn take_hits() -> Vec<HitSeen> {
+    std::mem::take(&mut *lock(&HITS))
+}
+
+/// Client: the host's word that Greed hit this monarch there.
+pub fn hit_notice(lost: u32, armour: u32) {
+    LAST_HIT.store(tick_ms(), Ordering::Release);
+    REFILLING.store(false, Ordering::Release);
+    C_NOTICES.fetch_add(1, Ordering::Relaxed);
+    if armour > 0 {
+        if !POOLED.load(Ordering::Acquire) {
+            let c = coins();
+            COINS.store(c.saturating_sub(armour), Ordering::Release);
+        }
+        ARMOUR_USED.fetch_add(1, Ordering::AcqRel);
+        C_ARMOUR.fetch_add(1, Ordering::Relaxed);
+        info!("coinfall: Strongbox (on the host): {armour} stash coins took the hit instead of the crown");
+    }
+    *lock(&LAST_HIT_SEEN) = Some(Json::obj().with("seat", "host's word").with("lost", lost).with("armour", armour).with("at_ms", tick_ms()));
+}
+
+/// Common Purse on or off for this machine; on, the room it may catch into and its own balance.
+/// Turning it on puts what the own stash holds into the pool (it replaces the stash).
+pub fn set_pool(on: bool, room: u32, own: u32) {
+    let was = POOLED.swap(on, Ordering::AcqRel);
+    if on && !was {
+        let c = COINS.swap(0, Ordering::AcqRel);
+        PUT.fetch_add(c, Ordering::AcqRel);
+        if c > 0 {
+            info!("coinfall: Common Purse: {c} stash coins go into the crew's pool");
+        }
+    }
+    POOL_ROOM.store(room, Ordering::Release);
+    POOL_OWN.store(own, Ordering::Release);
+}
+
+pub fn pooled() -> bool {
+    POOLED.load(Ordering::Acquire)
+}
+
+/// Coins caught into the pool here since the last call, and pool coins spent here as armour.
+pub fn take_pool_moves() -> (u32, u32) {
+    (PUT.swap(0, Ordering::AcqRel), TOOK.swap(0, Ordering::AcqRel))
+}
+
 /// Forgets the camp (stand-down): the next camp loads its own.
 pub fn forget() {
     *lock(&LOADED) = None;
@@ -182,7 +293,18 @@ unsafe extern "C-unwind" fn h_fell(this: Ptr, ty: i32, mi: *const c_void) {
             return false;
         }
         let Some(w) = wallet_of(rt, this) else { return false };
-        if coins() < capacity() {
+        if POOLED.load(Ordering::Acquire) {
+            let room = POOL_ROOM.load(Ordering::Acquire);
+            if room > 0 {
+                if !wallet_remove(rt, w, 1) {
+                    return false;
+                }
+                POOL_ROOM.store(room - 1, Ordering::Release);
+                PUT.fetch_add(1, Ordering::AcqRel);
+                C_CAUGHT.fetch_add(1, Ordering::Relaxed);
+                return true;
+            }
+        } else if coins() < capacity() {
             if !wallet_remove(rt, w, 1) {
                 return false;
             }
@@ -229,14 +351,33 @@ unsafe extern "C-unwind" fn h_hit(this: Ptr, mult: i32, damager: Ptr, source: i3
         let seat = if local { Some(0usize) } else { crate::players::players().seen(rt).into_iter().find(|m| m.monarch as Ptr == this).map(|m| m.slot as usize) };
         let coins_before = purse(rt, this)?;
         let mut armour = 0;
+        let crowned = crate::coop::invoke_inst(rt, this, "get_hasCrown", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)) == Some(1);
+        let host = !crate::coop::is_client(rt);
+        // Kin Full: the first hit tonight with a crewmate at one's shoulder costs nothing (a purse
+        // with coins only; an empty purse still loses the crown).
+        if let (Some(s), true) = (seat, host && NIGHT.load(Ordering::Acquire) && coins_before > 0) {
+            let mut g = lock(&SEATS);
+            if let Some(e) = g.get_mut(&s).filter(|e| e.shoulder && !e.shoulder_used) {
+                e.shoulder_used = true;
+                C_SHOULDER.fetch_add(1, Ordering::Relaxed);
+                info!("coinfall: Kin Full: seat {s}'s hit with a crewmate at the shoulder cost nothing");
+                return Some((seat, coins_before, 0, local, true));
+            }
+        }
         if local {
             LAST_HIT.store(tick_ms(), Ordering::Release);
             let p = *lock(&PLAN);
-            let crowned = crate::coop::invoke_inst(rt, this, "get_hasCrown", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)) == Some(1);
-            if coins_before == 0 && crowned && p.armour > 0 && coins() >= p.armour && ARMOUR_USED.load(Ordering::Acquire) < p.armour_hits {
+            let pooled = POOLED.load(Ordering::Acquire);
+            let have = if pooled { POOL_OWN.load(Ordering::Acquire) } else { coins() };
+            if coins_before == 0 && crowned && p.armour > 0 && have >= p.armour && ARMOUR_USED.load(Ordering::Acquire) < p.armour_hits {
                 if let Some(w) = wallet_of(rt, this) {
                     if wallet_add(rt, w, 0, p.armour as i32) {
-                        COINS.fetch_sub(p.armour, Ordering::AcqRel);
+                        if pooled {
+                            POOL_OWN.fetch_sub(p.armour, Ordering::AcqRel);
+                            TOOK.fetch_add(p.armour, Ordering::AcqRel);
+                        } else {
+                            COINS.fetch_sub(p.armour, Ordering::AcqRel);
+                        }
                         ARMOUR_USED.fetch_add(1, Ordering::AcqRel);
                         C_ARMOUR.fetch_add(1, Ordering::Relaxed);
                         armour = p.armour;
@@ -244,11 +385,29 @@ unsafe extern "C-unwind" fn h_hit(this: Ptr, mult: i32, damager: Ptr, source: i3
                     }
                 }
             }
+        } else if let (Some(s), true) = (seat, host && coins_before == 0 && crowned) {
+            // Another player's monarch, hit here: its armour comes from what it said it holds.
+            let mut g = lock(&SEATS);
+            if let Some(e) = g.get_mut(&s).filter(|e| e.plan.armour > 0 && e.coins >= e.plan.armour && e.used < e.plan.armour_hits) {
+                if let Some(w) = wallet_of(rt, this) {
+                    if wallet_add(rt, w, 0, e.plan.armour as i32) {
+                        e.coins -= e.plan.armour;
+                        e.used += 1;
+                        armour = e.plan.armour;
+                        C_ARMOUR.fetch_add(1, Ordering::Relaxed);
+                        info!("coinfall: Strongbox: seat {s}'s {armour} stash coins took the hit instead of the crown");
+                    }
+                }
+            }
         }
-        Some((seat, coins_before, armour, local))
+        Some((seat, coins_before, armour, local, false))
     }))
     .ok()
     .flatten();
+    if before.is_some_and(|b| b.4) {
+        // Shouldered: the game's hit handler does not run.
+        return;
+    }
     let local = before.is_some_and(|b| b.3);
     if local {
         IN_HIT.store(true, Ordering::Release);
@@ -257,7 +416,7 @@ unsafe extern "C-unwind" fn h_hit(this: Ptr, mult: i32, damager: Ptr, source: i3
     if local {
         IN_HIT.store(false, Ordering::Release);
     }
-    let Some((seat, coins_before, armour, _)) = before else { return };
+    let Some((seat, coins_before, armour, local, _)) = before else { return };
     let _ = catch_unwind(AssertUnwindSafe(|| {
         let Some(sh) = crate::shared() else { return };
         let after = purse(&sh.rt, this).unwrap_or(coins_before + armour);
@@ -267,6 +426,13 @@ unsafe extern "C-unwind" fn h_hit(this: Ptr, mult: i32, damager: Ptr, source: i3
         C_HITS.fetch_add(1, Ordering::Relaxed);
         if let (Some(s), true) = (seat, own > 0 && !crate::coop::is_client(&sh.rt)) {
             *lock(&LEDGER).entry(s).or_default() += own;
+        }
+        if let (Some(s), false) = (seat, crate::coop::is_client(&sh.rt)) {
+            let x = crate::debug::position(&sh.rt, this).map_or(0.0, |p| p[0]);
+            let mut q = lock(&HITS);
+            if q.len() < 64 {
+                q.push(HitSeen { seat: s, lost: own, armour, local, x });
+            }
         }
         *lock(&LAST_HIT_SEEN) = Some(Json::obj().with("seat", seat).with("before", coins_before).with("after", after).with("armour", armour).with("lost", own).with("source", source).with("at_ms", tick_ms()));
     }));
@@ -280,7 +446,7 @@ pub unsafe fn install(rt: &Runtime) -> Result<(), String> {
 /// By day, away from a hit, a low purse takes a coin a beat from the stash.
 pub unsafe fn tick(rt: &Runtime) {
     let now = tick_ms();
-    if coins() == 0 || NIGHT.load(Ordering::Acquire) || now < NEXT_REFILL.load(Ordering::Acquire) || now.saturating_sub(LAST_HIT.load(Ordering::Acquire)) < AFTER_HIT_MS {
+    if POOLED.load(Ordering::Acquire) || coins() == 0 || NIGHT.load(Ordering::Acquire) || now < NEXT_REFILL.load(Ordering::Acquire) || now.saturating_sub(LAST_HIT.load(Ordering::Acquire)) < AFTER_HIT_MS {
         return;
     }
     NEXT_REFILL.store(now + REFILL_MS, Ordering::Release);
@@ -325,4 +491,11 @@ pub fn state() -> Json {
         .with("hits", C_HITS.load(Ordering::Relaxed))
         .with("last_hit", lock(&LAST_HIT_SEEN).clone())
         .with("ledger", Json::Arr(lock(&LEDGER).iter().map(|(s, v)| Json::obj().with("seat", *s).with("coins", *v)).collect()))
+        .with("pooled", Json::obj().with("on", POOLED.load(Ordering::Relaxed)).with("room", POOL_ROOM.load(Ordering::Relaxed)).with("own", POOL_OWN.load(Ordering::Relaxed)).with("put_waiting", PUT.load(Ordering::Relaxed)))
+        .with("host_notices", C_NOTICES.load(Ordering::Relaxed))
+        .with("shouldered", C_SHOULDER.load(Ordering::Relaxed))
+        .with(
+            "seats",
+            Json::Arr(lock(&SEATS).iter().map(|(s, e)| Json::obj().with("seat", *s).with("coins", e.coins).with("armour", e.plan.armour).with("used_tonight", e.used).with("shoulder", e.shoulder)).collect()),
+        )
 }

@@ -1,0 +1,18 @@
+# Coinfall writ #151 (docs/design/COINFALL-COOP-CARDS.md §3.1, trigger fallback K9). Our own name and text.
+[card]
+id = "raise_the_roof"
+number = 151
+name = "Raise the Roof"
+tier = "copper"
+scope = "kingdom"
+banner = ["kin", "bastion"]
+text = "A build two crowns stand at together rises at once."
+set = "launch"
+multiplayer_only = true
+seals = 2
+
+# Two crowned monarchs within 4 u of a build under way, and one signals: it is finished at once.
+# A wall finished so gets 20% more hit points. 3 a day (seal 2: 5).
+[effect_1]
+verb = "crew"
+kind = "raise_the_roof"

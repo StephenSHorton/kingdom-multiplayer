@@ -1,0 +1,19 @@
+# Coinfall writ #142 (docs/design/COINFALL-COOP-CARDS.md §3.1, amended by critique K14). Our own name and text.
+[card]
+id = "shared_saddlebags"
+number = 142
+name = "Common Purse"
+tier = "gem"
+scope = "all"
+banner = ["saddle", "kin"]
+text = "The crew's saddlebags are one."
+set = "launch"
+multiplayer_only = true
+
+# One pool on the host: every monarch's stash room plus 15 each. Coins spilling from any full
+# purse go in; by day it refills the emptiest purses (30 or less, up to 35) in one payment each.
+# A monarch draws at most 15 + 5 per island a day beyond what they put in that day. No refill by
+# night. With nobody left to share it: 15 more stash room of one's own.
+[effect_1]
+verb = "crew"
+kind = "common_purse"

@@ -31,6 +31,7 @@
 //!   touches its own campaign's state.
 //! - In the game's own Steam co-op (no kmp session) the mod stands down.
 
+mod crew;
 mod economy;
 mod fields;
 mod game;
@@ -74,11 +75,14 @@ pub struct Settings {
     pub reopen_key: Option<i32>,
     /// The controller button that does the same.
     pub reopen_pad: crate::counter::PadButton,
+    /// The crew signal (COINFALL-COOP-CARDS §2.8): its own key and controller button.
+    pub signal_key: Option<i32>,
+    pub signal_pad: crate::counter::PadButton,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { enabled: true, opt_in_new: true, reopen_key: reopen::DEFAULT_KEY, reopen_pad: reopen::DEFAULT_PAD }
+        Settings { enabled: true, opt_in_new: true, reopen_key: reopen::DEFAULT_KEY, reopen_pad: reopen::DEFAULT_PAD, signal_key: crew::DEFAULT_KEY, signal_pad: crew::DEFAULT_PAD }
     }
 }
 
@@ -93,7 +97,11 @@ opt_in_new = true\n\
 # (\"none\" = no key or button: walking back inside the walls brings it back instead).\n\
 reopen_key = \"e\"\n\
 # \"r3\" (right stick click), \"l3\", \"view\" or \"none\".\n\
-reopen_pad = \"r3\"\n";
+reopen_pad = \"r3\"\n\
+# The crew signal (co-op writs): the steed rears and the writ that fits where you stand acts.\n\
+# Its own key and controller button (\"l3\" = left stick click; \"none\" = no button).\n\
+signal_key = \"q\"\n\
+signal_pad = \"l3\"\n";
 
 impl Settings {
     pub fn is_key(k: &str) -> bool {
@@ -113,6 +121,14 @@ impl Settings {
                 Some(b) => self.reopen_pad = b,
                 None => return false,
             },
+            ("signal_key", Value::Str(s)) => match reopen::parse_key(s) {
+                Some(k) => self.signal_key = k,
+                None => return false,
+            },
+            ("signal_pad", Value::Str(s)) => match crate::counter::PadButton::parse(s) {
+                Some(b) => self.signal_pad = b,
+                None => return false,
+            },
             // Older files have it. Not used: the director runs with Coinfall and its tier is the step.
             ("step", Value::Int(_)) if k.starts_with("coinfall.") => {}
             _ => return false,
@@ -121,6 +137,8 @@ impl Settings {
     }
     fn json(&self) -> Json {
         Json::obj().with("enabled", self.enabled).with("opt_in_new", self.opt_in_new).with("reopen_key", reopen::key_name(self.reopen_key)).with("reopen_pad", self.reopen_pad.name())
+            .with("signal_key", reopen::key_name(self.signal_key))
+            .with("signal_pad", self.signal_pad.name())
     }
 }
 
@@ -1300,7 +1318,7 @@ fn tell(l: &mut Live) {
         camp: token(&camp.key, camp.reign_no),
         on: true,
         day: camp.last_dawn,
-        now: Now { red_moon: facts.red_moon, night: facts.night, winter: facts.season == SEASON_WINTER },
+        now: Now { red_moon: facts.red_moon, night: facts.night, winter: facts.season == SEASON_WINTER, ..Now::default() },
         show: right_time(&facts),
         threat: crate::director::active(),
         snap: net::public(&camp.reign),
@@ -1361,6 +1379,7 @@ unsafe fn on_host(rt: &Runtime, l: &mut Live, body: &[u8]) {
         Some(Msg::Pay(c)) => {
             game::put(rt, c.coins, c.gems);
         }
+        Some(m @ (Msg::PayShown(_) | Msg::Pool(_) | Msg::Crew(_) | Msg::Hit { .. } | Msg::Levy { .. })) => crew::from_host(rt, m),
         _ => nonsense(l, "the host", body),
     }
 }
@@ -1396,7 +1415,13 @@ unsafe fn hear(rt: &Runtime, l: &mut Live) {
     }
     for (peer, body) in crate::modnet::take_reliable(ID) {
         match role {
-            Role::Host => on_act(rt, l, peer, &body),
+            Role::Host => match net::decode(&body) {
+                Some(Msg::Act(_)) | None => on_act(rt, l, peer, &body),
+                Some(m) => match l.camp.as_ref().and_then(|c| c.seats.iter().find(|s| s.1.peer == peer).map(|s| *s.0)) {
+                    Some(seat) => crew::from_client(rt, l, seat, m),
+                    None => nonsense(l, &format!("peer {peer}"), &body),
+                },
+            },
             _ if peer == kmp_net::HOST_PEER => on_host(rt, l, &body),
             _ => {}
         }
@@ -1500,6 +1525,7 @@ unsafe fn stand_down(rt: &Runtime, l: &mut Live, why: &str) {
     if ACTING.swap(false, Ordering::AcqRel) {
         fields::restore_all(rt);
         stash::forget();
+        crew::reset();
     }
     l.facts = None;
     l.can_open = false;
@@ -1697,6 +1723,9 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
             c.portal_fell = true;
             c.reign.world.portal_destroyed = true;
             pay(rt, c, &f, Event::PortalCrumble);
+            if crew::portal_fell(c, &f) {
+                flush(c, "two-crown siege");
+            }
         }
     }
     if let Some(w) = was.filter(|w| w.land == f.land) {
@@ -1715,7 +1744,10 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
         if f.season != w.season {
             match f.season {
                 SEASON_AUTUMN => pay(rt, c, &f, Event::SeasonAutumn),
-                SEASON_WINTER => pay(rt, c, &f, Event::SeasonWinter),
+                SEASON_WINTER => {
+                    pay(rt, c, &f, Event::SeasonWinter);
+                    crew::event(rt, c, Event::SeasonWinter);
+                }
                 SEASON_SPRING => pay(rt, c, &f, Event::SeasonSpring),
                 _ => {}
             }
@@ -1736,6 +1768,7 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
         }
         if landing {
             pay(rt, c, &f, Event::Land);
+            crew::event(rt, c, Event::Land);
         }
         if moon {
             pay(rt, c, &f, Event::RedMoonClear);
@@ -1785,14 +1818,17 @@ unsafe fn tick(rt: &Runtime) {
     stash::tick(rt);
     reopen_tick(rt, l);
     badge_tick(rt, l);
+    if ACTING.load(Ordering::Acquire) || l.mirror.reign.is_some() {
+        crew::tick(rt, l);
+    }
     if ACTING.load(Ordering::Acquire) && !fields::step(rt) && now >= NEXT_SWEEP.load(Ordering::Acquire) {
         NEXT_SWEEP.store(now + SWEEP_MS, Ordering::Release);
         if let (Some(c), Some(f)) = (&l.camp, l.facts) {
-            fields::begin(effects::field_plans(&c.reign, ME, Now { red_moon: f.red_moon, night: f.night, winter: f.season == SEASON_WINTER }));
+            fields::begin(effects::field_plans(&c.reign, ME, crew::flags(Now { red_moon: f.red_moon, night: f.night, winter: f.season == SEASON_WINTER, ..Now::default() })));
         } else if let (Some(t), Some(st)) = (table(l), &l.mirror.state) {
             stash::set_plan(effects::stash_plan(t.r, t.me));
             stash::set_night(st.now.night, false);
-            fields::begin(effects::owner_plans(t.r, t.me, st.now));
+            fields::begin(effects::owner_plans(t.r, t.me, crew::flags(st.now)));
         }
     }
 }
@@ -1825,6 +1861,9 @@ impl crate::mods::Mod for CoinfallMod {
         if let Err(e) = stash::install(rt) {
             warn!("coinfall: the stash and the hit ledger are off in this build: {e}");
         }
+        if let Err(e) = crew::install(rt) {
+            warn!("coinfall: Rook Post's load is off in this build: {e}");
+        }
         game::hook(rt, "Portal", "Crumble", 1, h_crumble as *const () as usize, &T_CRUMBLE)?;
         game::hook(rt, "WorldEatingSerpentPortal", "Crumble", 1, h_crumble_serpent as *const () as usize, &T_CRUMBLE_SERPENT)?;
         crate::sidecar::register_flusher(ID, flush_after_save);
@@ -1844,7 +1883,7 @@ impl crate::mods::Mod for CoinfallMod {
             Command { name: "draft", main_thread: true, handler: cmd_draft, help: "{writs?: [ids], slot?, crew?}: opens a draft now and shows it at any hour, on every player's screen; writs = put these on the front screen instead of the drawn ones (or on the screen of the player in slot, or on the crew's)" },
             Command { name: "act", main_thread: true, handler: cmd_act, help: "{do: pick|reroll|banish|gamble|skip, k?}: a choice on this player's front screen without the keys (costs are charged; on a crew screen in co-op pick and skip are votes; a client's goes to the host, see table.answers)" },
             Command { name: "grant", main_thread: true, handler: cmd_grant, help: "{writ, seals?, slot?}: adds seals of a writ to the monarch in slot (default: this one) or the kingdom" },
-            Command { name: "press", main_thread: false, handler: cmd_press, help: "{dir?: -1|0|1, pay?, sprint?, ms?, reopen?, any_focus?}: test only: keys held where Player.Update hands the monarch its input, while a draft is open; reopen = the reopen key/button reads as held for 150 ms through the same edge and focus/play/Mods screen checks as a real press (any_focus: all but the focus check)" },
+            Command { name: "press", main_thread: false, handler: cmd_press, help: "{dir?: -1|0|1, pay?, sprint?, ms?, reopen?, signal?, any_focus?}: test only: keys held where Player.Update hands the monarch its input, while a draft is open or the steed is led (Lead Rein: a held direction takes the reins back); reopen = the reopen key/button reads as held for 150 ms through the same edge and focus/play/Mods screen checks as a real press; signal = the crew signal key reads as pressed once through the same checks (cooldown, draft, Mods screen, play), the steed rears and the host resolves it (any_focus: all but the focus check)" },
         ] {
             ctl::register(c);
         }
@@ -1961,6 +2000,8 @@ fn cmd_state(req: &Json) -> Json {
     j.set("paid", Json::obj().with("coins", game::C_COINS.load(Ordering::Relaxed)).with("gems", game::C_GEMS.load(Ordering::Relaxed)));
     j.set("economy", economy::state());
     j.set("stash", stash::state());
+    j.set("crew", crew::state());
+    j.set("signal", Json::obj().with("key", reopen::key_name(s.signal_key)).with("pad", crew::pad_of(&s).name()));
     j.set("granary", with_live(|l| l.camp.as_ref().and_then(|c| c.caps.get(GRANARY).map(|e| e.1))));
     if req.bool("fields") == Some(true) {
         j.set("fields", fields::json(&sh.rt));
@@ -2067,6 +2108,10 @@ fn cmd_grant(req: &Json) -> Json {
 }
 
 fn cmd_press(req: &Json) -> Json {
+    if req.bool("signal") == Some(true) {
+        crew::fake(150, req.bool("any_focus") == Some(true));
+        return Json::obj().with("ms", 150).with("signal", true);
+    }
     if req.bool("reopen") == Some(true) {
         reopen::fake(150, req.bool("any_focus") == Some(true));
         return Json::obj().with("ms", 150).with("reopen", true);
@@ -2246,7 +2291,7 @@ mod tests {
         for i in 0..r.cards().len() {
             r.grant(Owner::Player(0), i);
         }
-        for now in [Now { red_moon: true, night: true, winter: false }, Now::default()] {
+        for now in [Now { red_moon: true, night: true, winter: false, ..Now::default() }, Now::default()] {
             let plans = effects::field_plans(&r, 0, now);
             assert!(plans.len() > 40);
             for p in plans {

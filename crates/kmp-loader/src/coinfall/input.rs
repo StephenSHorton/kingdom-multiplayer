@@ -9,7 +9,7 @@ use crate::il2cpp::{Ptr, Runtime};
 use crate::json::Json;
 use crate::win::tick_ms;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 static T_ACTION: AtomicUsize = AtomicUsize::new(0);
@@ -32,6 +32,36 @@ pub struct Keys {
     pub dir: i32,
     pub pay: bool,
     pub sprint: bool,
+}
+
+/// Lead Rein (COINFALL-COOP-CARDS #159): the local monarch is steered while its own direction is
+/// let go. `STEER` = the monarch (0 = none); `STEER_DIR` = -1, 1, or 0 to stand. The player's own
+/// direction held [`crate::coinfall::crew`]'s let-go time takes the reins back.
+static STEER: AtomicUsize = AtomicUsize::new(0);
+static STEER_DIR: AtomicI32 = AtomicI32::new(0);
+/// The player's own direction last frame, and since when it is held (0 = not held).
+static RAW_DIR: AtomicI32 = AtomicI32::new(0);
+static RAW_SINCE: AtomicU64 = AtomicU64::new(0);
+pub static C_STEERED: AtomicU64 = AtomicU64::new(0);
+
+pub fn steer(monarch: Option<Ptr>, dir: i32) {
+    STEER.store(monarch.map_or(0, |p| p as usize), Ordering::Release);
+    STEER_DIR.store(dir.signum(), Ordering::Release);
+}
+
+/// How long the player has held a direction of their own (ms), 0 if not.
+pub fn own_dir_held_ms() -> u64 {
+    let t = RAW_SINCE.load(Ordering::Acquire);
+    if t == 0 {
+        0
+    } else {
+        tick_ms().saturating_sub(t)
+    }
+}
+
+/// The last direction the player gave, steered or not.
+pub fn own_dir() -> i32 {
+    RAW_DIR.load(Ordering::Acquire)
 }
 
 /// Test rig: keys pressed at this same point of the input path until a time.
@@ -58,6 +88,26 @@ unsafe extern "C-unwind" fn h_action(this: Ptr, dir: i32, start: u8, stop: u8, k
         FED_MS.store(tick_ms(), Ordering::Release);
     }
     if TAKE_FROM.load(Ordering::Acquire) != this as usize {
+        if STEER.load(Ordering::Acquire) == this as usize {
+            // The test press counts as the player's own direction here too.
+            let own = pressed().map_or(dir, |p| p.dir).signum();
+            if RAW_DIR.swap(own, Ordering::AcqRel) != own || own == 0 {
+                RAW_SINCE.store(if own == 0 { 0 } else { tick_ms() }, Ordering::Release);
+            }
+            if own == 0 {
+                C_STEERED.fetch_add(1, Ordering::Relaxed);
+                let d = STEER_DIR.load(Ordering::Acquire);
+                return next(this, d, 0, (d == 0) as u8, 0, 0, mi);
+            }
+        } else if FED.load(Ordering::Relaxed) == this as usize {
+            let own = pressed().map_or(dir, |p| p.dir).signum();
+            if RAW_DIR.swap(own, Ordering::AcqRel) != own || own == 0 {
+                RAW_SINCE.store(if own == 0 { 0 } else { tick_ms() }, Ordering::Release);
+            }
+        }
+        if let Some(p) = pressed().filter(|_| TAKE_FROM.load(Ordering::Acquire) == 0 && STEER.load(Ordering::Acquire) == this as usize) {
+            return next(this, p.dir, 0, 0, p.sprint as u8, 0, mi);
+        }
         return next(this, dir, start, stop, key, double, mi);
     }
     let p = pressed();

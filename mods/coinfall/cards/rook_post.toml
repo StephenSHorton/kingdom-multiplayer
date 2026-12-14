@@ -1,0 +1,20 @@
+# Coinfall writ #150 (docs/design/COINFALL-COOP-CARDS.md §3.1). Our own name and text.
+[card]
+id = "rook_post"
+number = 150
+name = "Rook Post"
+tier = "gem"
+scope = "personal"
+banner = ["kin", "sheaf"]
+text = "Send coins to a crewmate anywhere on the island by rook."
+set = "launch"
+multiplayer_only = true
+seals = 2
+
+# Signal within 3 u of an archer tower inside the walls: a rook waits on the steed's head for
+# 4 s and every coin dropped goes into it, up to 10 a send (seal 2: 15). It flies to the
+# crewmate faced (else the nearest) and pays into their purse. 1 send per 8 s, 40 coins a day.
+# By night a rook flying outside the walls is taken by Greed 1 time in 4.
+[effect_1]
+verb = "crew"
+kind = "rook_post"

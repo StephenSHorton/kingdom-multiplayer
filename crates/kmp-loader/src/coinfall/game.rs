@@ -59,7 +59,7 @@ pub unsafe fn foreign_session(rt: &Runtime) -> bool {
 }
 
 /// The kingdom's borders (left, right).
-unsafe fn borders(rt: &Runtime) -> Option<(f32, f32)> {
+pub(crate) unsafe fn borders(rt: &Runtime) -> Option<(f32, f32)> {
     let k = kingdom(rt)?;
     let side = |mut s: i32| invoke_inst(rt, k, "GetBorderSide", &mut [&mut s as *mut i32 as *mut c_void]).ok().and_then(|b| rt.unbox::<f32>(b));
     let (a, b) = (side(-1)?, side(1)?);

@@ -84,6 +84,10 @@ opt_in_new = true
 reopen_key = "e"
 # "r3" (right stick click), "l3", "view" or "none".
 reopen_pad = "r3"
+# The crew signal (co-op writs): the steed rears and the writ that fits where you stand acts.
+# Its own key and controller button ("l3" = left stick click; "none" = no button).
+signal_key = "q"
+signal_pad = "l3"
 
 [director]
 # Settings for the threat director; they count only when it is on.

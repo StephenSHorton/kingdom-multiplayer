@@ -6,7 +6,21 @@
 //! | OFFER | host -> one client | its own open screens and the crew's, reroll counts, the vote, the last ACTs answered |
 //! | ACT | client -> host | one choice: screen, writ by id, and the coins or gems already taken for it |
 //! | CONFIRM | host -> that client | the answer to an ACT: done, or refused (the client takes its coins back) |
-//! | PAY | host -> one client | coins or gems for its purse that were too many to drop |
+//! | PAY | host -> one client | coins or gems for its purse that were too many to drop; `sparkle` = show the bag's upgrade sparkle |
+//!
+//! The crew writs' messages (docs/design/COINFALL-COOP-CARDS.md §5.1; numbered in build order):
+//!
+//! | Kind | Message | Way | Carries |
+//! |---|---|---|---|
+//! | 6 | STASH | client -> host | its stash's coins and room, and coins it caught into the Common Purse since the last (`put`) |
+//! | 7 | POOL | host -> one client | the Common Purse: coins, size, room to catch into, this player's own balance |
+//! | 8 | CREW | host -> every client | what every screen draws: the open alarm, rooks perched and in flight, the siege and the roof at a build, the reins |
+//! | 9 | SIGNAL | client -> host | the signal key or button was pressed (the host reads the context) |
+//! | 10 | HIT | host -> one client | Greed hit that client's monarch on the host: coins lost, stash coins spent as armour |
+//! | 11 | SEND | client -> host | a rook's load, already taken from the purse |
+//! | 12 | LEVY | host -> one client | give this many coins (Even Keel, Lead Rein) |
+//! | 13 | LEVIED | client -> host | what was really taken for a LEVY |
+//! | 14 | LET | client -> host | a led follower lets go of the rein |
 //!
 //! Body: `version u8 | kind u8 | JSON`. A body of another version, a cut or oversized one, or one
 //! whose JSON lacks what it needs decodes to None and is ignored as a whole. Who sent a message is
@@ -101,6 +115,59 @@ pub struct OfferMsg {
     pub answers: Vec<(u32, bool)>,
 }
 
+/// A rook in the air (Rook Post).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Flight {
+    pub id: u32,
+    pub from_x: f32,
+    pub to_x: f32,
+    pub ms: u32,
+    pub left_ms: u32,
+    pub coins: u32,
+    /// Taken by Greed on the way.
+    pub lost: bool,
+}
+
+/// What every screen draws for the crew writs, from the host.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CrewView {
+    /// (victim slot, x, ms left)
+    pub alarm: Option<(u32, f32, u32)>,
+    /// (slot, ms left, coins it takes)
+    pub perched: Vec<(u32, u32, u32)>,
+    pub flights: Vec<Flight>,
+    /// (x, slots counted)
+    pub siege: Option<(f32, Vec<u32>)>,
+    pub roof: Option<(f32, Vec<u32>)>,
+    /// (leader, follower)
+    pub reins: Vec<(u32, u32)>,
+    /// Slots whose steed walks itself home (Lead Rein alone).
+    pub home: Vec<u32>,
+}
+
+impl CrewView {
+    /// The view with its clocks cleared: what changed for the eye.
+    pub fn shape(&self) -> CrewView {
+        CrewView {
+            alarm: self.alarm.map(|a| (a.0, a.1, 0)),
+            perched: self.perched.iter().map(|p| (p.0, 0, p.2)).collect(),
+            flights: self.flights.iter().map(|f| Flight { left_ms: 0, ..*f }).collect(),
+            ..self.clone()
+        }
+    }
+}
+
+/// The Common Purse as one player's machine needs it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PoolView {
+    pub count: u32,
+    pub cap: u32,
+    /// Coins this player may catch into it before the next word.
+    pub room: u32,
+    /// What this player put in less what they drew (Strongbox armour spends only this).
+    pub own: u32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Msg {
     State(StateMsg),
@@ -108,6 +175,17 @@ pub enum Msg {
     Act(ActMsg),
     Confirm { n: u32, ok: bool, text: String },
     Pay(Cost),
+    /// PAY with the bag's sparkle (Even Keel, a rook's coins).
+    PayShown(Cost),
+    Stash { coins: u32, cap: u32, put: u32 },
+    Pool(PoolView),
+    Crew(CrewView),
+    Signal,
+    Hit { lost: u32, armour: u32 },
+    Send { n: u32, coins: u32 },
+    Levy { n: u32, coins: u32 },
+    Levied { n: u32, taken: u32 },
+    Let,
 }
 
 fn num(j: &Json, k: &str) -> Option<u32> {
@@ -186,10 +264,74 @@ pub fn encode(m: &Msg) -> Vec<u8> {
         Msg::Act(a) => (3, Json::obj().with("n", a.n).with("screen", a.screen).with("do", a.act.name()).with("writ", a.writ.clone()).with("coins", a.paid.coins).with("gems", a.paid.gems)),
         Msg::Confirm { n, ok, text } => (4, Json::obj().with("n", *n).with("ok", *ok).with("text", text.clone())),
         Msg::Pay(c) => (5, Json::obj().with("coins", c.coins).with("gems", c.gems)),
+        Msg::PayShown(c) => (5, Json::obj().with("coins", c.coins).with("gems", c.gems).with("sparkle", true)),
+        Msg::Stash { coins, cap, put } => (6, Json::obj().with("coins", *coins).with("cap", *cap).with("put", *put)),
+        Msg::Pool(p) => (7, Json::obj().with("count", p.count).with("cap", p.cap).with("room", p.room).with("own", p.own)),
+        Msg::Crew(v) => (8, crew_json(v)),
+        Msg::Signal => (9, Json::obj()),
+        Msg::Hit { lost, armour } => (10, Json::obj().with("lost", *lost).with("armour", *armour)),
+        Msg::Send { n, coins } => (11, Json::obj().with("n", *n).with("coins", *coins)),
+        Msg::Levy { n, coins } => (12, Json::obj().with("n", *n).with("coins", *coins)),
+        Msg::Levied { n, taken } => (13, Json::obj().with("n", *n).with("taken", *taken)),
+        Msg::Let => (14, Json::obj()),
     };
     let mut v = vec![VERSION, kind];
     v.extend_from_slice(j.dump().as_bytes());
     v
+}
+
+fn seats(v: &[u32]) -> Json {
+    Json::Arr(v.iter().map(|s| Json::from(*s)).collect())
+}
+
+fn crew_json(v: &CrewView) -> Json {
+    let at = |x: &Option<(f32, Vec<u32>)>| x.as_ref().map(|(x, s)| Json::obj().with("x", *x).with("slots", seats(s)));
+    Json::obj()
+        .with("alarm", v.alarm.map(|a| Json::obj().with("victim", a.0).with("x", a.1).with("left", a.2)))
+        .with("perched", Json::Arr(v.perched.iter().map(|p| Json::obj().with("slot", p.0).with("left", p.1).with("max", p.2)).collect()))
+        .with(
+            "flights",
+            Json::Arr(v.flights.iter().map(|f| Json::obj().with("id", f.id).with("from", f.from_x).with("to", f.to_x).with("ms", f.ms).with("left", f.left_ms).with("coins", f.coins).with("lost", f.lost)).collect()),
+        )
+        .with("siege", at(&v.siege))
+        .with("roof", at(&v.roof))
+        .with("reins", Json::Arr(v.reins.iter().map(|r| seats(&[r.0, r.1])).collect()))
+        .with("home", seats(&v.home))
+}
+
+fn crew_from(j: &Json) -> Option<CrewView> {
+    let max = crate::nplayer::MAX_PLAYERS as u32;
+    let slot = |v: &Json, k: &str| num(v, k).filter(|s| *s < max);
+    let x = |v: &Json, k: &str| v.num(k).filter(|x| x.is_finite() && x.abs() < 1e6).map(|x| x as f32);
+    let list = |k: &str| match j.get(k) {
+        Some(Json::Arr(a)) if a.len() <= 64 => Some(a.as_slice()),
+        _ => None,
+    };
+    let slots = |v: Option<&Json>| -> Option<Vec<u32>> {
+        let Some(Json::Arr(a)) = v else { return None };
+        a.iter().take(16).map(|s| if let Json::Num(n) = s { Some(*n as u32).filter(|s| *s < max && n.fract() == 0.0) } else { None }).collect()
+    };
+    let at = |k: &str| -> Option<Option<(f32, Vec<u32>)>> {
+        match j.get(k) {
+            Some(v @ Json::Obj(_)) => Some(Some((x(v, "x")?, slots(v.get("slots"))?))),
+            _ => Some(None),
+        }
+    };
+    Some(CrewView {
+        alarm: match j.get("alarm") {
+            Some(a @ Json::Obj(_)) => Some((slot(a, "victim")?, x(a, "x")?, num(a, "left")?)),
+            _ => None,
+        },
+        perched: list("perched")?.iter().map(|p| Some((slot(p, "slot")?, num(p, "left")?, num(p, "max")?))).collect::<Option<_>>()?,
+        flights: list("flights")?
+            .iter()
+            .map(|f| Some(Flight { id: num(f, "id")?, from_x: x(f, "from")?, to_x: x(f, "to")?, ms: num(f, "ms")?, left_ms: num(f, "left")?, coins: num(f, "coins")?, lost: f.bool("lost")? }))
+            .collect::<Option<_>>()?,
+        siege: at("siege")?,
+        roof: at("roof")?,
+        reins: list("reins")?.iter().map(|r| slots(Some(r)).filter(|v| v.len() == 2).map(|v| (v[0], v[1]))).collect::<Option<_>>()?,
+        home: slots(j.get("home"))?,
+    })
 }
 
 /// A snapshot whose every owner is a seat of this session, with sane sizes.
@@ -217,7 +359,7 @@ pub fn decode(b: &[u8]) -> Option<Msg> {
             camp: j.str("camp")?.to_string(),
             on: j.bool("on")?,
             day: num(&j, "day")?,
-            now: Now { red_moon: j.bool("red_moon")?, night: j.bool("night")?, winter: j.bool("winter").unwrap_or(false) },
+            now: Now { red_moon: j.bool("red_moon")?, night: j.bool("night")?, winter: j.bool("winter").unwrap_or(false), ..Now::default() },
             show: j.bool("show")?,
             threat: j.bool("threat")?,
             snap: snap(&j)?,
@@ -242,7 +384,17 @@ pub fn decode(b: &[u8]) -> Option<Msg> {
         }
         3 => Msg::Act(ActMsg { n: num(&j, "n")?, screen: num(&j, "screen")?, act: Act::parse(j.str("do")?)?, writ: j.str("writ").map(|s| s.to_string()), paid: cost(&j)? }),
         4 => Msg::Confirm { n: num(&j, "n")?, ok: j.bool("ok")?, text: j.str("text")?.to_string() },
+        5 if j.bool("sparkle") == Some(true) => Msg::PayShown(cost(&j)?),
         5 => Msg::Pay(cost(&j)?),
+        6 => Msg::Stash { coins: num(&j, "coins")?, cap: num(&j, "cap")?, put: num(&j, "put")? },
+        7 => Msg::Pool(PoolView { count: num(&j, "count")?, cap: num(&j, "cap")?, room: num(&j, "room")?, own: num(&j, "own")? }),
+        8 => Msg::Crew(crew_from(&j)?),
+        9 => Msg::Signal,
+        10 => Msg::Hit { lost: num(&j, "lost")?, armour: num(&j, "armour")? },
+        11 => Msg::Send { n: num(&j, "n")?, coins: num(&j, "coins")? },
+        12 => Msg::Levy { n: num(&j, "n")?, coins: num(&j, "coins")? },
+        13 => Msg::Levied { n: num(&j, "n")?, taken: num(&j, "taken")? },
+        14 => Msg::Let,
         _ => return None,
     })
 }
@@ -276,13 +428,32 @@ mod tests {
         r.pick(id, Choice::Offer(1)).unwrap();
         let vote = VoteView { screen: 9, holder: Some(2), voted: true, paid: true, votes: [("a".to_string(), 2), (SKIP.to_string(), 1)].into(), cast: 3, of: 4 };
         vec![
-            Msg::State(StateMsg { camp: "c".into(), on: true, day: 7, now: Now { red_moon: true, night: false, winter: false }, show: true, threat: false, snap: public(&r) }),
+            Msg::State(StateMsg { camp: "c".into(), on: true, day: 7, now: Now { red_moon: true, night: false, winter: false, ..Now::default() }, show: true, threat: false, snap: public(&r) }),
             Msg::Offer(OfferMsg { snap: screens_of(&r, 2), vote: Some(vote), forced: true, answers: vec![(3, true), (4, false), (5, true)] }),
             Msg::Offer(OfferMsg { snap: Snapshot { players: 1, ..Snapshot::default() }, ..OfferMsg::default() }),
             Msg::Act(ActMsg { n: u32::MAX, screen: 3, act: Act::Banish, writ: Some("long_stride".into()), paid: Cost { coins: 0, gems: 1 } }),
             Msg::Act(ActMsg { n: 1, screen: 3, act: Act::Skip, writ: None, paid: Cost::default() }),
             Msg::Confirm { n: 4, ok: false, text: "the \"price\" changed".into() },
             Msg::Pay(Cost { coins: 30, gems: 0 }),
+            Msg::PayShown(Cost { coins: 4, gems: 0 }),
+            Msg::Stash { coins: 12, cap: 40, put: 3 },
+            Msg::Pool(PoolView { count: 50, cap: 85, room: 35, own: 7 }),
+            Msg::Crew(CrewView {
+                alarm: Some((1, -12.5, 9000)),
+                perched: vec![(2, 3000, 10)],
+                flights: vec![Flight { id: 3, from_x: 4.0, to_x: -60.5, ms: 4900, left_ms: 2000, coins: 9, lost: true }],
+                siege: Some((88.0, vec![0, 1])),
+                roof: None,
+                reins: vec![(0, 2)],
+                home: vec![1],
+            }),
+            Msg::Crew(CrewView::default()),
+            Msg::Signal,
+            Msg::Hit { lost: 3, armour: 5 },
+            Msg::Send { n: 1, coins: 10 },
+            Msg::Levy { n: 2, coins: 20 },
+            Msg::Levied { n: 2, taken: 19 },
+            Msg::Let,
         ]
     }
 

@@ -35,7 +35,25 @@ named_enum!(
     /// P personal (owner's machine), A area (host), K kingdom (host), All (every peer).
     Scope { Personal = "personal", Area = "area", Kingdom = "kingdom", All = "all" }
 );
-named_enum!(Banner { Yew = "yew", Sheaf = "sheaf", Bastion = "bastion", Saddle = "saddle", Camp = "camp", Bounty = "bounty" });
+named_enum!(
+    /// Kin is the crew's Banner (docs/design/COINFALL-COOP-CARDS.md §2.9): every Kin writ is
+    /// `multiplayer_only`, so a solo game never sees it.
+    Banner { Yew = "yew", Sheaf = "sheaf", Bastion = "bastion", Saddle = "saddle", Camp = "camp", Bounty = "bounty", Kin = "kin" }
+);
+named_enum!(
+    /// What a crew writ does (docs/design/COINFALL-COOP-CARDS.md §3). The loader's crew module
+    /// runs it with the numbers in `crate::crew`.
+    CrewKind {
+        CommonPurse = "common_purse",
+        RookPost = "rook_post",
+        EvenKeel = "even_keel",
+        HueAndCry = "hue_and_cry",
+        RaiseTheRoof = "raise_the_roof",
+        TwoCrownSiege = "two_crown_siege",
+        ChangelingCrowns = "changeling_crowns",
+        LeadRein = "lead_rein",
+    }
+);
 named_enum!(Tag { Night = "night", Loud = "loud", Crew = "crew", Meta = "meta", Quest = "quest" });
 named_enum!(
     /// The threat director's build axes (DIFFICULTY §3.4).
@@ -97,6 +115,7 @@ impl Banner {
             Banner::Bastion => &[Axis::Wall],
             Banner::Saddle => &[Axis::Monarch, Axis::Steed],
             Banner::Camp | Banner::Bounty => &[Axis::Army],
+            Banner::Kin => &[Axis::Monarch],
         }
     }
 }
@@ -515,6 +534,9 @@ pub enum Effect {
     /// spends that many stash coins instead of the crown, `armour_hits` times a night.
     /// `press`: overflow past the stash becomes a gem every `press` coins, `press_cap` an island.
     Stash { capacity: BySeal, armour: u32, armour_hits: u32, press: u32, press_cap: BySeal },
+    /// A crew writ (docs/design/COINFALL-COOP-CARDS.md §3): monarchs acting together. Its
+    /// numbers by seal live in `crate::crew`.
+    Crew(CrewKind),
 }
 
 /// How often a writ may be held (AUGMENTS §2.5 "Seals"). Drawing a held sealed writ again adds
@@ -874,6 +896,10 @@ pub fn parse_card(text: &str, fields: &FieldTable) -> Result<Card, Vec<Issue>> {
         }
     }
     let multiplayer_only = cx.bool_opt(cs, "multiplayer_only").unwrap_or(false);
+    // A crew card never shows in a solo game (COINFALL-COOP-CARDS critique K3).
+    if !multiplayer_only && banners.contains(&Banner::Kin) {
+        cx.err(cs.line, "a Kin writ needs a crew: multiplayer_only = true");
+    }
     let solo = cx.str_opt(cs, "solo");
     let fade = cx.num_opt(cs, "fade");
     let seals = match cs.get("seals") {
@@ -1065,6 +1091,11 @@ fn check_seals(cx: &mut Ctx, line: usize, seals: Seals, tier: Tier, tags: &[Tag]
             Effect::Window { inner, .. } => inner.iter().for_each(|w| check_write(cx, w)),
             Effect::Deity { .. } => cx.err(line, "a deity effect is a switch: no seals"),
             Effect::Director(_) => {}
+            Effect::Crew(_) => {
+                if endless {
+                    cx.err(line, "a crew writ grows by numbered seals, not endless");
+                }
+            }
             Effect::Stash { armour, .. } => {
                 if endless || *armour > 0 {
                     cx.err(line, "a stash grows by numbered seals; the armour is one of a kind");
@@ -1188,6 +1219,10 @@ fn parse_effect(cx: &mut Ctx, sec: &Section, inner: &[&Section], fallback: &[&Se
                 cx.err(sec.line_of("press"), "stash: a gem costs at least 8 spilled coins");
             }
             Some(Effect::Stash { capacity, armour, armour_hits, press, press_cap })
+        }
+        "crew" => {
+            cx.check_keys(sec, &["verb", "kind"]);
+            cx.enum_req(sec, "kind", CrewKind::parse, CrewKind::names()).map(Effect::Crew)
         }
         "deity" => {
             cx.check_keys(sec, &["verb", "deities", "statue_buff"]);
@@ -1676,7 +1711,7 @@ fn check_scope(cx: &mut Ctx, line: usize, scope: Scope, effects: &[Effect]) {
                     cx.err(line, "a stash is the monarch's own: scope personal or all");
                 }
             }
-            Effect::Director(_) | Effect::DraftRule { .. } => {}
+            Effect::Director(_) | Effect::DraftRule { .. } | Effect::Crew(_) => {}
         }
     }
     for w in writes {

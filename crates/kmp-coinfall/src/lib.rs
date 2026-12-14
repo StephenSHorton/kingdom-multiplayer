@@ -18,6 +18,7 @@
 //! example `Wall.repairRate`) is the reapply service's job (C4); it should round half up.
 
 pub mod card;
+pub mod crew;
 pub mod effects;
 pub mod engine;
 pub mod pack;
@@ -47,18 +48,18 @@ mod pack_tests {
             eprintln!("error: {e}");
         }
         assert!(pack.is_ok(), "{} errors", pack.errors.len());
-        assert_eq!(pack.cards.len(), 89);
+        assert_eq!(pack.cards.len(), 97);
         let s = summarize(&pack.cards, SetKind::Launch);
-        assert_eq!(s.total, 85);
-        assert_eq!(summarize(&pack.cards, SetKind::Later).total, 4);
+        assert_eq!(s.total, 92);
+        assert_eq!(summarize(&pack.cards, SetKind::Later).total, 5);
         let b = |x: Banner| s.by_banner.get(&x).copied().unwrap_or(0);
         assert_eq!(
-            (b(Banner::Yew), b(Banner::Sheaf), b(Banner::Bastion), b(Banner::Saddle), b(Banner::Camp), b(Banner::Bounty)),
-            (10, 14, 9, 20, 6, 11)
+            (b(Banner::Yew), b(Banner::Sheaf), b(Banner::Bastion), b(Banner::Saddle), b(Banner::Camp), b(Banner::Bounty), b(Banner::Kin)),
+            (10, 14, 9, 21, 6, 11, 6)
         );
         assert_eq!(s.greedmarks, 12);
         assert_eq!(s.crowns, 8);
-        assert_eq!(s.personal, 27);
+        assert_eq!(s.personal, 28);
         let crowns: Vec<&str> = pack.cards.iter().filter(|c| c.tier == Tier::Crown).map(|c| c.id.as_str()).collect();
         assert_eq!(
             crowns,
@@ -84,7 +85,8 @@ mod pack_tests {
         let launch: Vec<_> = pack.cards.iter().filter(|c| c.set == SetKind::Launch).collect();
         let standing = launch.iter().filter(|c| c.seals.is_endless()).count();
         let capped = launch.iter().filter(|c| matches!(c.seals, Seals::Max(_))).count();
-        assert_eq!((standing, capped, launch.len() - standing - capped), (23, 31, 31));
+        // Crew writs (COINFALL-COOP-CARDS, 2026-12-13): 3 capped (seals 2), 4 unique.
+        assert_eq!((standing, capped, launch.len() - standing - capped), (23, 34, 35));
         assert_eq!(crate::pack::standing_supply(&pack.cards, Some(SetKind::Launch)), (10, 13));
         assert!(crate::pack::standing_supply_issues(&pack.cards, Some(SetKind::Launch)).is_empty());
         assert!(crate::pack::standing_supply_issues(&pack.cards, None).is_empty());
