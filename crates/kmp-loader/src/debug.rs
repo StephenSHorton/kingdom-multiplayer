@@ -70,14 +70,14 @@ impl crate::mods::Mod for DebugMod {
 
 /// Live objects of an Assembly-CSharp class, inactive ones included
 /// (`Object.FindObjectsOfType(Type, includeInactive)`).
-unsafe fn find_all(rt: &Runtime, ns: &str, class: &str) -> Vec<Ptr> {
+pub(crate) unsafe fn find_all(rt: &Runtime, ns: &str, class: &str, max: usize) -> Vec<Ptr> {
     let Some(k) = rt.class(ACS, ns, class) else { return vec![] };
     let Some(t) = rt.type_object(k) else { return vec![] };
     let Some(ok) = rt.class("UnityEngine.CoreModule.dll", "UnityEngine", "Object") else { return vec![] };
     let Some(m) = rt.methods_named(ok, "FindObjectsOfType", 2).into_iter().find(|m| !(rt.api.il2cpp_method_is_generic)(*m) && rt.param_type_name(*m, 1).contains("Boolean")) else { return vec![] };
     let mut inactive: u8 = 1;
     let Ok(arr) = rt.invoke(m, std::ptr::null_mut(), &mut [t, &mut inactive as *mut u8 as *mut c_void]) else { return vec![] };
-    crate::rules::array_items(rt, arr, 64)
+    crate::rules::array_items(rt, arr, max)
 }
 
 unsafe fn slots_json(rt: &Runtime) -> Json {
@@ -117,7 +117,7 @@ unsafe fn slots_json(rt: &Runtime) -> Json {
         }
         j.set("slots", slots);
     }
-    let menus = find_all(rt, "UI", "SaveSlotsMenu");
+    let menus = find_all(rt, "UI", "SaveSlotsMenu", 64);
     j.set("save_slots_menus", menus.len());
     j
 }
@@ -153,7 +153,7 @@ fn cmd_menu(req: &Json) -> Json {
         if !(0..10).contains(&idx) {
             return fail("bad_args", format!("slot {idx} outside 0..9"));
         }
-        let menus = find_all(rt, "UI", "SaveSlotsMenu");
+        let menus = find_all(rt, "UI", "SaveSlotsMenu", 64);
         let Some(menu) = menus.first().copied() else { return fail("not_supported", "no SaveSlotsMenu object (not at the title menu?)") };
         match invoke_inst(rt, menu, method, &mut [&mut idx as *mut i32 as *mut c_void]) {
             Ok(_) => {

@@ -860,7 +860,9 @@ method opt Assembly-CSharp.dll - Player Rear 1
 class  opt Assembly-CSharp.dll - Tower
 class  opt Assembly-CSharp.dll - Wall
 class  opt Assembly-CSharp.dll - Portal
+class  opt Assembly-CSharp.dll - Scaffolding
 class  opt Assembly-CSharp.dll - ConstructionBuildingComponent
+field  opt Assembly-CSharp.dll - ConstructionBuildingComponent _scaffolding
 method opt Assembly-CSharp.dll - ConstructionBuildingComponent ForceComplete 0
 method opt Assembly-CSharp.dll - ConstructionBuildingComponent SendConstructionCompleteRPC 0
 method opt Assembly-CSharp.dll - ConstructionBuildingComponent get_NeedsMoreWork 0

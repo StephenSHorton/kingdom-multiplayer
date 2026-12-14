@@ -1200,3 +1200,33 @@ Built from COINFALL-COOP-CARDS.md on the critique's amendments (§9). The build 
 - The rear on a crewmate's screen, and the Kin icon on a card.
 - The alarm "!" cue: the only alarm while a shot was taken came with the crown-loss screen.
 - The cue changes made after run 2 (the rook's count, the Common Purse tally moved to the bottom-left because the draft badge's size follows the canvas, and the crown pips). They need one `kmp-rig shot` at 1:1, so by the CLAUDE.md art rule these cues are not done. The two live runs of this pass were used up.
+
+### Review of the co-op writs (2026-12-13)
+
+**Fixed:**
+- **Raise the Roof could never fire on a real build.** `InitializeBuild` switches the building's object off while its scaffold stands, and the sweep only looked at live objects. It now starts at the standing `Scaffolding`.
+- **Hits:** the host's word now carries what it left in the purse, and the owner sets its purse to that.
+- **Levies:**
+  - A `LEVIED` counts only from the seat that was asked, up to what was asked.
+  - A levy for a leader who left goes back to the follower.
+- **Seats:** pool ledgers go by player name, and a seat's state is cleared when its player changes. A leaver's share reaches the bench even when the pool closes with them.
+- **Lead Rein:** a toss is no longer charged, and a run is charged at its net loss.
+- **Even Keel** runs one share-out at a time and pays no leaver.
+- **Messages:** a busy `CREW` over 1 KB was refused. `POOL`, `CREW` and `STASH` are now repeated every 5 s.
+- `debug.invoke` takes `{none}` (no object) and nested fields (`a.b`), used to hit a chosen monarch.
+
+**Live** (prefix `kinrv`, seeded host plus 1 client):
+- **run-1797217632:**
+  - Step 0 without the Common Purse: after a hit by day the client's stash stood still for 5 s, then refilled.
+  - Strongbox for the client: hits on an empty purse took 5 stash coins each (40, 35, 30, 25), and the coins left were the same on both machines. With coins in the purse, or an empty stash, no armour was spent.
+  - Lead Rein: two tosses charged nothing; a paid 3 and a paid 1 were charged 3 and 1.
+  - No build was seen although a scaffold stood at x -42. That is the Raise the Roof bug above.
+- **run-1797218735**, with that fix:
+  - Raise the Roof: the host paid a wall at x 129, the client signalled, and the wall stood at level 1 on both machines within 3.5 s.
+  - Rook Post: 10 coins flew and landed.
+  - The client left with a second rook in the air: its 10 coins landed, and the pool of 30 split into 15 benched and 15 back to the purses. On its return the 15 went back into the pool.
+  - Cues at 1:1 on the final art: crown pips at a build and at a portal, the "!", the rook with its count, and the pool tally. All hard pixels.
+  - `counts 2`: all 0 on both.
+- The steam folder's version.dll is unchanged (a647d4d7), and no game was left.
+
+**Still not seen live:** Even Keel, a late `LEVIED`, Kin Full's free hit, Hue and Cry's answering speed, the rear on a crewmate's screen, and breaking a portal for the Siege's Crown.

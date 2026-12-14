@@ -1215,7 +1215,7 @@ fn register_commands() {
         Command { name: "host", main_thread: true, handler: cmd_host, help: "{port?}: start a kmp host on 127.0.0.1:port and make the game host (no Steam lobby)" },
         Command { name: "join", main_thread: true, handler: cmd_join, help: "{port}: connect to the kmp host on 127.0.0.1:port and join through the game's own lobby path" },
         Command { name: "move", main_thread: true, handler: cmd_move, help: "{dx?|x?, speed?}: walk the local monarch (Mover.SetGoalNoHaglet)" },
-        Command { name: "invoke", main_thread: true, handler: cmd_invoke, help: "{class, field?, method, args?:[{i}|{f}|{b}], ret?: bool|i32|f32}: instance call on a singleton or one of its fields (bring-up)" },
+        Command { name: "invoke", main_thread: true, handler: cmd_invoke, help: "{class, field?, method, args?:[{i}|{f}|{b}|{none}], ret?: bool|i32|f32}: instance call on a singleton or one of its fields (a.b: a field of that field; none: no object) (bring-up)" },
         Command { name: "latehook", main_thread: false, handler: cmd_latehook, help: "{class?, method?, ms?, suspend?}: install a counting hook on a running per-frame method from the ctl thread, wait, remove it (detour safety proof)" },
         Command { name: "timescale", main_thread: true, handler: cmd_timescale, help: "{v}: UnityEngine.Time.timeScale (tests: reach the game's own save points sooner)" },
         Command { name: "net", main_thread: false, handler: cmd_net, help: "kmp session, peers, packet counters, events, hook hits" },
@@ -1419,8 +1419,8 @@ fn cmd_invoke(req: &Json) -> Json {
             singleton(rt, class).or_else(|| static_obj(rt, class, "get_Instance")).or_else(|| rt.class(ACS, "", class).and_then(|k| rt.get_static_field::<Ptr>(k, "Inst")).filter(|p| !p.is_null()))
         };
         let Some(mut obj) = obj else { return err(format!("{class}: no instance")) };
-        // Optional `field`: call on an object field of the singleton instead.
-        if let Some(f) = req.str("field") {
+        // Optional `field`: call on an object field of the singleton instead ("a.b": of that one's).
+        for f in req.str("field").into_iter().flat_map(|f| f.split('.')) {
             match field_addr(rt, obj, f).map(|a| *(a as *const Ptr)).filter(|p| !p.is_null()) {
                 Some(p) => obj = p,
                 None => return err(format!("{class}.{f} is null or missing")),
@@ -1440,15 +1440,21 @@ fn cmd_invoke(req: &Json) -> Json {
                     // Nullable<int> with a value: { hasValue, value }
                     b[0] = 1;
                     b[4..].copy_from_slice(&(i as i32).to_le_bytes());
-                } else if v.get("null").is_some() {
+                } else if v.get("null").is_some() || v.get("none").is_some() {
                     // Nullable<T> without a value: all zero
                 } else {
-                    return err("arg must be {i}, {f}, {b}, {ni} or {null}");
+                    return err("arg must be {i}, {f}, {b}, {ni}, {null} or {none}");
                 }
                 store.push(b);
             }
         }
         let mut args: Vec<*mut c_void> = store.iter_mut().map(|b| b.as_mut_ptr() as *mut c_void).collect();
+        // `{none}`: no object at all (a reference argument), not a zeroed value.
+        if let Some(Json::Arr(a)) = req.get("args") {
+            for (p, _) in args.iter_mut().zip(a).filter(|(_, v)| v.get("none").is_some()) {
+                *p = std::ptr::null_mut();
+            }
+        }
         match invoke_inst(rt, obj, method, &mut args) {
             Ok(r) => {
                 info!("coop: invoke {class}.{method} ok");

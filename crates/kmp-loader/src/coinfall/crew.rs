@@ -622,6 +622,20 @@ unsafe fn objects_x(rt: &Runtime, class: &str) -> Vec<(Ptr, f32)> {
     crate::rules::find_objects(rt, class).into_iter().filter_map(|o| position(rt, o).map(|p| (o, p[0]))).collect()
 }
 
+/// The builds under way. The game switches the building itself off while its scaffold stands
+/// (`InitializeBuild`), so a search for live objects never finds one: start at the scaffolds.
+unsafe fn sites(rt: &Runtime) -> Vec<(Ptr, f32)> {
+    let up = crate::rules::find_objects(rt, "Scaffolding");
+    if up.is_empty() {
+        return Vec::new();
+    }
+    crate::debug::find_all(rt, "", "ConstructionBuildingComponent", 2000)
+        .into_iter()
+        .filter(|o| crate::debug::field_ptr(rt, *o, "_scaffolding").is_some_and(|s| up.contains(&s)) && call_bool(rt, *o, "get_NeedsMoreWork") == Some(true))
+        .filter_map(|o| position(rt, o).map(|p| (o, p[0])))
+        .collect()
+}
+
 unsafe fn on_signal(rt: &Runtime, c: &mut Camp, h: &mut Host, seat: usize, f: Option<super::game::Facts>) {
     let now = tick_ms();
     C_SIGNALS.fetch_add(1, Ordering::Relaxed);
@@ -777,7 +791,7 @@ unsafe fn raise_roof(rt: &Runtime, c: &mut Camp, h: &mut Host, f: Option<super::
     let seals = rules::anyone(&c.reign, CrewKind::RaiseTheRoof).unwrap_or(1);
     let site = site as Ptr;
     // Looked up again: the sweep's pointer is up to a quarter of a second old.
-    if !objects_x(rt, "ConstructionBuildingComponent").iter().any(|o| o.0 == site) || call_bool(rt, site, "get_NeedsMoreWork") != Some(true) {
+    if !sites(rt).iter().any(|o| o.0 == site) {
         h.roof = None;
         return "Raise the Roof: the build is gone".into();
     }
@@ -942,10 +956,7 @@ unsafe fn roof_sweep(rt: &Runtime, c: &Camp, h: &mut Host) {
     let reach = rules::reach(&c.reign);
     let crowned: Vec<(usize, f32)> = h.x.iter().filter(|(s, _)| economy::monarch_of(rt, **s, ME).and_then(|m| call_bool(rt, m, "get_hasCrown")) == Some(true)).map(|(s, x)| (*s, *x)).collect();
     let need = if c.reign.players() <= 1 { 1 } else { 2 };
-    for (site, x) in objects_x(rt, "ConstructionBuildingComponent") {
-        if call_bool(rt, site, "get_NeedsMoreWork") != Some(true) {
-            continue;
-        }
+    for (site, x) in sites(rt) {
         let near = rules::near(&crowned, x, rules::ROOF_REACH * reach);
         if near.len() >= need {
             h.roof = Some((x, near, site as usize));
@@ -1563,8 +1574,7 @@ fn places() -> Json {
     let rt = &sh.rt;
     let xs = |v: Vec<(Ptr, f32)>| Json::Arr(v.into_iter().map(|(_, x)| Json::from((x * 100.0).round() / 100.0)).collect());
     unsafe {
-        let sites: Vec<(Ptr, f32)> = objects_x(rt, "ConstructionBuildingComponent").into_iter().filter(|(o, _)| call_bool(rt, *o, "get_NeedsMoreWork") == Some(true)).collect();
-        Json::obj().with("portals", xs(objects_x(rt, "Portal"))).with("builds", xs(sites)).with("borders", borders_now(rt).map(|b| Json::Arr(vec![Json::from(b.0), Json::from(b.1)])))
+        Json::obj().with("portals", xs(objects_x(rt, "Portal"))).with("builds", xs(sites(rt))).with("borders", borders_now(rt).map(|b| Json::Arr(vec![Json::from(b.0), Json::from(b.1)])))
     }
 }
 
