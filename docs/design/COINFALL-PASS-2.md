@@ -1,6 +1,6 @@
 # Coinfall pass 2: an economy-first rework of the writ pool
 
-Status: design, 2026-12-13. Nothing here is built. The builder commits this file with the first wave of work.
+Status: built in part, 2026-12-13 (branch `worktree-wf_89561260-959-5`). §12 lists what was built, how it differs from this design, and what is parked.
 Inputs:
 - the card audit of the 100 writs (2026-12-13);
 - web research on how the Two Crowns economy plays (Kingdom fandom wiki through its API, Steam discussions, reviews);
@@ -455,3 +455,49 @@ An adversarial pass over this draft, against the current cards, AUGMENTS.md, `ef
 6. **Pauper's Dawn hand-off in co-op** is bounded (C1) but not closed. If it shows up in play, read the purse as the crew's average.
 7. **Day hits.** The stash's night seal (C2) assumes Greed hit monarchs mostly at night. If later islands bring day attacks, also seal the stash while any Greed is within about 15 u (live read 11).
 8. **Exact value of the writ gem cap (C8).** 4 per player per island is a starting number. Tune it against how often crews actually gamble.
+
+---
+
+## 12. Build record (2026-12-13)
+
+Pool after the pass: 89 writs (85 launch, 4 later); 71 of them can be drafted in game (`LIVE_POOL`). Crowns 8, personal writs 27. Banner counts: Yew 10, Sheaf 14, Bastion 9, Saddle 20, Camp 6, Bounty 11.
+
+### Built
+
+| Verb | Engine (`kmp-coinfall`) | Loader (`coinfall/`) | Cards |
+|---|---|---|---|
+| V1 events and island scaling | `season_spring`, `land`, `red_moon_clear`, `tree_felled`, `harvest` events; `BySeal` values (`[a, b]` per seal); `amount_per_island`, `per = "players"`, `at = "castle"`, `cap_events`; the `winter` condition and the `season:` gate (any tier may carry a gate now) | `mod.rs` poll: Land and RedMoonClear paid at dawn before DayStart, SeasonSpring, `World.season`; castle drops queued 12 a burst (`economy.rs`) | Breaker's Share, Moonspoil (gem at seal 2) |
+| V2 top_up | `Action::TopUp` (`to`, `to_per_island`, `when_purse_at_most`, cap; `TOP_UP_MAX` 40 at island 5) | host reads the synced wallet and pays the gap through PAY (no `TOPUP` message); broke = the larger of now and dusk, plus the bank shared per player | Pauper's Dawn, Winter Stores, Landfall Purse |
+| V3 fields | `intrange` field type, `uncapped` writes (to the Edge), cap groups `bush_yield`, `rod_yield`, `boar_reward`, `deer_coins`, `chest_coins` | `fields.rs` IntRange | Winter Larder, Fat Game, Grave Silver, Moneylender's Favour, Rich Loam, Ashen Vigil |
+| V4 stash | `Effect::Stash` (capacity by seal up to 60 a writ, armour, press), `Action::StashFill`, `CapPer::Reign`, `stash_plan()` | `stash.rs`: pre-hook on `Player.CoinFellFromBag` (local monarch, gold only, never while a hit runs) catches the coin with `Wallet.RemoveCurrency`; Goldsmith's Press past the stash; refill by day at 30 or less up to 35, one coin every 0.3 s, not within 5 s of a hit; Strongbox armour in a hook on `Player.OnReceiveDamageHandler` | Deep Pockets (12/25/40/60), Strongbox, Plunder Sack, Goldsmith's Press, Siegebreaker's Charter |
+| V5 tree_felled | `Action::TreeBursts` (kingdom scope) | `economy.rs` hook on `WorkableTree.OnJobFinish`: raises `coinYield` to the floor around the game's own roll, then queues the extra bursts 0.4 s apart at the tree; gems booked only when one falls | Twin Rings, Golden Grove |
+| V6 harvest store | `Action::Store`, `Action::Release`; the granary is the kingdom's, paid once and sized per player | post-hook on `Farmland.DropCoins` (host) counts harvests, blessed apart; `granary` in the caps | Tithe Barn (the Granary) |
+| V7 ledger | `Action::Repay` (day_start only) | the same damage hook reads the purse around the game's hit handler (host) and writes the loss by seat | Grudge Ledger |
+
+Live checks (solo rig, 2026-12-13): a felled tree gave 3 extra bursts (6 coins); 40 spilled coins went into a 40-coin stash, the next 24 became 2 gems (cap 2), and the refill paid 30 coins back by day; one Greed Knight hit took 3 coins, the ledger wrote 3 and dawn paid 1 back; harvests filled the granary 0 to 11. A pre-fix run showed that coins can fall through `CoinFellFromBag` while trolls rob the monarch at night, so the hook now skips catching while the hit handler runs.
+
+### How the build differs from the design
+
+- **No new messages.** Top-ups use PAY. The stash lives on the owner's machine, so in co-op a client's stash works on its own game. Stash fills for a crewmate (Plunder Sack, Siegebreaker's) fall back to coins at the castle until a `STASH` message exists.
+- **Winter Stores** pays on a winter dawn (`day_start` with the `winter` condition), capped 1 an island, not on `season_winter`. That covers a writ drafted in mid-winter. A winter that spans a crossing can pay twice.
+- **Landfall Purse** does not pay on the first island (`land` fires only after a crossing).
+- **Boar and Chest multipliers** are ×1.4 and ×1.41 instead of ×1.5, so that seal 2 stays inside the ×2 cap groups.
+- **Deep Hunger** pays 3 gems but opens no Gem screen, because the validator allows bonus screens on Crown writs only.
+- **Moneylender's Favour** is gated on `sheaf>=3`; no `banker_used` gate exists.
+- **Twin Rings** has no cap of 30 trees for regrowing trees (live read 9 not done).
+- **Strongbox armour** pays 5 stash coins into an empty purse just before the game's hit handler runs, so the game knocks those out instead of the crown. It does this for the local monarch only, at most 8 times a night.
+- **Grudge Ledger** counts the purse's own loss on the host. Coins a crewmate catches still count (§11 item 4).
+- **Granary size** is `(20 + 10 × island) × players`, where island means Coinfall's reign islands (it counts from 1 when the mode starts).
+
+### Parked
+
+| Card | Missing piece |
+|---|---|
+| Common Purse #142 | a pooled stash across machines: an owner→host `STASH` message, and a host-side pool that pays into each owner's purse |
+| Ragged Riders #143 (V8) | a camp-less vagrant that follows a monarch: a per-frame follow on the host, `RIDERS`/`RIDER_LOST` messages, rider sprites, and the hit rule |
+| Poorhouse #144 (V9) | counting vagrants waiting at the castle, and promoting them to peasants at dawn |
+| Kindly Crown retune | a refund on `beggar_recruited` (it stays in the later set as it was) |
+| Hand-Me-Downs | retuned (chance 0.3, bow, hammer or scythe), but `promote` (V9) is not built, so it stays out of the in-game pool |
+| Gilded Bait / Hungry Dark rewards | Greedmarks are not playable yet. Their `top_up 40` + `stash_fill` rewards wait for the Greedmark verbs; the TOMLs are unchanged |
+| HUD sack sprite | `coinfall/ui.rs` belonged to another agent this pass. `coinfall` state `stash` shows the numbers |
+| Stash routing of the Sheaf rank share (§7) | the ranks themselves are not built |

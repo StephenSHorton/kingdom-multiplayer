@@ -1096,3 +1096,38 @@ INSTALL STATE: game folder `version.dll` = sha256 97004c3c82feddec1961e5ddf5b9d9
   - A real greed hit with the draft open (only the purse drop through `give` was run).
   - The keyboard and pad bindings come from kingdom-rogue's read of 2.4.3's Input Manager, not re-read for 27314101.
   - AUGMENTS §4.1 still describes a sigil over the monarch; the badge in the corner is what is built.
+
+## Coinfall pass 2: economy rework and new verbs (12-13; branch worktree-wf_89561260-959-5 from master 5295c0a, loader 0.2.3, build 27314101)
+Design and build record: `docs/design/COINFALL-PASS-2.md` (§12 lists what was built, the deviations and what is parked). Stephen's notes drove it: rebalance the coin cards, a tree card, "larger and larger bags", and keep the good cards.
+- **Pool:**
+  - 21 writs cut.
+  - Retuned: Bowyer's Charter, Herald's Spurs, Rich Loam, Greed's Loan, Deep Hunger, Hand-Me-Downs, Blessed Furrow, Fleet Hooves, Siegebreaker's Charter.
+  - Rewritten: Pauper's Dawn (Dawn Alms), Winter Stores, Landfall Purse, Breaker's Share, Moonspoil, Ashen Vigil, Deep Pockets, Tithe Barn.
+  - 10 new: Twin Rings, Golden Grove, Winter Larder, Fat Game, Grave Silver, Moneylender's Favour, Strongbox, Plunder Sack, Goldsmith's Press, Grudge Ledger.
+  - Now 89 writs (85 launch), 71 draftable in game.
+- **Verbs built:** season events and island scaling (V1), `top_up` (V2), coin fields with `intrange` and uncapped writes (V3), the saddlebag stash with armour and the press (V4), felled trees (V5), the granary (V6), the hit ledger (V7).
+  - New loader files: `coinfall/economy.rs` (castle drop queue, top-up gap, tree hook, harvest hook) and `coinfall/stash.rs` (the `CoinFellFromBag` and `OnReceiveDamageHandler` hooks, refill).
+  - `mod.rs` changes are local to the payout and poll paths. `ui.rs`, `input.rs` and the draft open/close code are untouched.
+- **No new net messages:** top-ups go through PAY. The stash is per machine; a crewmate's stash fill falls back to castle coins.
+- **Parked:** Common Purse (#142), Ragged Riders (#143, V8), Poorhouse (#144, V9), the Kindly Crown retune, Hand-Me-Downs' `promote` (V9; retuned but not draftable), the Gilded Bait and Hungry Dark rewards (Greedmarks are not playable), and the HUD sack sprite (ui.rs was out of scope).
+- **Contract:** 799 ok, 7 warnings, 0 required missing. New: the Deer, Chest, Banker, Boar, fishing rod and bush coin fields; `WorkableTree.coinYield/_chopped/OnJobFinish`; `Player.CoinFellFromBag/OnReceiveDamageHandler/GetCurrencyBag/get_hasCrown`; `CurrencyBag.PlayUpgradeEffect`; `Wallet.AddCurrency/RemoveCurrency`; `Farmland.DropCoins`. Overlap PASSED (0 files).
+- **Tests (final run):** kmp-coinfall lib 92 and kmp-loader 304, all passing. New or changed: `pass_two_payouts`, `uncapped_writes_go_on_the_edge`, `stash_plans_and_fills`, `event_payouts_grow_with_seals`, `payouts_are_shared_once`, `the_in_game_pool_never_runs_dry`, `launch_pack_validates`.
+- **LIVE, solo, seeded:**
+  - **run-1797207647** (prefix `cf2wf895`, dll 198dcff6):
+    - `grant` twin_rings, golden_grove, deep_pockets ×3, goldsmiths_press, grudge_ledger, tithe_barn.
+    - `give 900` filled the purse. Coins fell from the full bag: 40 were caught into the stash (capacity 40), the next 24 were pressed into 2 gems (cap reached), and the rest spilled.
+    - `give -985` brought the purse down; the refill then paid 30 coins back by day.
+    - Paid a tree: when it was felled, 3 extra bursts (6 coins), logged at x -34.1.
+    - Harvests filled the granary 0 to 11 (cap 30).
+    - A monarch left outside at dusk lost the campaign. That run showed coins dropping through `CoinFellFromBag` during night robbery. Fixed (e56d4b9): no catching while the hit handler runs, and the refill stops at night.
+  - **run-1797208025** (prefix `cf2wf895b`, dll d557d01b):
+    - A GreedKnight hit took 3 coins, `fell_from_bag` stayed 0, and the ledger wrote 3. The next dawn logged "3 coins knocked out since the last dawn, 1 paid back".
+    - `draft {writs:[twin_rings, plunder_sack, goldsmiths_press]}`, shot at 960x540 and checked at 1:1: pixel font, seal marks right. Saved at `%LOCALAPPDATA%/kingdom-multiplayer/art-review/coinfall-pass2/draft-new-writs.png`.
+  - Both kills: 0 save changes, registry restored, audio peak 0, no game left, Steam version.dll a647d4d7 unchanged.
+- **Open:**
+  - Not run live: Strongbox armour, Plunder Sack, Siegebreaker's fill, top-ups (Pauper's Dawn, Winter Stores, Landfall Purse), Land, RedMoonClear and SeasonSpring payouts, the granary releases, and Golden Grove's gem roll.
+  - No co-op session was run: client stash, host ledger for a client's hits, and crew top-ups.
+  - Ledger accuracy: one hit read lost=3, but the night robbery run went from 45 to 0 over 48 handler calls. The ledger's daily cap bounds it, but the per-call reads were not checked against coins on the ground.
+  - Not built: Twin Rings' tree cap and the `banker_used` gate.
+  - Balance soak is owed: island 5 top-ups, stash sizes and granary size against real runs.
+

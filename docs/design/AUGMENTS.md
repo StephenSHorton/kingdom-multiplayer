@@ -302,6 +302,8 @@ Higher steps also print more Tithe pips per writ, because `k_up` rises.
 
 ## 3. Card pool (62 writs)
 
+> **Pass 2 (2026-12-13):** [COINFALL-PASS-2.md](COINFALL-PASS-2.md) is the source for the pool now: 21 writs cut, 9 retuned, 9 rewritten and 13 added (11 built, 2 parked), with the new verbs (season events and island scaling, `top_up`, coin fields, the saddlebag stash, felled trees, the granary, the hit ledger). Its §12 records what was built. The tables below are the first pass; where they disagree, the pass-2 doc and the card TOMLs win.
+
 **Column key**
 - **Diff** (difficulty to build):
   - S = stat tweak;
@@ -532,14 +534,14 @@ Notes:
 | Bastion | Worker blessing (postfix; read in `Wall.GetTotalMaxHitPoints`); fallback `repairRateAboveMax` ×2 | `Wall.repairRate` ×2 at night | L |
 | Saddle (personal count) | your steed's walk and run speed ×1.15 by day (`OnDayPhaseChange`) | your steed never tires inside your borders (clamp `set_Stamina`; never the `DebugInfiniteStamina` flag) | Raised L, Full later |
 | Camp | camp `spawnInterval` ×0.75 | one free recruit per dawn (#38's effect) | Raised L, Full later |
-| Bounty | a destroyed portal spawns 3 coins per player at the castle | portal `rebuildDays` +1 more, and a gem per crumble (as #43) | later (the Crumble check is done, AUG-HOOKS §15.1; the bonuses themselves are not built) |
+| Bounty | a destroyed portal spawns `2 + island` coins per player at the castle (pass 2) | portal `rebuildDays` +1 more, and a gem per crumble (as #43) | later (the Crumble check is done, AUG-HOOKS §15.1; the bonuses themselves are not built) |
 
 **Ranks past Full (spill pass, 2026-12-12).** One rank per 6 Might of that Banner (§2.5 "Spill and Might"), no last rank. Each rank adds one step of the Banner's uncapped bonus. Integer fields (damage) grow in whole points, with the fraction rolled as a chance per hit. A step that meets a real game cap goes to the Crown's Edge. Numbers are first guesses for the balance soak (C12); none is built yet (C4 and later).
 
 | Banner | Bonus per rank (soft axis) | Real cap it can meet, and where the step goes |
 |---|---|---|
 | Yew | arrows deal +0.1 damage (`Arrow.hitDamage`, post on `Arrow.OnEnable`) | none |
-| Sheaf | ½ coin a dawn, paid as whole coins and shared out over the monarchs (÷N, rounded up) | the 1000-coin purse: a full purse's share goes to the Edge that day |
+| Sheaf | ½ coin a dawn, paid as whole coins and shared out over the monarchs (÷N, rounded up) | the bag (about 40-50 coins, not the 1000-coin wallet; pass 2): a purse at 45 or more sends that day's share to the Edge, or into the stash when the monarch has one (stash routing not built yet) |
 | Bastion | walls +4% hit points (`Wall.bonusHitPointsMultiplier`, outside the writs' +60% cap group) | none |
 | Saddle (each monarch's own ranks plus the kingdom's) | archers and knights near that monarch deal +0.05 damage (the proximity sweep, §5.2) | none |
 | Camp | ¼ free recruit a dawn (#38's effect), shared out over the monarchs | no vagrant to recruit (unit counts): that dawn's recruit goes to the Edge |
@@ -549,6 +551,8 @@ Notes:
 Greed answers ranks the same way it answers writs: their seals already carry full weight (§2.7), and a Banner's tags steer the director's purchases toward the kinds that counter it (§2.7 "Banners steer what Greed sends").
 
 ### 3.12 Seals per writ (2026-12-12)
+
+> Pass 2 (2026-12-13) changed this list: the cut writs are gone (Patient Purse, Moonlit Pace, Sunlit Road, Morning Spurs, Easy Rest, Levy of Bows, Dusk Penny, Autumn Purse, Stout Heart, ...), and the new or rewritten seals are Deep Pockets 4, Twin Rings 2, Pauper's Dawn (Dawn Alms) 2, Winter Stores 2, Winter Larder 2, Landfall Purse 2, Grave Silver 2, Fat Game 2, Goldsmith's Press 2, Breaker's Share 2, Moonspoil 2. Seal values may now be a list per seal (`[12, 25, 40, 60]`). See COINFALL-PASS-2.md §12.
 
 The stacking rule each writ prints (§2.5). Every writ not listed is unique: every Crown and Greedmark, every switch, gem generator and blessed-field writ, and the later set. Card faces show the seal marks (§4.1).
 
@@ -701,6 +705,8 @@ The validator (shared with the ecosystem pack validator) checks:
 ### 5.4 Co-op sync
 Built 2026-12-12 (`crates/kmp-loader/src/coinfall/net.rs`, `mod.rs`; `kmp-coinfall` `vote.rs` and the seats in `engine.rs`).
 
+Pass 2 adds no message: a top-up is the host reading the synced wallet and paying the gap through PAY, and the stash lives on the owner's machine (no `STASH`/`RIDERS` yet; COINFALL-PASS-2.md §12).
+
 **Messages**, on `MOD_RELIABLE` with mod id `coinfall`. Body: `version u8 (1) | kind u8 | JSON`. Another version, a cut or an oversized body (128 KB for STATE and OFFER, 1 KB for the rest) is ignored whole.
 
 | Message | Direction | Carries |
@@ -743,7 +749,7 @@ Built 2026-12-12 (`crates/kmp-loader/src/coinfall/net.rs`, `mod.rs`; `kmp-coinfa
   - picks per slot, with seals per writ (a writ appears once per holder; its seal count records the repeats; Greedmarks record how often and on which island they were taken);
   - kingdom writs;
   - banner counts;
-  - cap counters;
+  - cap counters (pass 2 keeps more in this map: the local stash `stash@0` and its growth `grow@0`, the hit ledger `ledger@<seat>`, the kingdom's `granary`, and the writ gem caps `gems@<seat>`);
   - quest state;
   - RNG seed and position;
   - sequence position;
