@@ -290,6 +290,20 @@ pub fn rein_pay(paid: u32, follower_purse: u32, paid_today: u32) -> u32 {
     paid.min(follower_purse.saturating_sub(REIN_FLOOR)).min(REIN_DAILY.saturating_sub(paid_today))
 }
 
+/// How long a leader's purse must be quiet before its drops count as a payment. Longer than a
+/// client's word about its bag takes to come (0.5 s between tells).
+pub const REIN_SETTLE_MS: u64 = 1500;
+
+/// Whether a run of drops (`first` to `last`) in a leader's purse was a payment: None = wait.
+/// `other` = when that purse last lost coins some other way (a bag that spilled, a hit, a rook,
+/// a levy): a run that touches it is never charged to the follower.
+pub fn rein_settles(first: u64, last: u64, other: Option<u64>, now: u64) -> Option<bool> {
+    if now < last + REIN_SETTLE_MS {
+        return None;
+    }
+    Some(other.is_none_or(|t| t + REIN_SETTLE_MS < first))
+}
+
 // ------------------------------------------------------------------ the signal (§2.8)
 
 /// Signals closer together than this from one monarch are one.
@@ -434,5 +448,14 @@ mod tests {
         assert_eq!(rein_target(10.0, 1), 8.5);
         assert_eq!(rein_pay(10, 12, 0), 6, "the follower keeps 6");
         assert_eq!(rein_pay(10, 50, 25), 5, "30 a day");
+    }
+
+    #[test]
+    fn a_leaders_spilled_coins_are_never_charged_to_the_follower() {
+        assert_eq!(rein_settles(10_000, 10_500, None, 11_000), None, "not quiet yet");
+        assert_eq!(rein_settles(10_000, 10_500, None, 12_000), Some(true));
+        assert_eq!(rein_settles(10_000, 10_500, Some(10_200), 12_000), Some(false), "the bag spilled meanwhile");
+        assert_eq!(rein_settles(10_000, 10_500, Some(11_000), 12_000), Some(false), "the client's word came late");
+        assert_eq!(rein_settles(10_000, 10_500, Some(8_000), 12_000), Some(true), "an older spill");
     }
 }

@@ -177,7 +177,8 @@ pub enum Msg {
     Pay(Cost),
     /// PAY with the bag's sparkle (Even Keel, a rook's coins).
     PayShown(Cost),
-    Stash { coins: u32, cap: u32, put: u32 },
+    /// `fell` = every coin that ever fell from its bag (Lead Rein: a spill is no payment).
+    Stash { coins: u32, cap: u32, put: u32, fell: u32 },
     Pool(PoolView),
     Crew(CrewView),
     Signal,
@@ -265,7 +266,7 @@ pub fn encode(m: &Msg) -> Vec<u8> {
         Msg::Confirm { n, ok, text } => (4, Json::obj().with("n", *n).with("ok", *ok).with("text", text.clone())),
         Msg::Pay(c) => (5, Json::obj().with("coins", c.coins).with("gems", c.gems)),
         Msg::PayShown(c) => (5, Json::obj().with("coins", c.coins).with("gems", c.gems).with("sparkle", true)),
-        Msg::Stash { coins, cap, put } => (6, Json::obj().with("coins", *coins).with("cap", *cap).with("put", *put)),
+        Msg::Stash { coins, cap, put, fell } => (6, Json::obj().with("coins", *coins).with("cap", *cap).with("put", *put).with("fell", *fell)),
         Msg::Pool(p) => (7, Json::obj().with("count", p.count).with("cap", p.cap).with("room", p.room).with("own", p.own)),
         Msg::Crew(v) => (8, crew_json(v)),
         Msg::Signal => (9, Json::obj()),
@@ -386,7 +387,7 @@ pub fn decode(b: &[u8]) -> Option<Msg> {
         4 => Msg::Confirm { n: num(&j, "n")?, ok: j.bool("ok")?, text: j.str("text")?.to_string() },
         5 if j.bool("sparkle") == Some(true) => Msg::PayShown(cost(&j)?),
         5 => Msg::Pay(cost(&j)?),
-        6 => Msg::Stash { coins: num(&j, "coins")?, cap: num(&j, "cap")?, put: num(&j, "put")? },
+        6 => Msg::Stash { coins: num(&j, "coins")?, cap: num(&j, "cap")?, put: num(&j, "put")?, fell: num(&j, "fell")? },
         7 => Msg::Pool(PoolView { count: num(&j, "count")?, cap: num(&j, "cap")?, room: num(&j, "room")?, own: num(&j, "own")? }),
         8 => Msg::Crew(crew_from(&j)?),
         9 => Msg::Signal,
@@ -436,7 +437,7 @@ mod tests {
             Msg::Confirm { n: 4, ok: false, text: "the \"price\" changed".into() },
             Msg::Pay(Cost { coins: 30, gems: 0 }),
             Msg::PayShown(Cost { coins: 4, gems: 0 }),
-            Msg::Stash { coins: 12, cap: 40, put: 3 },
+            Msg::Stash { coins: 12, cap: 40, put: 3, fell: 9 },
             Msg::Pool(PoolView { count: 50, cap: 85, room: 35, own: 7 }),
             Msg::Crew(CrewView {
                 alarm: Some((1, -12.5, 9000)),

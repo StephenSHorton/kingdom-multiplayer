@@ -1162,35 +1162,39 @@ Built from COINFALL-COOP-CARDS.md on the critique's amendments (§9). The build 
 - The crew module, with its pixel cues and `press {signal}`.
 - Contract: `Player.Rear`, `ConstructionBuildingComponent.ForceComplete` / `get_NeedsMoreWork`, and the classes `Tower`, `Wall`, `Portal` and `ConstructionBuildingComponent`.
 
-**Live checks** (dll from this branch, prefix `kinwf`, seeded host plus 1 client, `drive.py join 2 --host-loaded`):
+**Live checks** (two builds of this branch, dll 1ff880a. and 8b36176., both older than the final code; prefix `kinwf`, seeded host plus 1 client, `drive.py join 2 --host-loaded`):
 
 - **run-1797213418**:
   - Common Purse:
     - The host's overflow filled the pool to 70/70 (cap = 40 for slot 1's Strongbox stash + 15 × 2). 16 coins spilled past the pool.
-    - The client was refilled in batched PAYs of 3 + 13 + 4 = 20, which is the draw limit at island 1. The host's log names each payment.
-  - The signal reached the host and opened a rook perch. Paying there paid the tower: every tower is a payable. This led to the rook-takes-coins change.
+    - The client was refilled in batched PAYs of 3 + 13 + 4 = 20, which is the draw limit at island 1 (the campaign reads "land 5 (island 1)"). A later stretch and run 2 also stopped at 20. The host's log names each payment.
+  - The signal reached the host and opened a rook perch. The rook stayed empty (0 of 10): the `pay` helper picked the tower's own upgrade, and every tower tried had a payable beside it. This led to the rook-takes-coins change.
   - A signal next to a tower resolved to the rook, as the signal table orders.
   - Lead Rein hitched slot 1 behind the walking host:
     - The client showed `led` true and 677 steered frames, and followed about 2 u behind.
     - The rope cue was drawn as a 1-px stepped line. Checked at 1:1 and zoomed: hard pixels.
-  - Kin Raised: `Steed.walk/runStaminaRate` ×0.9 near the crewmate, on both machines.
+    - **Bug found, fixed afterwards, fix not run live:** the purse link charged the follower 30 coins (its daily cap, in 21 levies) although the host paid for nothing. The host's overfull bag was spilling into the Common Purse, and every drop in a leader's purse counted as a payment. Drops are now gathered until the purse is quiet for 1.5 s, and a run that touches a spill, a hit, a rook or a levy is never charged (`rein_settles`, unit tested; `STASH` carries `fell`).
 - **run-1797214193**:
   - Rook Post: the rook took 9 coins while slot 1 stood at tower 16 and flew them 74 u to the host in 5566 ms; the host's log says "9 coins reached slot 0". Two shots: the perched rook with its count, and the rook in flight. The count first read "410" because our digits have no "/". It now shows only the coins in the rook.
   - Two-Crown Siege:
     - Both monarchs stood within 15 u of the portal at x 190: host `siege` true, `view.siege` slots [0, 1] on both machines.
     - Knight `_portalDamage` went from 1 to 2: ×1.5, then the group's ceil.
+    - Kin Raised, read on the host only: `Steed.walk/runStaminaRate` -0.05 to -0.045 near the crewmate.
     - The crown pips came out as 6×1 strips because `crowns_1` crops to a strip. Changed to `crown_loading_0`, the Kin banner icon too.
   - Hits (step 0):
-    - A GreedKnight next to slot 1 by the portal: the host saw 113 hits, and the client got 26 HIT notices, with `last_hit` from "host's word".
+    - A GreedKnight spawned by the portal, both monarchs near: the host saw 113 hits (both seats), and the client got 26 HIT notices, with `last_hit` from "host's word".
     - Hue and Cry raised 2 alarms and refused 93 inside its gaps.
     - The host's monarch lost its crown by the portal, so the reign passed on and the writs went with it (DECISIONS item 12). That ended the run's tests.
   - `counts 2`: exc, inpool, noobj, failcall, denied and kmpERR all 0 on both.
 - Both kills: 0 save changes, registry restored, audio peak 0, no game left, Steam version.dll a647d4d7 unchanged.
 
 **Not seen live:**
-- Strongbox armour on the host for a client. Slot 1 had no own coins in the pool, and the reign ended first.
+- **Step 0's armour half:** Strongbox armour spent on the host for a client. Whether coins added to the host's copy of the wallet are the ones the hit knocks out is still unproven; only the HIT notice was seen. Slot 1 had no own coins in the pool, and the reign ended first.
 - Raise the Roof: no build was under way on the seeded island.
 - Even Keel, which fires at landfall and the winter turn.
-- Lead Rein's purse link.
+- The fixed Lead Rein purse link, with a leader that really pays for a build.
+- A late `LEVIED` going back to its purse (read from the code: before the fix those coins were lost).
+- Kin Full's free hit, and Common Purse shares when a player leaves and returns.
+- Hue and Cry's speed for a crewmate who answers.
 - The alarm "!" cue: the only alarm while a shot was taken came with the crown-loss screen.
-- The cue changes made after run 2 (the rook's count, the Common Purse tally moved to the bottom-left because the draft badge's size follows the canvas, and the crown pips). They need one `kmp-rig shot` at 1:1.
+- The cue changes made after run 2 (the rook's count, the Common Purse tally moved to the bottom-left because the draft badge's size follows the canvas, and the crown pips). They need one `kmp-rig shot` at 1:1, so by the CLAUDE.md art rule these cues are not done. The two live runs of this pass were used up.

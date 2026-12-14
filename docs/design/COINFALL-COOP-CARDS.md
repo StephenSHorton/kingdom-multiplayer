@@ -917,7 +917,7 @@ S1-S6 run on the recommendations; they are DECISIONS-2026-12-12 items 18-23. The
 
 **Step 0: the host hit notice (K17/K25).** `Player.OnReceiveDamageHandler` runs only on the host for a client's monarch (run-1797208798).
 - The client tells the host its stash count with `STASH`.
-- In its pre-hook, the host spends that client's Strongbox armour into the host's copy of the wallet, the copy the hit knocks coins out of.
+- In its pre-hook, the host spends that client's Strongbox armour into the host's copy of the wallet. That the hit then knocks out those coins is not proven live yet.
 - The host then sends the owner `HIT {lost, armour}`. The owner books the armour and stops its own refill for 5 s, as a local hit does.
 - Every hit the host sees also goes into a queue for Hue and Cry and Lead Rein.
 - Kin Full ("shoulder to shoulder") is built in the same pre-hook. The first hit of a night, taken with coins in the purse and a crewmate within 6 u, skips the game's hit handler.
@@ -938,7 +938,7 @@ S1-S6 run on the recommendations; they are DECISIONS-2026-12-12 items 18-23. The
 
 | Kind | Name | Direction | Purpose |
 |---|---|---|---|
-| 6 | `STASH` | client → host | stash coins, capacity, coins caught into the pool |
+| 6 | `STASH` | client → host | stash coins, capacity, coins caught into the pool, coins that ever fell from the bag |
 | 7 | `POOL` | host → owner | pool count, capacity, room, own balance |
 | 8 | `CREW` | host → all | open alarm, perched rooks, rooks in flight, siege and roof crowns, reins, steeds walking home; sent on a change, once a second while a timer runs |
 | 9 | `SIGNAL` | client → host | the signal was pressed |
@@ -960,7 +960,7 @@ S1-S6 run on the recommendations; they are DECISIONS-2026-12-12 items 18-23. The
 | 152 | Even Keel | At landfall and the winter turn, after that event's top-ups: levies the richest above the mean by at most 20 each (`LEVY`/`LEVIED`, 3 s wait) and pays the poorest up toward the mean. It mints nothing. Alone: a top-up to 12 at landfall. | The bag's sparkle on every purse paid |
 | 154 | Hue and Cry | A hit that costs coins opens an alarm on the host: 10 s (15 with seal 2). There is a 20 s gap per victim and 8 s for the whole crew (K13). A crewmate moving toward the victim gets the speed window. | A 3×7 "!" in the gem's red, blinking at 2.5 Hz over the struck monarch |
 | 156 | Two-Crown Siege | A host sweep counts monarchs within 15 u of a portal: `max(2, ⌈N/3⌉)`, or 1 alone. That crowd gets knight portal damage ×1.5. When the portal crumbles with the crowd within 20 u, the crew gets a Crown screen (`open_crew_crown`), once an island. | Crown pips over the portal, one per monarch counted |
-| 159 | Lead Rein | A signal right behind a walking crewmate (2 u, at most 2 followers) hitches. The follower's input is steered from `UpdateActionState` toward 1.5 u behind the leader. A held direction of its own (300 ms) lets go, sending `LET`. The rein breaks past 6 u, on a hit, or outside the walls at night. The leader's signal shakes followers off for 60 s. A led steed does not tire. When the leader's purse drops, other than from a hit or a rook, the follower's purse pays it back: `LEVY` then `PAY`, at most 30 a day, keeping the follower at 6 or more (K20). Alone, the signal outside the walls walks the steed home. | A 1-px stepped leather rope with 1-2 px of sag, from the follower to the leader |
+| 159 | Lead Rein | A signal right behind a walking crewmate (2 u, at most 2 followers) hitches. The follower's input is steered from `UpdateActionState` toward 1.5 u behind the leader. A held direction of its own (300 ms) lets go, sending `LET`. The rein breaks past 6 u, on a hit, or outside the walls at night. The leader's signal shakes followers off for 60 s. A led steed does not tire. When the leader's purse drops and then stays quiet for 1.5 s, the follower's purse pays it back, unless a spilling bag, a hit, a rook or a levy took the coins: `LEVY` then `PAY`, at most 30 a day, keeping the follower at 6 or more (K20). Alone, the signal outside the walls walks the steed home. | A 1-px stepped leather rope with 1-2 px of sag, from the follower to the leader |
 
 **Parked, with reasons:**
 - **#166 Changeling Crowns** (card written, `set = "later"`, `playable` refuses it): it needs the oath (sworn partners, §2.7), which is not built.
@@ -968,6 +968,7 @@ S1-S6 run on the recommendations; they are DECISIONS-2026-12-12 items 18-23. The
 - **Raise the Roof's +0.2 wall bonus** (`bonusHitPointsMultiplier` per wall, not reapplied) is not built. A build finishes at once, and that is all.
 - **Even Keel's coin arc** between purses: only the sparkle is shown.
 - **Hue and Cry's flash on the off-screen markers:** only the "!" over the struck monarch is shown.
-- **Lead Rein's purse link** counts any drop in the leader's purse as a payment. The game gives no way to tell a coin paid into a build from a coin tossed on the ground. Hits and rook loads are excluded.
+- **Lead Rein's purse link** counts any drop in the leader's purse as a payment. The game gives no way to tell a coin paid into a build from a coin tossed on the ground. Spills, hits, rook loads and levies are excluded.
+- **Lead Rein's extra drain on the leader** (×1.15 a follower, `REIN_DRAIN`) is not applied. Only the led steed's rest is built.
 - **Golden Thread** (#169) is not built, so its place in the overflow chain is untested.
 - **K24's paired-signal wait:** no paired card is built yet.
