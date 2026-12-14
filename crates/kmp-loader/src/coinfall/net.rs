@@ -168,7 +168,7 @@ pub fn encode(m: &Msg) -> Vec<u8> {
     let (kind, j) = match m {
         Msg::State(s) => (
             1,
-            Json::obj().with("camp", s.camp.clone()).with("on", s.on).with("day", s.day).with("red_moon", s.now.red_moon).with("night", s.now.night).with("show", s.show).with("threat", s.threat).with("reign", save::snapshot_json(&s.snap)),
+            Json::obj().with("camp", s.camp.clone()).with("on", s.on).with("day", s.day).with("red_moon", s.now.red_moon).with("night", s.now.night).with("winter", s.now.winter).with("show", s.show).with("threat", s.threat).with("reign", save::snapshot_json(&s.snap)),
         ),
         Msg::Offer(o) => {
             let vote = o.vote.as_ref().map(|v| {
@@ -217,7 +217,7 @@ pub fn decode(b: &[u8]) -> Option<Msg> {
             camp: j.str("camp")?.to_string(),
             on: j.bool("on")?,
             day: num(&j, "day")?,
-            now: Now { red_moon: j.bool("red_moon")?, night: j.bool("night")? },
+            now: Now { red_moon: j.bool("red_moon")?, night: j.bool("night")?, winter: j.bool("winter").unwrap_or(false) },
             show: j.bool("show")?,
             threat: j.bool("threat")?,
             snap: snap(&j)?,
@@ -276,7 +276,7 @@ mod tests {
         r.pick(id, Choice::Offer(1)).unwrap();
         let vote = VoteView { screen: 9, holder: Some(2), voted: true, paid: true, votes: [("a".to_string(), 2), (SKIP.to_string(), 1)].into(), cast: 3, of: 4 };
         vec![
-            Msg::State(StateMsg { camp: "c".into(), on: true, day: 7, now: Now { red_moon: true, night: false }, show: true, threat: false, snap: public(&r) }),
+            Msg::State(StateMsg { camp: "c".into(), on: true, day: 7, now: Now { red_moon: true, night: false, winter: false }, show: true, threat: false, snap: public(&r) }),
             Msg::Offer(OfferMsg { snap: screens_of(&r, 2), vote: Some(vote), forced: true, answers: vec![(3, true), (4, false), (5, true)] }),
             Msg::Offer(OfferMsg { snap: Snapshot { players: 1, ..Snapshot::default() }, ..OfferMsg::default() }),
             Msg::Act(ActMsg { n: u32::MAX, screen: 3, act: Act::Banish, writ: Some("long_stride".into()), paid: Cost { coins: 0, gems: 1 } }),

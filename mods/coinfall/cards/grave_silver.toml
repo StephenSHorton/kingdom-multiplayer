@@ -1,0 +1,21 @@
+# Coinfall writ #147 (docs/design/COINFALL-PASS-2.md §3.1, new). Our own name and text.
+[card]
+id = "grave_silver"
+number = 147
+name = "Grave Silver"
+tier = "copper"
+scope = "kingdom"
+banner = "bounty"
+text = "Old ruins hold more than they seem."
+set = "launch"
+seals = 2
+
+# Ruin chests hold x1.41 (seal 2 about x2). Only the live chest instance is written, never
+# its saved ChestData.
+[effect_1]
+verb = "field_mul"
+class = "Chest"
+field = "currencyAmount"
+value = 1.41
+cap = "chest_coins"
+reapply = ["OnEnable"]

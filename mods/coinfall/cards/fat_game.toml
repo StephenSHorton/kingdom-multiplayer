@@ -1,0 +1,20 @@
+# Coinfall writ #146 (docs/design/COINFALL-PASS-2.md §3.1, new). Our own name and text.
+[card]
+id = "fat_game"
+number = 146
+name = "Fat Game"
+tier = "copper"
+scope = "kingdom"
+banner = "yew"
+text = "Hunted deer drop richer purses."
+set = "launch"
+seals = 2
+
+# Deer drop two coins more (2 in the code, 3 per the wiki); seal 2 another two.
+[effect_1]
+verb = "field_add"
+class = "Deer"
+field = "numCoinsDropped"
+value = 2
+cap = "deer_coins"
+reapply = ["OnEnable"]

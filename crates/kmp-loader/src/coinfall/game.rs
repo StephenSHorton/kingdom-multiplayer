@@ -107,6 +107,12 @@ pub unsafe fn put(rt: &Runtime, coins: u32, gems: u32) -> bool {
     ok
 }
 
+/// The bag's own upgrade sparkle on the local purse (a top-up paid, COINFALL-PASS-2 §1.4).
+pub unsafe fn sparkle(rt: &Runtime) {
+    let Some(bag) = local_monarch(rt).and_then(|m| invoke_inst(rt, m, "GetCurrencyBag", &mut []).ok()).filter(|b| !b.is_null()) else { return };
+    let _ = invoke_inst(rt, bag, "PlayUpgradeEffect", &mut []);
+}
+
 /// The castle's x.
 pub unsafe fn castle_x(rt: &Runtime) -> Option<f32> {
     let k = kingdom(rt)?;

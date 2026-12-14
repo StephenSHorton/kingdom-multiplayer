@@ -7,7 +7,7 @@ tier = "crown"
 scope = "kingdom"
 banner = "yew"
 tags = "night"
-text = "When the moon bleeds, the towers never break."
+text = "When the moon bleeds, every archer draws faster and stands."
 set = "launch"
 gate = "yew>=3 or statue:archer"
 power_weight = 15
@@ -45,4 +45,14 @@ verb = "field_set"
 class = "Archer"
 field = "fleeRange"
 value = 0
+reapply = ["OnEnable", "Character.Promote"]
+
+# Pass 2 (COINFALL-PASS-2 §3.4): archers draw faster under the blood moon, outside the
+# archer cooldown cap like a Banner rank.
+[effect_1_inner_5]
+verb = "field_add"
+class = "Archer"
+field = "_cooldownReduction"
+value = 0.3
+uncapped = true
 reapply = ["OnEnable", "Character.Promote"]

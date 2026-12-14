@@ -11,7 +11,7 @@
 //! threshold or rank bonus of §3.11 needs one of those, this module uses the bonus named beside
 //! it below, so that every point of Banner weight and every spilled seal buys something real.
 
-use crate::card::{cap_group, contribution, Action, Banner, CapGroup, CapPer, Card, Currency, Effect, Event, FarmTarget, FieldOp, FieldTable, FieldValue, FieldWrite, Side, Tier};
+use crate::card::{cap_group, contribution, Action, Banner, CapGroup, CapPer, Card, Condition, Currency, Effect, Event, FarmTarget, FieldOp, FieldTable, FieldValue, FieldWrite, Place, Side, Tier};
 use crate::engine::{CardIx, Owner, Reign, Threshold};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -21,6 +21,8 @@ use std::sync::OnceLock;
 pub struct Now {
     pub red_moon: bool,
     pub night: bool,
+    /// From the first snow to spring (Moneylender's Favour's window).
+    pub winter: bool,
 }
 
 /// One game field and what happens to it: `set`, or `base x mul + add` inside the bounds, then
@@ -74,6 +76,10 @@ impl FieldPlan {
 pub enum Reward {
     Currency { currency: Currency, at: At },
     Empower(FarmTarget),
+    /// Fill the monarch's purse up to `to` (when it holds at most `at_most`).
+    TopUp { to: u32, at_most: Option<u32> },
+    /// More rolls of a felled tree's coins (COINFALL-PASS-2 V5); the loader sums the writs.
+    Trees { bursts: u32, min_each: u32, gem_chance: f64, gem_cap: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,13 +99,28 @@ pub struct Payout {
     pub per: Option<(String, u32)>,
     pub cap: Option<(u32, CapPer)>,
     pub chance: f64,
+    /// The cap counts payouts, not coins.
+    pub cap_events: bool,
+    /// Paid on a winter dawn only (`condition = "winter"`).
+    pub winter_only: bool,
 }
 
 /// Events the loader raises.
-pub const EVENTS: [Event; 6] = [Event::DayStart, Event::Dusk, Event::RedMoonStart, Event::SeasonAutumn, Event::SeasonWinter, Event::PortalCrumble];
+pub const EVENTS: [Event; 10] = [
+    Event::DayStart,
+    Event::Dusk,
+    Event::RedMoonStart,
+    Event::RedMoonClear,
+    Event::SeasonAutumn,
+    Event::SeasonWinter,
+    Event::SeasonSpring,
+    Event::PortalCrumble,
+    Event::Land,
+    Event::TreeFelled,
+];
 
-/// World counts the loader can read for `per`.
-pub const COUNTS: [&str; 1] = ["working_farmlands"];
+/// World counts for `per`: `players` is counted here, the others are read by the loader.
+pub const COUNTS: [&str; 2] = ["working_farmlands", "players"];
 
 /// Writs that would do nothing, or the opposite, with the values the fields have in the game
 /// (read live, build 27314101). Pass 2 cut the two that were here (Glancing Shafts: arrows
@@ -127,7 +148,7 @@ pub fn playable(c: &Card) -> Result<(), &'static str> {
                 if !EVENTS.contains(&o.event) {
                     return Err("event not raised in game");
                 }
-                if o.condition.is_some() || o.once {
+                if o.condition.is_some_and(|c| c != Condition::Winter) || o.once {
                     return Err("conditional one-shot events are not wired");
                 }
                 match &o.action {
@@ -136,7 +157,7 @@ pub fn playable(c: &Card) -> Result<(), &'static str> {
                             return Err("world count not readable");
                         }
                     }
-                    Action::EmpowerFarmland { .. } => {}
+                    Action::EmpowerFarmland { .. } | Action::TopUp { .. } | Action::TreeBursts { .. } => {}
                     Action::Promote { .. } => return Err("promoting a recruit is not wired"),
                     Action::OpenScreen { .. } => return Err("bonus screens come with Greedmarks"),
                 }
@@ -154,6 +175,7 @@ fn window(open: Event, close: Event, now: Now) -> Option<bool> {
         (Event::RedMoonStart, Event::RedMoonClear) => Some(now.red_moon),
         (Event::Dusk, Event::DayStart) => Some(now.night),
         (Event::DayStart, Event::Dusk) => Some(!now.night),
+        (Event::SeasonWinter, Event::SeasonSpring) => Some(now.winter),
         _ => None,
     }
 }
@@ -238,7 +260,12 @@ pub fn field_plans(r: &Reign, p: usize, now: Now) -> Vec<FieldPlan> {
                     if let (Some(over), Some(more)) = (w.per_player_over, w.per_player_add) {
                         x += more * (r.players() as u32).saturating_sub(over) as f64;
                     }
-                    f.add += x;
+                    if w.uncapped {
+                        // Outside the cap group, like a Banner rank (Ashen Vigil).
+                        f.edge += x;
+                    } else {
+                        f.add += x;
+                    }
                 }
             }
             if let Some(x) = w.max {
@@ -331,6 +358,8 @@ pub fn payouts(r: &Reign, p: usize, event: Event) -> Vec<Payout> {
     let n = r.players().max(1) as u32;
     let first = r.present().first() == Some(&p);
     let share = |x: u32, divide: bool| if divide { x.div_ceil(n) } else { x };
+    let island = r.island().max(1);
+    let crew = r.present().len().max(1) as u32;
     let mut out = Vec::new();
     for (o, c, seals) in held(r, p) {
         let holder = o;
@@ -340,21 +369,43 @@ pub fn payouts(r: &Reign, p: usize, event: Event) -> Vec<Payout> {
             if o.event != event {
                 continue;
             }
+            let mut cap_events = false;
             let (reward, amount, per, cap) = match &o.action {
-                Action::SpawnCurrency { currency, amount, per, per_divisor, cap, cap_per, divide_by_players, .. } => (
-                    Reward::Currency { currency: *currency, at: At::Monarch },
-                    share(amount * seals, *divide_by_players) as f64,
-                    per.clone().map(|x| (x, (*per_divisor).max(1))),
-                    Some((share(cap * seals, *divide_by_players), *cap_per)),
-                ),
+                Action::SpawnCurrency { currency, amount, amount_per_island, at, cap_events: ev, from_seal, per, per_divisor, cap, cap_per, divide_by_players, .. } => {
+                    if from_seal.is_some_and(|f| seals < f) {
+                        continue;
+                    }
+                    let lin = from_seal.is_none();
+                    let mut each = share(amount.at(seals, lin) + amount_per_island.at(seals, lin) * island, *divide_by_players);
+                    let mut per = per.clone().map(|x| (x, (*per_divisor).max(1)));
+                    if per.as_ref().is_some_and(|x| x.0 == "players") {
+                        each *= crew / per.take().map_or(1, |x| x.1).max(1);
+                    }
+                    cap_events = *ev;
+                    let cap = if *ev { *cap } else { cap * if lin { seals } else { 1 } };
+                    let at = if *at == Place::Castle { At::Castle } else { At::Monarch };
+                    (Reward::Currency { currency: *currency, at }, each as f64, per, Some((share(cap, *divide_by_players), *cap_per)))
+                }
+                Action::TopUp { to, to_per_island, when_purse_at_most, cap, cap_per } => {
+                    let to = to.at(seals, false) + to_per_island.at(seals, false) * island;
+                    let at_most = when_purse_at_most.as_ref().map(|m| m.at(seals, false));
+                    cap_events = true;
+                    (Reward::TopUp { to: to.min(crate::card::TOP_UP_MAX), at_most }, to as f64, None, Some((cap.at(seals, false), *cap_per)))
+                }
+                // Every felled tree in the kingdom: the kingdom's writs come once in all.
+                Action::TreeBursts { .. } if holder == Owner::Crew && !first => continue,
+                Action::TreeBursts { bursts, min_each, gem_chance, gem_cap } => {
+                    (Reward::Trees { bursts: bursts.at(seals, false), min_each: min_each.at(seals, false), gem_chance: *gem_chance, gem_cap: *gem_cap }, 0.0, None, None)
+                }
                 Action::EmpowerFarmland { .. } if holder == Owner::Crew && !first => continue,
                 Action::EmpowerFarmland { target } => (Reward::Empower(*target), 1.0, None, None),
                 _ => continue,
             };
-            out.push(Payout { key: format!("{}#{i}", card.id), reward, amount, per, cap, chance: o.chance.unwrap_or(1.0) });
+            let winter_only = o.condition == Some(Condition::Winter);
+            out.push(Payout { key: format!("{}#{i}", card.id), reward, amount, per, cap, chance: o.chance.unwrap_or(1.0), cap_events, winter_only });
         }
     }
-    let coins = |key: &str, currency, at, amount: f64| Payout { key: key.into(), reward: Reward::Currency { currency, at }, amount, per: None, cap: None, chance: 1.0 };
+    let coins = |key: &str, currency, at, amount: f64| Payout { key: key.into(), reward: Reward::Currency { currency, at }, amount, per: None, cap: None, chance: 1.0, cap_events: false, winter_only: false };
     if event == Event::DayStart {
         // The kingdom's ranks are shared out, a monarch's own pay that monarch.
         let k = r.rank(Owner::Crew, Banner::Sheaf) as f64 / n as f64 + r.rank(Owner::Player(p), Banner::Sheaf) as f64;
@@ -365,7 +416,8 @@ pub fn payouts(r: &Reign, p: usize, event: Event) -> Vec<Payout> {
     if event == Event::PortalCrumble && first {
         let t = r.threshold(r.kingdom_wide(Banner::Bounty));
         if t != Threshold::None {
-            out.push(coins("bounty raised", Currency::Coin, At::Castle, 3.0));
+            // Pass 2 (COINFALL-PASS-2 §7): `2 + island` per player, at the castle.
+            out.push(coins("bounty raised", Currency::Coin, At::Castle, ((2 + island) * crew) as f64));
         }
         if t == Threshold::Full {
             out.push(coins("bounty full", Currency::Gem, At::Castle, 1.0));
@@ -383,7 +435,7 @@ mod tests {
     use crate::rules::{Rules, Step};
 
     /// Launch writs the loader honours (COINFALL-PASS-2 §5).
-    const LIVE_POOL: usize = 59;
+    const LIVE_POOL: usize = 66;
 
     fn pool() -> Vec<Card> {
         crate::pack::builtin(&FieldTable::builtin()).cards.into_iter().filter(|c| c.set == SetKind::Launch && playable(c).is_ok()).collect()
@@ -456,11 +508,11 @@ mod tests {
     fn windows_open_and_close() {
         let mut r = reign();
         give(&mut r, "red_sky_embers", 1);
-        let moon = Now { red_moon: true, night: true };
+        let moon = Now { red_moon: true, night: true, winter: false };
         assert_eq!(plan(&r, moon, "Arrow", "isFireArrow").unwrap().set, Some(1.0));
-        assert!(plan(&r, Now { red_moon: false, night: true }, "Arrow", "isFireArrow").is_none());
+        assert!(plan(&r, Now { red_moon: false, night: true, winter: false }, "Arrow", "isFireArrow").is_none());
         // Day and night windows (no writ uses them since pass 2 cut Moonlit Pace and Sunlit Road).
-        let night = Now { red_moon: false, night: true };
+        let night = Now { red_moon: false, night: true, winter: false };
         assert_eq!((window(Event::Dusk, Event::DayStart, night), window(Event::DayStart, Event::Dusk, night)), (Some(true), Some(false)));
     }
 
@@ -497,8 +549,9 @@ mod tests {
         give(&mut r, "blessed_furrow", 1);
         let p = payouts(&r, 0, Event::DayStart);
         assert_eq!(p.len(), 3);
+        // Pauper's Dawn at seal 2 on island 1: up to 12 + 3, only when broke (10), 4 an island.
         let alms = p.iter().find(|x| x.key == "dawn_alms#0").unwrap();
-        assert_eq!((alms.amount, alms.cap), (2.0, Some((2, CapPer::Day))));
+        assert_eq!((alms.reward, alms.cap, alms.cap_events), (Reward::TopUp { to: 15, at_most: Some(10) }, Some((4, CapPer::Island)), true));
         let barn = p.iter().find(|x| x.key == "tithe_barn#0").unwrap();
         assert_eq!(barn.per, Some(("working_farmlands".to_string(), 2)));
         assert!(p.iter().any(|x| x.reward == Reward::Empower(FarmTarget::Nearest)));
@@ -562,11 +615,72 @@ mod tests {
     #[test]
     fn no_writs_change_nothing() {
         let r = reign();
-        for now in [Now::default(), Now { red_moon: true, night: true }] {
+        for now in [Now::default(), Now { red_moon: true, night: true, winter: false }] {
             assert!(field_plans(&r, 0, now).is_empty());
         }
         for e in EVENTS {
             assert!(payouts(&r, 0, e).is_empty());
         }
+    }
+
+    /// Pass 2 (COINFALL-PASS-2 V1, V2, V5): island-scaled castle piles per player, top-ups, a gem
+    /// from the top seal only, tree bursts once for the kingdom, and the winter-only top-up.
+    #[test]
+    fn pass_two_payouts() {
+        let mut r = Reign::new(pool(), 2, Step::Dusk, 3, Rules::default());
+        let give = |r: &mut Reign, p: usize, id: &str, n: u32| {
+            let c = r.index_of(id).unwrap_or_else(|| panic!("{id} not in the pool"));
+            for _ in 0..n {
+                r.grant(Owner::Player(p), c).unwrap();
+            }
+        };
+        for _ in 0..3 {
+            r.start_island();
+        }
+        assert_eq!(r.island(), 3);
+        give(&mut r, 0, "breakers_share", 1);
+        let b = payouts(&r, 0, Event::PortalCrumble).into_iter().find(|x| x.key == "breakers_share#0").unwrap();
+        // 4 + 2 x island 3, for each of 2 players, at the castle; 3 portals an island.
+        assert_eq!((b.amount, b.cap, b.cap_events, b.reward), (20.0, Some((3, CapPer::Island)), true, Reward::Currency { currency: Currency::Coin, at: At::Castle }));
+        give(&mut r, 0, "breakers_share", 1);
+        let b = payouts(&r, 0, Event::PortalCrumble).into_iter().find(|x| x.key == "breakers_share#0").unwrap();
+        assert_eq!(b.amount, 30.0, "seal 2: (6 + 3 x 3) x 2 players");
+        give(&mut r, 1, "moonspoil", 1);
+        let m = payouts(&r, 1, Event::RedMoonClear);
+        assert_eq!(m.iter().map(|x| x.amount).collect::<Vec<_>>(), vec![18.0], "seal 1: coins only, (3 + 2 x 3) x 2");
+        give(&mut r, 1, "moonspoil", 1);
+        let m = payouts(&r, 1, Event::RedMoonClear);
+        assert_eq!(m.iter().map(|x| x.amount).collect::<Vec<_>>(), vec![18.0, 2.0], "seal 2: the same coins and a gem per player");
+        give(&mut r, 1, "landfall_purse", 2);
+        let l = payouts(&r, 1, Event::Land);
+        assert_eq!(l[0].reward, Reward::TopUp { to: 40, at_most: None });
+        give(&mut r, 1, "winter_stores", 1);
+        let w = payouts(&r, 1, Event::DayStart).into_iter().find(|x| x.key == "winter_stores#0").unwrap();
+        assert!(w.winter_only && w.reward == Reward::TopUp { to: 25, at_most: None });
+        // Trees: a kingdom writ pays once, through the first present monarch.
+        let c = r.index_of("twin_rings").unwrap();
+        r.grant(Owner::Crew, c).unwrap();
+        r.grant(Owner::Crew, c).unwrap();
+        let t: Vec<_> = (0..2).map(|p| payouts(&r, p, Event::TreeFelled)).collect();
+        assert_eq!((t[0].len(), t[1].len()), (1, 0));
+        assert_eq!(t[0][0].reward, Reward::Trees { bursts: 1, min_each: 2, gem_chance: 0.0, gem_cap: 0 });
+    }
+
+    /// Ashen Vigil's archer cooldown sits outside the archer cooldown cap (pass 2).
+    #[test]
+    fn uncapped_writes_go_on_the_edge() {
+        let mut r = reign();
+        give(&mut r, "fletchers_due", 2);
+        let c = r.index_of("ashen_vigil").unwrap();
+        r.grant(Owner::Crew, c).unwrap();
+        let moon = Now { red_moon: true, night: true, winter: false };
+        let f = plan(&r, moon, "Archer", "_cooldownReduction").unwrap();
+        assert!((f.add - 0.3).abs() < 1e-9 && (f.edge - 0.3).abs() < 1e-9, "{f:?}");
+        assert!(plan(&r, Now::default(), "Archer", "_cooldownReduction").unwrap().edge == 0.0);
+        // The banker's winter window.
+        let c = r.index_of("moneylenders_favour").unwrap();
+        r.grant(Owner::Crew, c).unwrap();
+        let bank = |winter| plan(&r, Now { winter, ..Now::default() }, "Banker", "dailyInterest").unwrap();
+        assert!((bank(false).value(0.07, false, 0.0) - 0.1).abs() < 1e-9 && (bank(true).value(0.07, false, 0.0) - 0.2).abs() < 1e-9);
     }
 }

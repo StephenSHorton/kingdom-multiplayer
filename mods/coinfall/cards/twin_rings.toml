@@ -1,0 +1,20 @@
+# Coinfall writ #137 (docs/design/COINFALL-PASS-2.md §3.1, new). Our own name and text.
+[card]
+id = "twin_rings"
+number = 137
+name = "Twin Rings"
+tier = "copper"
+scope = "kingdom"
+banner = "sheaf"
+text = "Every tree you fell rolls its coins twice."
+set = "launch"
+seals = 2
+
+# Host: a felled tree drops a second roll of its own coins 0.4 s after the first. Seal 2: each
+# roll pays at least 2, the game's own too, so every tree pays at least 4.
+[effect_1]
+verb = "on_event"
+event = "tree_felled"
+action = "tree_bursts"
+bursts = 1
+min_each = [0, 2]

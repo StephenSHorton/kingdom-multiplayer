@@ -48,7 +48,15 @@ named_enum!(Currency { Coin = "coin", Gem = "gem" });
 named_enum!(CapPer { Day = "day", Night = "night", Island = "island" });
 named_enum!(Who { Picker = "picker", Crew = "crew", Everyone = "everyone" });
 named_enum!(Tool { Bow = "bow", Hammer = "hammer", Scythe = "scythe" });
-named_enum!(Condition { NoWallLost = "no_wall_lost" });
+named_enum!(
+    /// `no_wall_lost` (a bonus screen) or `winter` (a payout on a winter dawn), read at day_start.
+    Condition { NoWallLost = "no_wall_lost", Winter = "winter" }
+);
+named_enum!(Season { Spring = "spring", Summer = "summer", Autumn = "autumn", Winter = "winter" });
+named_enum!(
+    /// Where a payout lands: at the monarch's feet or at the castle (a pile with no bag to spill).
+    Place { Monarch = "monarch", Castle = "castle" }
+);
 named_enum!(FarmTarget { All = "all", Nearest = "nearest" });
 named_enum!(
     /// Game events a writ can listen to (AUGMENTS §5.2). `picked` fires once, on the pick.
@@ -60,7 +68,9 @@ named_enum!(
         RedMoonClear = "red_moon_clear",
         SeasonAutumn = "season_autumn",
         SeasonWinter = "season_winter",
+        SeasonSpring = "season_spring",
         PortalCrumble = "portal_crumble",
+        TreeFelled = "tree_felled",
         Land = "land",
         StatuePay = "statue_pay",
         BeggarRecruited = "beggar_recruited",
@@ -110,6 +120,8 @@ pub enum FieldType {
     Int,
     Bool,
     Ref,
+    /// The game's `IntRange {min, max}`: a write moves both ends by the same amount.
+    IntRange,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +164,7 @@ impl FieldTable {
                 "int" => FieldType::Int,
                 "bool" => FieldType::Bool,
                 "ref" => FieldType::Ref,
+                "intrange" => FieldType::IntRange,
                 o => return Err(format!("fields.txt line {}: bad type {o}", i + 1)),
             };
             let side = match cols[3] {
@@ -244,6 +257,12 @@ pub const CAP_GROUPS: &[CapGroup] = &[
     CapGroup { id: "field_yield", class: "Farmland", field: "coinYield", kind: CapKind::SumMax(2.0) },
     CapGroup { id: "blessed_yield", class: "Farmland", field: "_empowerExtraCoins", kind: CapKind::SumMax(6.0) },
     CapGroup { id: "steed_reserve_chance", class: "Steed", field: "reserveProbability", kind: CapKind::SumMax(0.5) },
+    // Coinfall pass 2 (COINFALL-PASS-2 V3): coin sources.
+    CapGroup { id: "bush_yield", class: "ForageableBush", field: "coinYield", kind: CapKind::SumMax(2.0) },
+    CapGroup { id: "rod_yield", class: "PayableFishingRod", field: "_coinYield", kind: CapKind::SumMax(2.0) },
+    CapGroup { id: "boar_reward", class: "Boar", field: "killReward", kind: CapKind::MulCeil(2.0) },
+    CapGroup { id: "deer_coins", class: "Deer", field: "numCoinsDropped", kind: CapKind::SumMax(4.0) },
+    CapGroup { id: "chest_coins", class: "Chest", field: "currencyAmount", kind: CapKind::MulCeil(2.0) },
     // Kingdom speeds, rates and ranges.
     CapGroup { id: "archer_flee_range", class: "Archer", field: "fleeRange", kind: CapKind::MulFloor(0.45) },
     CapGroup { id: "archer_walk_speed", class: "Archer", field: "walkSpeed", kind: CapKind::MulCeil(1.6) },
@@ -314,6 +333,8 @@ pub enum GateCond {
     HermitHoused,
     /// `portal_destroyed`: a portal destroyed on this island.
     PortalDestroyed,
+    /// `season:autumn,winter`: offered only in one of these seasons (COINFALL-PASS-2 C12).
+    Season(Vec<Season>),
 }
 
 /// Any one condition opens the gate (`a or b`).
@@ -344,6 +365,13 @@ impl GateCond {
         if p == "portal_destroyed" {
             return Ok(GateCond::PortalDestroyed);
         }
+        if let Some(list) = p.strip_prefix("season:") {
+            let mut v = Vec::new();
+            for n in list.split(',') {
+                v.push(Season::parse(n.trim()).ok_or_else(|| format!("unknown season '{}' (known: {})", n.trim(), Season::names()))?);
+            }
+            return Ok(GateCond::Season(v));
+        }
         if let Some(d) = p.strip_prefix("statue:") {
             return Deity::parse(d)
                 .map(GateCond::Statue)
@@ -354,7 +382,7 @@ impl GateCond {
             None => (false, p),
         };
         let (b, n) = rest.split_once(">=").ok_or_else(|| {
-            format!("bad gate condition '{p}' (use <banner>>=<n>, personal:<banner>>=<n>, statue:<deity>, hermit_housed, portal_destroyed)")
+            format!("bad gate condition '{p}' (use <banner>>=<n>, personal:<banner>>=<n>, statue:<deity>, season:<a,b>, hermit_housed, portal_destroyed)")
         })?;
         let banner = Banner::parse(b.trim()).ok_or_else(|| format!("unknown banner '{}' in gate", b.trim()))?;
         let min: u32 = n.trim().parse().map_err(|_| format!("bad count '{}' in gate", n.trim()))?;
@@ -386,13 +414,42 @@ pub struct FieldWrite {
     /// Prefab holders written too (`Holder.farmlandPrefab`), restored on campaign exit.
     pub prefab: Vec<String>,
     pub reapply: Vec<Reapply>,
+    /// A `field_add` outside its cap group, like a Banner rank (Ashen Vigil's archer cooldown).
+    pub uncapped: bool,
+}
+
+/// A number per seal: one value (`5`), or one per seal (`[8, 12]`, as many as the writ's seals).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BySeal(pub Vec<u32>);
+
+impl BySeal {
+    pub fn one(v: u32) -> BySeal {
+        BySeal(vec![v])
+    }
+    /// At seal `s` (1-based): a single value times `s` when `linear`, else the list's entry.
+    pub fn at(&self, s: u32, linear: bool) -> u32 {
+        let s = s.max(1);
+        match self.0.as_slice() {
+            [] => 0,
+            [v] => if linear { v * s } else { *v },
+            l => l[(s as usize - 1).min(l.len() - 1)],
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     SpawnCurrency {
         currency: Currency,
-        amount: u32,
+        /// One value grows with seals (x seals); a list gives each seal's amount.
+        amount: BySeal,
+        /// More per island of the reign (1-based): `amount + amount_per_island x island`.
+        amount_per_island: BySeal,
+        at: Place,
+        /// Counts the cap in payouts instead of coins.
+        cap_events: bool,
+        /// The effect starts at this seal (a gem at the top seal); its amounts do not grow.
+        from_seal: Option<u32>,
         /// Multiply by a world count (`working_farmlands`), divided by `per_divisor`.
         per: Option<String>,
         per_divisor: u32,
@@ -401,6 +458,14 @@ pub enum Action {
         cap_per_player: bool,
         divide_by_players: bool,
     },
+    /// Fills the holder's purse up to `to (+ to_per_island x island)`: never pays into a full
+    /// bag (COINFALL-PASS-2 V2). `when_purse_at_most`: only when the purse holds no more.
+    /// `cap` counts payouts per `cap_per`.
+    TopUp { to: BySeal, to_per_island: BySeal, when_purse_at_most: Option<BySeal>, cap: BySeal, cap_per: CapPer },
+    /// A felled tree drops `bursts` more rolls of its own coin yield, each padded to
+    /// `min_each` (the vanilla roll too); `gem_chance` per tree for a gem, at most `gem_cap` a
+    /// day for the kingdom (COINFALL-PASS-2 V5).
+    TreeBursts { bursts: BySeal, min_each: BySeal, gem_chance: f64, gem_cap: u32 },
     Promote { tools: Vec<Tool>, cap: u32, cap_per: CapPer, divide_by_players: bool },
     EmpowerFarmland { target: FarmTarget },
     OpenScreen { tier: Tier, who: Who, waive_gates: bool },
@@ -687,6 +752,23 @@ impl<'a> Ctx<'a> {
             }
         }
     }
+    fn uncapped_here(&self, sec: &Section) -> bool {
+        matches!(sec.get("uncapped"), Some(Value::Bool(true)))
+    }
+    /// A whole number, or a list of them (one per seal).
+    fn by_seal(&mut self, sec: &Section, key: &str) -> Option<BySeal> {
+        match sec.get(key) {
+            None => None,
+            Some(Value::Int(i)) if *i >= 0 && *i <= u32::MAX as i64 => Some(BySeal::one(*i as u32)),
+            Some(Value::List(l)) if !l.is_empty() && l.iter().all(|v| matches!(v, Value::Int(i) if *i >= 0 && *i <= u32::MAX as i64)) => {
+                Some(BySeal(l.iter().map(|v| if let Value::Int(i) = v { *i as u32 } else { 0 }).collect()))
+            }
+            Some(v) => {
+                self.err(sec.line_of(key), format!("[{}] {key}: expected a whole number >= 0 or a list of them (one per seal), got {}", sec.name, v.kind()));
+                None
+            }
+        }
+    }
     fn bool_opt(&mut self, sec: &Section, key: &str) -> Option<bool> {
         match sec.get(key) {
             None => None,
@@ -704,7 +786,7 @@ const CARD_KEYS: &[&str] = &[
     "excludes", "exclusive_group", "multiplayer_only", "solo", "seals", "fade",
 ];
 const FIELD_KEYS: &[&str] =
-    &["verb", "class", "field", "value", "cap", "min", "max", "per_player_over", "per_player_add", "prefab", "reapply"];
+    &["verb", "class", "field", "value", "cap", "min", "max", "per_player_over", "per_player_add", "prefab", "reapply", "uncapped"];
 
 fn is_snake_id(s: &str) -> bool {
     !s.is_empty()
@@ -871,9 +953,7 @@ pub fn parse_card(text: &str, fields: &FieldTable) -> Result<Card, Vec<Issue>> {
                 }
             }
         }
-        if gate.is_some() && tier_v != Tier::Crown {
-            cx.err(cs.line_of("gate"), "only Crown writs carry a gate");
-        }
+        // Pass 2: a Copper or Gem may carry a gate too (the season gate of Winter Stores, C12).
     }
     if has_draft_rule && !tags.contains(&Tag::Meta) {
         cx.err(cs.line, "a draft_rule writ must be tagged meta");
@@ -881,6 +961,7 @@ pub fn parse_card(text: &str, fields: &FieldTable) -> Result<Card, Vec<Issue>> {
     if let Some(sc) = scope {
         check_scope(&mut cx, cs.line, sc, &effects);
     }
+    check_by_seal(&mut cx, cs.line, seals, &effects);
     if !seals.is_unique() {
         let line = cs.line_of("seals");
         check_seals(&mut cx, line, seals, tier_v, &tags, &excludes, exclusive_group.is_some(), multiplayer_only, &effects);
@@ -978,16 +1059,26 @@ fn check_seals(cx: &mut Ctx, line: usize, seals: Seals, tier: Tier, tags: &[Tag]
                 }
             }
             Effect::OnEvent(o) => match &o.action {
-                Action::SpawnCurrency { currency, amount, cap, cap_per, .. } => {
+                Action::SpawnCurrency { currency, amount, amount_per_island, cap, cap_per, cap_events, from_seal, .. } => {
                     if endless {
                         cx.err(line, "a generator pays whole coins: seals must be a number, not endless");
                     }
-                    if *currency == Currency::Gem {
-                        cx.err(line, "gems stay scarce: a gem generator has no seals");
+                    if *currency == Currency::Gem && from_seal.is_none_or(|s| s != top_n) {
+                        cx.err(line, "gems stay scarce: a gem generator has no seals (or starts at the top seal: from_seal)");
                     }
+                    // Island-scaled amounts are checked on island 1; their growth is the point
+                    // (COINFALL-PASS-2 principle 1b), and caps count payouts.
+                    let lin = from_seal.is_none();
+                    let each = amount.at(top_n, lin) + amount_per_island.at(top_n, lin);
                     let limit = if *cap_per == CapPer::Island { SEAL_COINS_PER_ISLAND } else { SEAL_COINS_PER_DAY };
-                    if cap * top_n > limit || amount * top_n > limit {
-                        cx.err(line, format!("at its top seal this generator pays up to {} coins a {}; the seal limit is {limit}", cap * top_n, cap_per.name()));
+                    let total = if *cap_events { cap * each } else { cap * top_n };
+                    if *currency == Currency::Coin && (total > limit || each > limit) {
+                        cx.err(line, format!("at its top seal this generator pays up to {total} coins a {}; the seal limit is {limit}", cap_per.name()));
+                    }
+                }
+                Action::TopUp { .. } | Action::TreeBursts { .. } => {
+                    if endless {
+                        cx.err(line, "a top-up or a tree burst is whole coins: seals must be a number, not endless");
                     }
                 }
                 Action::Promote { cap, .. } => {
@@ -1176,7 +1267,10 @@ fn parse_field(cx: &mut Ctx, sec: &Section) -> Option<FieldWrite> {
             if op == FieldOp::Mul && !(*n > 0.0 && *n <= 4.0) {
                 cx.err(vline, "field_mul: value must be > 0 and <= 4");
             }
-            if ty == FieldType::Int && op != FieldOp::Mul && n.fract() != 0.0 {
+            if ty == FieldType::IntRange && op != FieldOp::Add {
+                cx.err(vline, format!("{class}.{field} is a range: field_add only (both ends move)"));
+            }
+            if matches!(ty, FieldType::Int | FieldType::IntRange) && op != FieldOp::Mul && n.fract() != 0.0 {
                 cx.err(vline, format!("{class}.{field} is an int: {} needs a whole value", op.name()));
             }
         }
@@ -1211,7 +1305,7 @@ fn parse_field(cx: &mut Ctx, sec: &Section) -> Option<FieldWrite> {
                 }
             }
         }
-    } else if let Some(g) = CAP_GROUPS.iter().find(|g| g.class == class && g.field == field).filter(|_| op != FieldOp::Set) {
+    } else if let Some(g) = CAP_GROUPS.iter().find(|g| g.class == class && g.field == field).filter(|_| op != FieldOp::Set && !cx.uncapped_here(sec)) {
         cx.err(sec.line, format!("{class}.{field} is capped from all sources: add cap = \"{}\"", g.id));
     }
     let min = cx.num_opt(sec, "min");
@@ -1246,7 +1340,11 @@ fn parse_field(cx: &mut Ctx, sec: &Section) -> Option<FieldWrite> {
         }
     }
     let reapply = cx.enum_list(sec, "reapply", Reapply::parse, Reapply::names());
-    Some(FieldWrite { op, class, field, value, cap, min, max, per_player_over, per_player_add, prefab, reapply })
+    let uncapped = cx.bool_opt(sec, "uncapped").unwrap_or(false);
+    if uncapped && (op != FieldOp::Add || cap.is_some()) {
+        cx.err(sec.line_of("uncapped"), "uncapped is a field_add with no cap group");
+    }
+    Some(FieldWrite { op, class, field, value, cap, min, max, per_player_over, per_player_add, prefab, reapply, uncapped })
 }
 
 fn parse_on_event(cx: &mut Ctx, sec: &Section) -> Option<OnEvent> {
@@ -1262,17 +1360,26 @@ fn parse_on_event(cx: &mut Ctx, sec: &Section) -> Option<OnEvent> {
     let keys = |extra: &[&'static str]| -> Vec<&'static str> { common.iter().chain(extra.iter()).copied().collect() };
     let action = match action.as_str() {
         "spawn_currency" => {
-            let k = keys(&["currency", "amount", "per", "per_divisor", "cap", "cap_per", "cap_per_player", "divide_by_players"]);
+            let k = keys(&[
+                "currency", "amount", "amount_per_island", "at", "per", "per_divisor", "cap", "cap_per", "cap_events", "cap_per_player", "divide_by_players", "from_seal",
+            ]);
             cx.check_keys(sec, &k);
             let currency = cx.enum_req(sec, "currency", Currency::parse, Currency::names());
-            let amount = cx.uint_opt(sec, "amount").unwrap_or(0);
-            if amount == 0 {
+            let amount = cx.by_seal(sec, "amount").unwrap_or(BySeal::one(0));
+            if amount.0.contains(&0) {
                 cx.err(sec.line_of("amount"), "spawn_currency: amount must be >= 1");
+            }
+            let amount_per_island = cx.by_seal(sec, "amount_per_island").unwrap_or(BySeal::one(0));
+            let at = cx.enum_opt(sec, "at", Place::parse, Place::names()).unwrap_or(Place::Monarch);
+            let cap_events = cx.bool_opt(sec, "cap_events").unwrap_or(false);
+            let from_seal = cx.uint_opt(sec, "from_seal");
+            if from_seal.is_some_and(|s| s < 2) {
+                cx.err(sec.line_of("from_seal"), "from_seal must be >= 2 (seal 1 is the writ itself)");
             }
             let per = cx.str_opt(sec, "per");
             if let Some(p) = &per {
-                if p != "working_farmlands" {
-                    cx.err(sec.line_of("per"), format!("spawn_currency: unknown per '{p}' (known: working_farmlands)"));
+                if p != "working_farmlands" && p != "players" {
+                    cx.err(sec.line_of("per"), format!("spawn_currency: unknown per '{p}' (known: working_farmlands, players)"));
                 }
             }
             let per_divisor = cx.uint_opt(sec, "per_divisor").unwrap_or(1);
@@ -1292,6 +1399,10 @@ fn parse_on_event(cx: &mut Ctx, sec: &Section) -> Option<OnEvent> {
             Action::SpawnCurrency {
                 currency: currency?,
                 amount,
+                amount_per_island,
+                at,
+                cap_events,
+                from_seal,
                 per,
                 per_divisor,
                 cap,
@@ -1299,6 +1410,41 @@ fn parse_on_event(cx: &mut Ctx, sec: &Section) -> Option<OnEvent> {
                 cap_per_player,
                 divide_by_players,
             }
+        }
+        "top_up" => {
+            cx.check_keys(sec, &keys(&["to", "to_per_island", "when_purse_at_most", "cap", "cap_per"]));
+            let to = cx.by_seal(sec, "to");
+            if to.is_none() {
+                cx.err(sec.line, "top_up: needs 'to'");
+            }
+            let to_per_island = cx.by_seal(sec, "to_per_island").unwrap_or(BySeal::one(0));
+            let when_purse_at_most = cx.by_seal(sec, "when_purse_at_most");
+            let cap = cx.by_seal(sec, "cap").unwrap_or(BySeal::one(0));
+            if cap.0.contains(&0) {
+                cx.err(sec.line, "top_up: needs a cap >= 1 (payouts per cap_per)");
+            }
+            let cap_per = cx.enum_req(sec, "cap_per", CapPer::parse, CapPer::names());
+            Action::TopUp { to: to?, to_per_island, when_purse_at_most, cap, cap_per: cap_per? }
+        }
+        "tree_bursts" => {
+            cx.check_keys(sec, &keys(&["bursts", "min_each", "gem_chance", "gem_cap"]));
+            let bursts = cx.by_seal(sec, "bursts").unwrap_or(BySeal::one(0));
+            if bursts.0.iter().any(|b| *b == 0 || *b > 2) {
+                cx.err(sec.line_of("bursts"), "tree_bursts: bursts must be 1 or 2 per writ");
+            }
+            let min_each = cx.by_seal(sec, "min_each").unwrap_or(BySeal::one(0));
+            if min_each.0.iter().any(|m| *m > 3) {
+                cx.err(sec.line_of("min_each"), "tree_bursts: min_each is at most 3");
+            }
+            let gem_chance = cx.num_opt(sec, "gem_chance").unwrap_or(0.0);
+            if !(0.0..=0.25).contains(&gem_chance) {
+                cx.err(sec.line_of("gem_chance"), "tree_bursts: gem_chance must be 0..0.25");
+            }
+            let gem_cap = cx.uint_opt(sec, "gem_cap").unwrap_or(0);
+            if (gem_chance > 0.0) != (gem_cap > 0) {
+                cx.err(sec.line, "tree_bursts: gem_chance and gem_cap (gems a day) go together");
+            }
+            Action::TreeBursts { bursts, min_each, gem_chance, gem_cap }
         }
         "promote" => {
             cx.check_keys(sec, &keys(&["tools", "cap", "cap_per", "divide_by_players"]));
@@ -1332,7 +1478,7 @@ fn parse_on_event(cx: &mut Ctx, sec: &Section) -> Option<OnEvent> {
         o => {
             cx.err(
                 sec.line_of("action"),
-                format!("on_event: unknown action '{o}' (known: spawn_currency, promote, empower_farmland, open_screen)"),
+                format!("on_event: unknown action '{o}' (known: spawn_currency, top_up, tree_bursts, promote, empower_farmland, open_screen)"),
             );
             return None;
         }
@@ -1347,9 +1493,54 @@ fn parse_on_event(cx: &mut Ctx, sec: &Section) -> Option<OnEvent> {
         cx.err(sec.line, "open_screen on a later event fires once: set once = true");
     }
     if condition.is_some() && event != Event::DayStart {
-        cx.err(sec.line_of("condition"), "condition no_wall_lost is read at day_start only");
+        cx.err(sec.line_of("condition"), "conditions are read at day_start only");
+    }
+    if condition == Some(Condition::Winter) && matches!(action, Action::OpenScreen { .. }) {
+        cx.err(sec.line_of("condition"), "winter gates a payout, not a bonus screen");
+    }
+    if matches!(action, Action::TreeBursts { .. }) && event != Event::TreeFelled {
+        cx.err(sec.line_of("action"), "tree_bursts listens to tree_felled");
     }
     Some(OnEvent { event, condition, chance, once, action })
+}
+
+/// Lists by seal have one entry per seal; a top-up never fills past the comfortable bag
+/// (COINFALL-PASS-2 C5).
+pub const TOP_UP_MAX: u32 = 40;
+fn check_by_seal(cx: &mut Ctx, line: usize, seals: Seals, effects: &[Effect]) {
+    let n = seals.max().unwrap_or(1);
+    let mut lists: Vec<(&str, &BySeal)> = Vec::new();
+    for e in effects {
+        let Effect::OnEvent(o) = e else { continue };
+        match &o.action {
+            Action::SpawnCurrency { amount, amount_per_island, from_seal, .. } => {
+                lists.extend([("amount", amount), ("amount_per_island", amount_per_island)]);
+                if from_seal.is_some_and(|s| s > n) {
+                    cx.err(line, format!("from_seal is past the writ's {n} seals"));
+                }
+            }
+            Action::TopUp { to, to_per_island, when_purse_at_most, cap, .. } => {
+                lists.extend([("to", to), ("to_per_island", to_per_island), ("cap", cap)]);
+                if let Some(m) = when_purse_at_most {
+                    lists.push(("when_purse_at_most", m));
+                }
+                for s in 1..=n {
+                    // Island 5 is where the doc reads a scaled top-up.
+                    let v = to.at(s, false) + 5 * to_per_island.at(s, false);
+                    if v > TOP_UP_MAX {
+                        cx.err(line, format!("top_up at seal {s} fills to {v} on island 5; a top-up never passes {TOP_UP_MAX} (the comfortable bag)"));
+                    }
+                }
+            }
+            Action::TreeBursts { bursts, min_each, .. } => lists.extend([("bursts", bursts), ("min_each", min_each)]),
+            _ => {}
+        }
+    }
+    for (k, l) in lists {
+        if l.0.len() > 1 && l.0.len() as u32 != n {
+            cx.err(line, format!("{k}: a list by seal needs {n} entries, one per seal"));
+        }
+    }
 }
 
 /// Scope must match the side each verb runs on (AUGMENTS §5.3).
@@ -1366,6 +1557,9 @@ fn check_scope(cx: &mut Ctx, line: usize, scope: Scope, effects: &[Effect]) {
                 }
             }
             Effect::OnEvent(o) => {
+                if matches!(o.action, Action::TreeBursts { .. }) && !matches!(scope, Scope::Kingdom | Scope::All) {
+                    cx.err(line, "tree_bursts pays every felled tree in the kingdom: scope kingdom");
+                }
                 let host_action = matches!(o.action, Action::SpawnCurrency { .. } | Action::Promote { .. } | Action::EmpowerFarmland { .. });
                 if host_action && scope == Scope::Personal {
                     cx.err(line, "spawn_currency / promote / empower_farmland run on the host: not in a personal writ");
@@ -1653,7 +1847,10 @@ free_rerolls = 1
             vec![GateCond::Banner { banner: Banner::Yew, min: 3, personal: false }, GateCond::Statue(Deity::Archer)]
         );
         assert_eq!(c.power_weight, 10);
-        expect_err(&FIELD.replace("tier = \"copper\"", "tier = \"copper\"\ngate = \"yew>=3\""), "only Crown writs carry a gate");
+        // Pass 2: a Copper may carry a gate (the season gate of Winter Stores, critique C12).
+        let c = parse_card(&FIELD.replace("tier = \"copper\"", "tier = \"copper\"\ngate = \"season:autumn,winter\""), &ft()).unwrap();
+        assert_eq!(c.gate.unwrap().any, vec![GateCond::Season(vec![Season::Autumn, Season::Winter])]);
+        expect_err(&FIELD.replace("tier = \"copper\"", "tier = \"copper\"\ngate = \"season:monsoon\""), "unknown season");
         expect_err(&crown.replace("statue:archer", "statue:dragon"), "unknown deity 'dragon'");
         expect_err(&crown.replace("yew>=3", "yew>3"), "bad gate condition");
         expect_err(&crown.replace("yew>=3", "yew>=0"), "must be 1..=20");
@@ -1833,6 +2030,7 @@ cap = "knight_slash_cooldown"
                 FieldType::Int => line.contains(&format!(" int {field};")),
                 FieldType::Bool => line.contains(&format!(" bool {field};")),
                 FieldType::Ref => true,
+                FieldType::IntRange => line.contains(&format!(" IntRange {field};")),
             };
             if !ty_ok {
                 missing.push(format!("{key} (type differs from fields.txt: {})", line.trim()));

@@ -31,6 +31,7 @@
 //!   touches its own campaign's state.
 //! - In the game's own Steam co-op (no kmp session) the mod stands down.
 
+mod economy;
 mod fields;
 mod game;
 mod input;
@@ -126,8 +127,24 @@ impl Settings {
 
 /// Dawns without a draft before one is owed anyway.
 const DRY_DAWNS: u32 = 5;
+/// Gems writs make, a player an island (COINFALL-PASS-2 C8; Greedmark rewards apart).
+const GEMS_PER_ISLAND: u32 = 4;
+const SEASON_SUMMER: i32 = 1;
 const SEASON_AUTUMN: i32 = 2;
 const SEASON_WINTER: i32 = 4;
+const SEASON_SPRING: i32 = 8;
+
+/// The game's `Season` (flags: 1, 2, 4, 8) as the engine's, for `season:` gates.
+fn season_of(s: i32) -> Option<kmp_coinfall::card::Season> {
+    use kmp_coinfall::card::Season::*;
+    match s {
+        SEASON_SUMMER => Some(Summer),
+        SEASON_AUTUMN => Some(Autumn),
+        SEASON_WINTER => Some(Winter),
+        SEASON_SPRING => Some(Spring),
+        _ => None,
+    }
+}
 
 /// The host's (or the solo player's) seat, and the owner a benched hand is saved under.
 const ME: usize = 0;
@@ -740,18 +757,57 @@ unsafe fn reward(rt: &Runtime, c: &Camp, seat: usize, gem: bool, n: u32, castle:
         at[0] = x;
     }
     let (dropped, rest) = game::spawn(rt, gem, n, at)?;
-    if rest > 0 {
+    if rest > 0 && castle {
+        // A pile at the castle has no bag to spill: the rest falls in later bursts (pass 2 V1).
+        economy::queue(gem, rest, at, 500);
+    } else if rest > 0 {
         let cost = if gem { Cost { coins: 0, gems: rest } } else { Cost { coins: rest, gems: 0 } };
-        match c.seats.get(&seat) {
-            Some(s) => {
-                net::send(Some(s.peer), &Msg::Pay(cost));
-            }
-            None => {
-                game::put(rt, cost.coins, cost.gems);
+        pay_purse(rt, c, seat, cost);
+    }
+    Ok(dropped + rest)
+}
+
+/// Coins or gems straight into a seat's purse: ours here, another player's through their game.
+unsafe fn pay_purse(rt: &Runtime, c: &Camp, seat: usize, cost: Cost) {
+    match c.seats.get(&seat) {
+        Some(s) => {
+            net::send(Some(s.peer), &Msg::Pay(cost));
+        }
+        None => {
+            game::put(rt, cost.coins, cost.gems);
+        }
+    }
+}
+
+/// Felled trees (pass 2 V5): the held tree writs, summed for the hook, and the extra bursts.
+unsafe fn trees(c: &mut Camp, f: &game::Facts) {
+    let mut p = economy::TreePlan::default();
+    for seat in c.reign.present() {
+        for x in effects::payouts(&c.reign, seat, Event::TreeFelled) {
+            if let Reward::Trees { bursts, min_each, gem_chance, gem_cap } = x.reward {
+                p.bursts += bursts;
+                p.min_each = p.min_each.max(min_each);
+                p.gem_chance = 1.0 - (1.0 - p.gem_chance) * (1.0 - gem_chance);
+                p.gem_cap += gem_cap;
             }
         }
     }
-    Ok(dropped + rest)
+    if economy::plan() != p {
+        info!("coinfall: tree writs now: {p:?}");
+        economy::set_plan(p);
+    }
+    for t in economy::take_felled() {
+        let gem_ok = p.gem_cap > 0
+            && c.caps.get("tree gems").is_none_or(|e| e.0 != period(CapPer::Day, f) || e.1 < p.gem_cap)
+            && c.caps.get(&format!("gems@{ME}")).is_none_or(|e| e.0 != period(CapPer::Island, f) || e.1 < GEMS_PER_ISLAND);
+        let gem = economy::burst_tree(&t, &p, gem_ok);
+        if gem {
+            within_cap(&mut c.caps, "tree gems", Some((p.gem_cap, CapPer::Day)), f, 1);
+            within_cap(&mut c.caps, &format!("gems@{ME}"), Some((GEMS_PER_ISLAND, CapPer::Island)), f, 1);
+        }
+        info!("coinfall: a tree fell at x {:.1} (yield {}..{}{}): {} extra bursts{}", t.at[0], t.yield_range.0, t.yield_range.1, if t.padded { format!(", floor {}", p.min_each) } else { String::new() }, p.bursts, if gem { ", a gem" } else { "" });
+        push_event("coinfall_payout", ID, Json::obj().with("from", "trees").with("event", Event::TreeFelled.name()).with("paid", format!("{} bursts{}", p.bursts, if gem { " and a gem" } else { "" })));
+    }
 }
 
 /// Pays what `event` is worth to the writs held, at every monarch's feet.
@@ -771,12 +827,41 @@ unsafe fn pay_seat(rt: &Runtime, c: &mut Camp, f: &game::Facts, event: Event, se
         if p.chance < 1.0 && roll() >= p.chance {
             continue;
         }
+        if p.winter_only && f.season != SEASON_WINTER {
+            continue;
+        }
+        if let Reward::TopUp { to, at_most } = p.reward {
+            let players = c.reign.present().len() as u32;
+            let (gap, seen) = match economy::top_up_gap(rt, seat, ME, to, at_most, players) {
+                Ok(x) => x,
+                Err(e) => {
+                    warn!("coinfall: {} could not read the purse at seat {seat}: {e}", p.key);
+                    continue;
+                }
+            };
+            if gap == 0 || within_cap(&mut c.caps, &p.key, p.cap, f, 1) == 0 {
+                push_event("coinfall_payout", ID, Json::obj().with("from", p.key.clone()).with("event", event.name()).with("paid", "nothing").with("seen", seen));
+                continue;
+            }
+            pay_purse(rt, c, seat, Cost { coins: gap, gems: 0 });
+            if seat == ME {
+                game::sparkle(rt);
+            }
+            info!("coinfall: {} on {}: purse topped up by {gap} to {to}", p.key, event.name());
+            push_event("coinfall_payout", ID, Json::obj().with("from", p.key).with("event", event.name()).with("paid", format!("{gap} coin top-up")).with("seen", seen));
+            continue;
+        }
+        if matches!(p.reward, Reward::Trees { .. }) {
+            continue;
+        }
         let mut amount = p.amount;
         if let Some((_, div)) = &p.per {
             amount *= (game::working_farmlands(rt) / div) as f64;
         }
         let n = amount.floor() as u32 + (roll() < amount.fract()) as u32;
-        let n = within_cap(&mut c.caps, &p.key, p.cap, f, n);
+        let n = if p.cap_events { if within_cap(&mut c.caps, &p.key, p.cap, f, 1) == 1 { n } else { 0 } } else { within_cap(&mut c.caps, &p.key, p.cap, f, n) };
+        // Writ-made gems share one cap a player an island (pass 2 critique C8).
+        let n = if matches!(p.reward, Reward::Currency { currency: Currency::Gem, .. }) { within_cap(&mut c.caps, &format!("gems@{seat}"), Some((GEMS_PER_ISLAND, CapPer::Island)), f, n) } else { n };
         if n == 0 {
             continue;
         }
@@ -793,6 +878,7 @@ unsafe fn pay_seat(rt: &Runtime, c: &mut Camp, f: &game::Facts, event: Event, se
                 None => continue,
             },
             Reward::Empower(_) => format!("{} fields blessed", game::empower(rt, None)),
+            Reward::TopUp { .. } | Reward::Trees { .. } => continue,
         };
         info!("coinfall: {} on {}: {done}", p.key, event.name());
         push_event("coinfall_payout", ID, Json::obj().with("from", p.key).with("event", event.name()).with("paid", done));
@@ -1134,7 +1220,7 @@ fn tell(l: &mut Live) {
         camp: token(&camp.key, camp.reign_no),
         on: true,
         day: camp.last_dawn,
-        now: Now { red_moon: facts.red_moon, night: facts.night },
+        now: Now { red_moon: facts.red_moon, night: facts.night, winter: facts.season == SEASON_WINTER },
         show: right_time(&facts),
         threat: crate::director::active(),
         snap: net::public(&camp.reign),
@@ -1534,6 +1620,7 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
     }
     if let Some(w) = was.filter(|w| w.land == f.land) {
         if f.night && !w.night {
+            economy::note_dusk(rt, &c.reign.present(), ME);
             pay(rt, c, &f, Event::Dusk);
             // The crew's vote ends with the day: the votes cast decide.
             if end_vote(rt, c, true) {
@@ -1548,14 +1635,25 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
             match f.season {
                 SEASON_AUTUMN => pay(rt, c, &f, Event::SeasonAutumn),
                 SEASON_WINTER => pay(rt, c, &f, Event::SeasonWinter),
+                SEASON_SPRING => pay(rt, c, &f, Event::SeasonSpring),
                 _ => {}
             }
         }
     }
+    c.reign.world.season = season_of(f.season);
+    trees(c, &f);
     if !f.night && f.playing && f.day > c.last_dawn && tier_known {
         c.reign.world.statues = game::statues(rt);
+        // Pass 2 V1: a landing (not the first island's) and the morning after a blood moon.
+        let (landing, moon) = (f.land != c.land && c.land >= 0, c.blood_moon);
         if let Some(why) = dawn(c, &f) {
             info!("coinfall: day {} on land {} (island {}): draft opened ({why}): {}", f.day, f.land, c.reign.island(), screens_text(&c.reign));
+        }
+        if landing {
+            pay(rt, c, &f, Event::Land);
+        }
+        if moon {
+            pay(rt, c, &f, Event::RedMoonClear);
         }
         pay(rt, c, &f, Event::DayStart);
         l.closed = false;
@@ -1598,12 +1696,13 @@ unsafe fn tick(rt: &Runtime) {
     if l.open {
         screen_tick(rt, l);
     }
+    economy::tick(rt);
     reopen_tick(rt, l);
     badge_tick(rt, l);
     if ACTING.load(Ordering::Acquire) && !fields::step(rt) && now >= NEXT_SWEEP.load(Ordering::Acquire) {
         NEXT_SWEEP.store(now + SWEEP_MS, Ordering::Release);
         if let (Some(c), Some(f)) = (&l.camp, l.facts) {
-            fields::begin(effects::field_plans(&c.reign, ME, Now { red_moon: f.red_moon, night: f.night }));
+            fields::begin(effects::field_plans(&c.reign, ME, Now { red_moon: f.red_moon, night: f.night, winter: f.season == SEASON_WINTER }));
         } else if let (Some(t), Some(st)) = (table(l), &l.mirror.state) {
             fields::begin(effects::owner_plans(t.r, t.me, st.now));
         }
@@ -1632,6 +1731,9 @@ impl crate::mods::Mod for CoinfallMod {
         let rt = cx.rt;
         input::install(rt)?;
         fields::install(rt)?;
+        if let Err(e) = economy::install(rt) {
+            warn!("coinfall: tree writs pay nothing in this build: {e}");
+        }
         game::hook(rt, "Portal", "Crumble", 1, h_crumble as *const () as usize, &T_CRUMBLE)?;
         game::hook(rt, "WorldEatingSerpentPortal", "Crumble", 1, h_crumble_serpent as *const () as usize, &T_CRUMBLE_SERPENT)?;
         crate::sidecar::register_flusher(ID, flush_after_save);
@@ -1766,6 +1868,7 @@ fn cmd_state(req: &Json) -> Json {
     let s = settings();
     j.set("reopen", reopen::json(s.reopen_key, reopen_pad(&s)));
     j.set("paid", Json::obj().with("coins", game::C_COINS.load(Ordering::Relaxed)).with("gems", game::C_GEMS.load(Ordering::Relaxed)));
+    j.set("economy", economy::state());
     if req.bool("fields") == Some(true) {
         j.set("fields", fields::json(&sh.rt));
     }
@@ -2050,7 +2153,7 @@ mod tests {
         for i in 0..r.cards().len() {
             r.grant(Owner::Player(0), i);
         }
-        for now in [Now { red_moon: true, night: true }, Now::default()] {
+        for now in [Now { red_moon: true, night: true, winter: false }, Now::default()] {
             let plans = effects::field_plans(&r, 0, now);
             assert!(plans.len() > 40);
             for p in plans {

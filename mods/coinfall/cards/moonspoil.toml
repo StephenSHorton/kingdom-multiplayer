@@ -1,4 +1,4 @@
-# Coinfall writ #77 (docs/design/AUGMENTS.md §3). Our own name and text.
+# Coinfall writ #77 (docs/design/COINFALL-PASS-2.md §3.1, rewritten). Our own name and text.
 [card]
 id = "moonspoil"
 number = 77
@@ -6,17 +6,36 @@ name = "Moonspoil"
 tier = "gem"
 scope = "area"
 banner = "bounty"
-tags = "night"
-text = "When the moon bleeds, three coins fall at your feet."
+text = "The morning after a blood moon, the night's spoil waits at the gate."
 set = "launch"
 seals = 2
 
+# 3 + 2 per island coins per player at the castle, the dawn after a blood moon.
 [effect_1]
 verb = "on_event"
-event = "red_moon_start"
+event = "red_moon_clear"
 action = "spawn_currency"
 currency = "coin"
-amount = 3
-cap = 3
-cap_per = "night"
+at = "castle"
+amount = [3, 3]
+amount_per_island = [2, 2]
+per = "players"
+cap = 1
+cap_events = true
+cap_per = "day"
+cap_per_player = true
+
+# Seal 2: a gem per player too.
+[effect_2]
+verb = "on_event"
+event = "red_moon_clear"
+action = "spawn_currency"
+currency = "gem"
+at = "castle"
+amount = 1
+per = "players"
+from_seal = 2
+cap = 1
+cap_events = true
+cap_per = "day"
 cap_per_player = true

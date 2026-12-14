@@ -1,21 +1,24 @@
-# Coinfall writ #76 (docs/design/AUGMENTS.md §3). Our own name and text.
+# Coinfall writ #76 (docs/design/COINFALL-PASS-2.md §3.1, rewritten). Our own name and text.
 [card]
 id = "dawn_alms"
 number = 76
-name = "Dawn Alms"
+name = "Pauper's Dawn"
 tier = "copper"
-scope = "area"
+scope = "personal"
 banner = "sheaf"
-text = "At dawn, a coin waits at your feet."
+text = "Wake with an empty purse and the crown sees you right."
 set = "launch"
-seals = 3
+seals = 2
 
+# A top-up, never a handful into a full bag: up to 8 + 2 per island (seal 2: 12 + 3), only
+# when the purse (and at dusk too, plus the banker's coins shared out) held 5 or less (seal 2:
+# 10). At most 3 dawns an island (seal 2: 4), critique C1.
 [effect_1]
 verb = "on_event"
 event = "day_start"
-action = "spawn_currency"
-currency = "coin"
-amount = 1
-cap = 1
-cap_per = "day"
-cap_per_player = true
+action = "top_up"
+to = [8, 12]
+to_per_island = [2, 3]
+when_purse_at_most = [5, 10]
+cap = [3, 4]
+cap_per = "island"

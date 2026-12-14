@@ -80,6 +80,7 @@ fn table() -> &'static FieldTable {
 
 /// The field's type (data/fields.txt of kmp-coinfall).
 fn field_type(class: &str, field: &str) -> Option<Ty> {
+    // Listed as `int` by older field lists; the game's field is an `IntRange`.
     if (class, field) == ("ForageableBush", "coinYield") {
         return Some(Ty::IntRange);
     }
@@ -87,6 +88,7 @@ fn field_type(class: &str, field: &str) -> Option<Ty> {
         FieldType::Float => Ty::Float,
         FieldType::Int => Ty::Int,
         FieldType::Bool => Ty::Bool,
+        FieldType::IntRange => Ty::IntRange,
         FieldType::Ref => return None,
     })
 }

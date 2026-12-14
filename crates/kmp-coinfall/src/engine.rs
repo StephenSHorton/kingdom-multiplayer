@@ -132,6 +132,8 @@ pub struct World {
     pub hermit_housed: bool,
     /// A portal destroyed on this island.
     pub portal_destroyed: bool,
+    /// The season now, for `season:` gates (None: not known, the gate stays shut).
+    pub season: Option<crate::card::Season>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -723,6 +725,8 @@ impl Reign {
             let ok = match p.condition {
                 None => true,
                 Some(Condition::NoWallLost) => no_wall_lost,
+                // Payout conditions are the loader's; a screen never carries one (validator).
+                Some(Condition::Winter) => true,
             };
             if ok {
                 opened.extend(self.open_bonus(p.who, p.owner, p.waive_gates));
@@ -1207,7 +1211,7 @@ impl Reign {
                     && !seen.contains(c)
                     && !on.iter().any(|o| self.excludes(*c, *o))
                     && self.offerable(owner, *c)
-                    && (tier != Tier::Crown || waive || self.gate_met(owner, card))
+                    && (waive || self.gate_met(owner, card))
             })
             .collect()
     }
@@ -1231,6 +1235,7 @@ impl Reign {
             GateCond::Statue(d) => self.world.statues.contains(d),
             GateCond::HermitHoused => self.world.hermit_housed,
             GateCond::PortalDestroyed => self.world.portal_destroyed,
+            GateCond::Season(v) => self.world.season.is_some_and(|s| v.contains(&s)),
         })
     }
 
@@ -1500,6 +1505,7 @@ mod tests {
             per_player_add: None,
             prefab: vec![],
             reapply: vec![],
+            uncapped: false,
         })];
         c
     }

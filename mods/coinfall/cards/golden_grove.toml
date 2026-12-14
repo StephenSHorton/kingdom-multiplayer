@@ -1,0 +1,22 @@
+# Coinfall writ #138 (docs/design/COINFALL-PASS-2.md §3.1, new). Our own name and text.
+[card]
+id = "golden_grove"
+number = 138
+name = "Golden Grove"
+tier = "crown"
+scope = "kingdom"
+banner = "sheaf"
+text = "Felled trees burst with gold, and some hide a gem."
+set = "launch"
+gate = "sheaf>=3"
+
+# Host: two more rolls of a felled tree's coins, each at least 2; one tree in five hides a gem,
+# at most 3 gems a day for the kingdom.
+[effect_1]
+verb = "on_event"
+event = "tree_felled"
+action = "tree_bursts"
+bursts = 2
+min_each = 2
+gem_chance = 0.2
+gem_cap = 3

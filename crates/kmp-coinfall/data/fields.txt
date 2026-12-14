@@ -89,3 +89,11 @@ Holder hornWallPrefabs ref host
 Archer coinPickupRange float host
 Wall repairRateAboveMax int host
 Player overflowCoinsWaterProbability float owner
+# Coinfall pass 2 (docs/design/COINFALL-PASS-2.md V3): coin sources writs may grow
+Deer numCoinsDropped int host
+Chest currencyAmount int host
+Banker dailyInterest float host
+Banker maxInterest int host
+Boar killReward int host
+PayableFishingRod _coinYield intrange host
+ForageableBush coinYield intrange host

@@ -47,24 +47,25 @@ mod pack_tests {
             eprintln!("error: {e}");
         }
         assert!(pack.is_ok(), "{} errors", pack.errors.len());
-        assert_eq!(pack.cards.len(), 79);
+        assert_eq!(pack.cards.len(), 85);
         let s = summarize(&pack.cards, SetKind::Launch);
-        assert_eq!(s.total, 73);
-        assert_eq!(summarize(&pack.cards, SetKind::Later).total, 6);
+        assert_eq!(s.total, 80);
+        assert_eq!(summarize(&pack.cards, SetKind::Later).total, 5);
         let b = |x: Banner| s.by_banner.get(&x).copied().unwrap_or(0);
         assert_eq!(
             (b(Banner::Yew), b(Banner::Sheaf), b(Banner::Bastion), b(Banner::Saddle), b(Banner::Camp), b(Banner::Bounty)),
-            (9, 9, 9, 17, 6, 8)
+            (10, 13, 9, 18, 6, 9)
         );
         assert_eq!(s.greedmarks, 12);
-        assert_eq!(s.crowns, 6);
-        assert_eq!(s.personal, 19);
+        assert_eq!(s.crowns, 7);
+        assert_eq!(s.personal, 22);
         let crowns: Vec<&str> = pack.cards.iter().filter(|c| c.tier == Tier::Crown).map(|c| c.id.as_str()).collect();
         assert_eq!(
             crowns,
             vec![
                 "ashen_vigil",
                 "bowyers_charter",
+                "golden_grove",
                 "oath_of_spear_and_shield",
                 "royal_muster",
                 "siegebreakers_charter",
@@ -82,12 +83,12 @@ mod pack_tests {
         let launch: Vec<_> = pack.cards.iter().filter(|c| c.set == SetKind::Launch).collect();
         let standing = launch.iter().filter(|c| c.seals.is_endless()).count();
         let capped = launch.iter().filter(|c| matches!(c.seals, Seals::Max(_))).count();
-        assert_eq!((standing, capped, launch.len() - standing - capped), (23, 24, 26));
+        assert_eq!((standing, capped, launch.len() - standing - capped), (23, 29, 28));
         assert_eq!(crate::pack::standing_supply(&pack.cards, Some(SetKind::Launch)), (10, 13));
         assert!(crate::pack::standing_supply_issues(&pack.cards, Some(SetKind::Launch)).is_empty());
         assert!(crate::pack::standing_supply_issues(&pack.cards, None).is_empty());
         let s = |id: &str| pack.card(id).unwrap().seals;
-        assert_eq!((s("fletchers_due"), s("keen_blades"), s("dawn_alms")), (Seals::Max(2), Seals::Max(3), Seals::Max(3)));
+        assert_eq!((s("fletchers_due"), s("keen_blades"), s("dawn_alms")), (Seals::Max(2), Seals::Max(3), Seals::Max(2)));
         assert_eq!(s("stand_fast"), Seals::Endless { fade: 0.5 });
         assert!(pack.cards.iter().filter(|c| matches!(c.tier, Tier::Crown | Tier::Greedmark)).all(|c| c.seals.is_unique()));
     }

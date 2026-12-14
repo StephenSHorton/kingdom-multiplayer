@@ -836,3 +836,16 @@ method opt UnityEngine.CoreModule.dll UnityEngine GameObject get_activeInHierarc
 field  opt Assembly-CSharp.dll - Worker fleeRange
 field  opt Assembly-CSharp.dll - Worker fleeRangeOutsideKingdom
 method opt UnityEngine.UI.dll UnityEngine.UI Text get_preferredWidth 0
+# --- Coinfall pass 2 (coinfall/economy.rs, docs/design/COINFALL-PASS-2.md V1-V5): coin sources, top-ups, felled trees
+field  opt Assembly-CSharp.dll - Deer numCoinsDropped
+field  opt Assembly-CSharp.dll - Chest currencyAmount
+field  opt Assembly-CSharp.dll - Banker dailyInterest
+field  opt Assembly-CSharp.dll - Banker maxInterest
+field  opt Assembly-CSharp.dll - Banker _stashedCoins
+field  opt Assembly-CSharp.dll - Boar killReward
+field  opt Assembly-CSharp.dll - PayableFishingRod _coinYield
+field  opt Assembly-CSharp.dll - WorkableTree coinYield
+field  opt Assembly-CSharp.dll - WorkableTree _chopped
+method opt Assembly-CSharp.dll - WorkableTree OnJobFinish 1
+method opt Assembly-CSharp.dll - Player GetCurrencyBag 0
+method opt Assembly-CSharp.dll - CurrencyBag PlayUpgradeEffect 0

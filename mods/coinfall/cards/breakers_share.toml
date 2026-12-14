@@ -1,4 +1,4 @@
-# Coinfall writ #86 (docs/design/AUGMENTS.md §3). Our own name and text.
+# Coinfall writ #86 (docs/design/COINFALL-PASS-2.md §3.1, rewritten). Our own name and text.
 [card]
 id = "breakers_share"
 number = 86
@@ -6,17 +6,22 @@ name = "Breaker's Share"
 tier = "copper"
 scope = "area"
 banner = "bounty"
-text = "When a portal crumbles, three coins fall at your feet."
+text = "A crumbling portal spills its hoard at your castle."
 set = "launch"
 seals = 2
 
-# Host only (HasWorldAuth); serpent portals too (AUG-HOOKS §15.1).
+# Host only (HasWorldAuth); serpent portals too (AUG-HOOKS §15.1). 4 + 2 per island coins per
+# player at the castle (seal 2: 6 + 3), at most 3 portals an island.
 [effect_1]
 verb = "on_event"
 event = "portal_crumble"
 action = "spawn_currency"
 currency = "coin"
-amount = 3
-cap = 6
+at = "castle"
+amount = [4, 6]
+amount_per_island = [2, 3]
+per = "players"
+cap = 3
+cap_events = true
 cap_per = "island"
 cap_per_player = true

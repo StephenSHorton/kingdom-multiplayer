@@ -1,21 +1,23 @@
-# Coinfall writ #78 (docs/design/AUGMENTS.md §3). Our own name and text.
+# Coinfall writ #78 (docs/design/COINFALL-PASS-2.md §3.1, rewritten). Our own name and text.
 [card]
 id = "winter_stores"
 number = 78
 name = "Winter Stores"
 tier = "copper"
-scope = "area"
+scope = "personal"
 banner = "sheaf"
-text = "When winter comes, four coins wait at your feet."
+text = "At the first winter dawn, your purse is filled for the cold."
 set = "launch"
-seals = 3
+seals = 2
+# Offered in autumn and winter only, so it shows soon after the pick (critique C12).
+gate = "season:autumn,winter"
 
+# The first winter dawn after the pick (drafted mid-winter: the next dawn), once an island.
 [effect_1]
 verb = "on_event"
-event = "season_winter"
-action = "spawn_currency"
-currency = "coin"
-amount = 4
-cap = 4
+event = "day_start"
+condition = "winter"
+action = "top_up"
+to = [25, 40]
+cap = 1
 cap_per = "island"
-cap_per_player = true

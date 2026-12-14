@@ -1,0 +1,38 @@
+# Coinfall writ #145 (docs/design/COINFALL-PASS-2.md §3.1, new). Our own name and text.
+[card]
+id = "winter_larder"
+number = 145
+name = "Winter Larder"
+tier = "copper"
+scope = "kingdom"
+banner = "sheaf"
+text = "Bushes, nets and boar give more when the land is bare."
+set = "launch"
+seals = 2
+gate = "season:autumn,winter"
+
+# Berry bushes (winter only) and fishing rods roll one coin more (both ends of the range), the
+# winter boar pays x1.4 (seal 2 about x2, the cap).
+[effect_1]
+verb = "field_add"
+class = "ForageableBush"
+field = "coinYield"
+value = 1
+cap = "bush_yield"
+reapply = ["OnEnable"]
+
+[effect_2]
+verb = "field_add"
+class = "PayableFishingRod"
+field = "_coinYield"
+value = 1
+cap = "rod_yield"
+reapply = ["OnEnable"]
+
+[effect_3]
+verb = "field_mul"
+class = "Boar"
+field = "killReward"
+value = 1.4
+cap = "boar_reward"
+reapply = ["OnEnable"]

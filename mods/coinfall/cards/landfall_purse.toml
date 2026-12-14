@@ -1,20 +1,20 @@
-# Coinfall writ #90 (docs/design/AUGMENTS.md §3). Our own name and text.
+# Coinfall writ #90 (docs/design/COINFALL-PASS-2.md §3.1, rewritten). Our own name and text.
 [card]
 id = "landfall_purse"
 number = 90
 name = "Landfall Purse"
 tier = "copper"
-scope = "area"
+scope = "personal"
 banner = "saddle"
-text = "On each new shore, five coins wait at your feet."
-set = "later"
+text = "Step ashore on each new island with your purse filled."
+set = "launch"
+seals = 2
 
+# The dawn of a landing (not the first island's): up to 30 (seal 2: 40, critique C5).
 [effect_1]
 verb = "on_event"
 event = "land"
-action = "spawn_currency"
-currency = "coin"
-amount = 5
-cap = 5
+action = "top_up"
+to = [30, 40]
+cap = 1
 cap_per = "island"
-cap_per_player = true
