@@ -77,6 +77,9 @@ pub unsafe fn purse(rt: &Runtime) -> (u32, u32) {
     (currency(rt, w, 0).unwrap_or(0).max(0) as u32, currency(rt, w, 1).unwrap_or(0).max(0) as u32)
 }
 
+/// Coins this mod took from the local purse (drafts, rooks, levies): none of them paid a build.
+pub static C_CHARGED: AtomicU64 = AtomicU64::new(0);
+
 /// Takes coins and gems from the local purse; false (and nothing taken) when it holds too few.
 pub unsafe fn charge(rt: &Runtime, coins: u32, gems: u32) -> bool {
     let (c, g) = purse(rt);
@@ -90,6 +93,7 @@ pub unsafe fn charge(rt: &Runtime, coins: u32, gems: u32) -> bool {
             let _ = invoke_inst(rt, w, "RemoveCurrency", &mut [&mut t as *mut i32 as *mut c_void, &mut n as *mut i32 as *mut c_void]);
         }
     }
+    C_CHARGED.fetch_add(coins as u64, Ordering::Relaxed);
     let (c2, g2) = purse(rt);
     (c2, g2) == (c - coins, g - gems)
 }

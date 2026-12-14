@@ -290,6 +290,25 @@ pub fn rein_pay(paid: u32, follower_purse: u32, paid_today: u32) -> u32 {
     paid.min(follower_purse.saturating_sub(REIN_FLOOR)).min(REIN_DAILY.saturating_sub(paid_today))
 }
 
+/// A run of drops in a leader's purse: what it held before the first, when that was, and when it
+/// last changed. What was paid is the net loss at the end: a build let go half paid gives its
+/// coins back, and the follower owes nothing for them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReinRun {
+    pub before: u32,
+    pub first: u64,
+    pub last: u64,
+}
+
+/// The leader's purse went from `was` to `is`: opens or prolongs the run.
+pub fn rein_run(run: Option<ReinRun>, was: u32, is: u32, now: u64) -> Option<ReinRun> {
+    match run {
+        Some(r) if is != was => Some(ReinRun { last: now, ..r }),
+        None if is < was => Some(ReinRun { before: was, first: now, last: now }),
+        r => r,
+    }
+}
+
 /// How long a leader's purse must be quiet before its drops count as a payment. Longer than a
 /// client's word about its bag takes to come (0.5 s between tells).
 pub const REIN_SETTLE_MS: u64 = 1500;
@@ -448,6 +467,17 @@ mod tests {
         assert_eq!(rein_target(10.0, 1), 8.5);
         assert_eq!(rein_pay(10, 12, 0), 6, "the follower keeps 6");
         assert_eq!(rein_pay(10, 50, 25), 5, "30 a day");
+    }
+
+    #[test]
+    fn a_leaders_run_counts_what_the_purse_really_lost() {
+        let r = rein_run(None, 20, 18, 1000);
+        assert_eq!(r, Some(ReinRun { before: 20, first: 1000, last: 1000 }));
+        let r = rein_run(r, 18, 15, 1250);
+        assert_eq!(rein_run(r, 15, 15, 1500), r, "quiet");
+        let r = rein_run(r, 15, 20, 1750).unwrap();
+        assert_eq!((r.before - 20, r.last), (0, 1750), "let go: the coins came back, nothing is owed");
+        assert_eq!(rein_run(None, 5, 9, 0), None);
     }
 
     #[test]

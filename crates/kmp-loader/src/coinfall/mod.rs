@@ -1525,7 +1525,7 @@ unsafe fn stand_down(rt: &Runtime, l: &mut Live, why: &str) {
     if ACTING.swap(false, Ordering::AcqRel) {
         fields::restore_all(rt);
         stash::forget();
-        crew::reset();
+        crew::reset(rt);
     }
     l.facts = None;
     l.can_open = false;
@@ -2001,7 +2001,7 @@ fn cmd_state(req: &Json) -> Json {
     j.set("economy", economy::state());
     j.set("stash", stash::state());
     j.set("crew", crew::state());
-    j.set("signal", Json::obj().with("key", reopen::key_name(s.signal_key)).with("pad", crew::pad_of(&s).name()));
+    j.set("signal", Json::obj().with("key", reopen::key_name(crew::key_of(&s))).with("pad", crew::pad_of(&s).name()));
     j.set("granary", with_live(|l| l.camp.as_ref().and_then(|c| c.caps.get(GRANARY).map(|e| e.1))));
     if req.bool("fields") == Some(true) {
         j.set("fields", fields::json(&sh.rt));

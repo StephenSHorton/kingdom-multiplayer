@@ -16,7 +16,7 @@
 //! | 7 | POOL | host -> one client | the Common Purse: coins, size, room to catch into, this player's own balance |
 //! | 8 | CREW | host -> every client | what every screen draws: the open alarm, rooks perched and in flight, the siege and the roof at a build, the reins |
 //! | 9 | SIGNAL | client -> host | the signal key or button was pressed (the host reads the context) |
-//! | 10 | HIT | host -> one client | Greed hit that client's monarch on the host: coins lost, stash coins spent as armour |
+//! | 10 | HIT | host -> one client | Greed hit that client's monarch on the host: coins lost, stash coins spent as armour, and how many of those the hit left for its purse |
 //! | 11 | SEND | client -> host | a rook's load, already taken from the purse |
 //! | 12 | LEVY | host -> one client | give this many coins (Even Keel, Lead Rein) |
 //! | 13 | LEVIED | client -> host | what was really taken for a LEVY |
@@ -182,7 +182,7 @@ pub enum Msg {
     Pool(PoolView),
     Crew(CrewView),
     Signal,
-    Hit { lost: u32, armour: u32 },
+    Hit { lost: u32, armour: u32, left: u32 },
     Send { n: u32, coins: u32 },
     Levy { n: u32, coins: u32 },
     Levied { n: u32, taken: u32 },
@@ -270,7 +270,7 @@ pub fn encode(m: &Msg) -> Vec<u8> {
         Msg::Pool(p) => (7, Json::obj().with("count", p.count).with("cap", p.cap).with("room", p.room).with("own", p.own)),
         Msg::Crew(v) => (8, crew_json(v)),
         Msg::Signal => (9, Json::obj()),
-        Msg::Hit { lost, armour } => (10, Json::obj().with("lost", *lost).with("armour", *armour)),
+        Msg::Hit { lost, armour, left } => (10, Json::obj().with("lost", *lost).with("armour", *armour).with("left", *left)),
         Msg::Send { n, coins } => (11, Json::obj().with("n", *n).with("coins", *coins)),
         Msg::Levy { n, coins } => (12, Json::obj().with("n", *n).with("coins", *coins)),
         Msg::Levied { n, taken } => (13, Json::obj().with("n", *n).with("taken", *taken)),
@@ -351,7 +351,7 @@ fn snap(j: &Json) -> Option<Snapshot> {
 
 pub fn decode(b: &[u8]) -> Option<Msg> {
     let (&[v, kind], text) = (b.first_chunk::<2>()?, b.get(2..)?);
-    if v != VERSION || text.len() > if matches!(kind, 1 | 2) { MAX_BODY } else { MAX_ACT } {
+    if v != VERSION || text.len() > if matches!(kind, 1 | 2 | 8) { MAX_BODY } else { MAX_ACT } {
         return None;
     }
     let j = Json::parse(std::str::from_utf8(text).ok()?).ok()?;
@@ -391,7 +391,7 @@ pub fn decode(b: &[u8]) -> Option<Msg> {
         7 => Msg::Pool(PoolView { count: num(&j, "count")?, cap: num(&j, "cap")?, room: num(&j, "room")?, own: num(&j, "own")? }),
         8 => Msg::Crew(crew_from(&j)?),
         9 => Msg::Signal,
-        10 => Msg::Hit { lost: num(&j, "lost")?, armour: num(&j, "armour")? },
+        10 => Msg::Hit { lost: num(&j, "lost")?, armour: num(&j, "armour")?, left: num(&j, "left")? },
         11 => Msg::Send { n: num(&j, "n")?, coins: num(&j, "coins")? },
         12 => Msg::Levy { n: num(&j, "n")?, coins: num(&j, "coins")? },
         13 => Msg::Levied { n: num(&j, "n")?, taken: num(&j, "taken")? },
@@ -450,7 +450,7 @@ mod tests {
             }),
             Msg::Crew(CrewView::default()),
             Msg::Signal,
-            Msg::Hit { lost: 3, armour: 5 },
+            Msg::Hit { lost: 3, armour: 5, left: 4 },
             Msg::Send { n: 1, coins: 10 },
             Msg::Levy { n: 2, coins: 20 },
             Msg::Levied { n: 2, taken: 19 },
@@ -494,6 +494,15 @@ mod tests {
     }
 
     /// A client sees every hand, only its own and the crew's screens, and never the RNG.
+    /// A full table with a rook or two each in the air is more than a small message holds.
+    #[test]
+    fn a_busy_crews_view_gets_through() {
+        let f = |i: u32| Flight { id: 1000 + i, from_x: -160.3 - i as f32, to_x: 144.7, ms: 21_000, left_ms: 20_000 - i, coins: 15, lost: false };
+        let v = Msg::Crew(CrewView { flights: (0..16).map(f).collect(), perched: (0..8).map(|s| (s, 4000, 15)).collect(), ..CrewView::default() });
+        assert!(encode(&v).len() > MAX_ACT);
+        assert_eq!(decode(&encode(&v)), Some(v));
+    }
+
     #[test]
     fn a_client_gets_its_own_screens_and_no_rng() {
         let m = msgs();

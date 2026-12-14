@@ -68,7 +68,10 @@ static LEDGER: Mutex<BTreeMap<usize, u32>> = Mutex::new(BTreeMap::new());
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SeatStash {
     pub plan: StashPlan,
+    /// What its armour may spend: `said`, or its own balance in the Common Purse.
     pub coins: u32,
+    /// Its own stash as it last said.
+    pub said: u32,
     pub used: u32,
     /// A crewmate within 6 u and Kin Full: the first hit tonight costs nothing.
     pub shoulder: bool,
@@ -81,6 +84,8 @@ pub struct HitSeen {
     pub seat: usize,
     pub lost: u32,
     pub armour: u32,
+    /// Armour coins the hit did not knock out: they are the purse's now.
+    pub left: u32,
     pub local: bool,
     pub x: f32,
 }
@@ -182,8 +187,8 @@ pub fn sync(key: &str, caps: &mut BTreeMap<String, (String, u32)>) {
     }
 }
 
-/// Host: the seats it keeps armour for (plans and Kin Full), each poll. `coins` stays what the
-/// seat last said unless `pool_own` gives its Common Purse balance.
+/// Host: the seats it keeps armour for (plans and Kin Full), each sweep. Its coins are
+/// what the seat last said, or its Common Purse balance where that is given.
 pub fn set_seats(seats: &[(usize, StashPlan, bool, Option<u32>)]) {
     let mut g = lock(&SEATS);
     g.retain(|k, _| seats.iter().any(|s| s.0 == *k));
@@ -191,15 +196,18 @@ pub fn set_seats(seats: &[(usize, StashPlan, bool, Option<u32>)]) {
         let e = g.entry(*seat).or_default();
         e.plan = *plan;
         e.shoulder = *shoulder;
-        if let Some(o) = own {
-            e.coins = *o;
-        }
+        e.coins = own.unwrap_or(e.said);
     }
 }
 
 /// Host: a client's own stash count (`STASH`).
 pub fn seat_coins(seat: usize, coins: u32) {
-    lock(&SEATS).entry(seat).or_default().coins = coins;
+    lock(&SEATS).entry(seat).or_default().said = coins;
+}
+
+/// Host: another player sits at this seat now (or nobody): what the last one said is not theirs.
+pub fn forget_seat(seat: usize) {
+    lock(&SEATS).remove(&seat);
 }
 
 /// Hits the host (or a solo game) saw since the last call.
@@ -208,11 +216,17 @@ pub fn take_hits() -> Vec<HitSeen> {
 }
 
 /// Client: the host's word that Greed hit this monarch there.
-pub fn hit_notice(lost: u32, armour: u32) {
+///
+/// The host put the armour into its own copy of this purse, so the hit took coins this wallet never
+/// had. The game's word of the loss leaves it at 0, and that count goes back to the host. `left` is
+/// what the hit did not knock out; it goes into the purse here, as it stays in the host's own
+/// monarch's purse after a hit there.
+pub unsafe fn hit_notice(rt: &Runtime, lost: u32, armour: u32, left: u32) {
     LAST_HIT.store(tick_ms(), Ordering::Release);
     REFILLING.store(false, Ordering::Release);
     C_NOTICES.fetch_add(1, Ordering::Relaxed);
     if armour > 0 {
+        super::game::put(rt, left.min(armour), 0);
         if !POOLED.load(Ordering::Acquire) {
             let c = coins();
             COINS.store(c.saturating_sub(armour), Ordering::Release);
@@ -254,6 +268,8 @@ pub fn forget() {
     COINS.store(0, Ordering::Release);
     GROWN.store(0, Ordering::Release);
     lock(&LEDGER).clear();
+    lock(&SEATS).clear();
+    lock(&HITS).clear();
 }
 
 /// Coins written down for a seat, taken off the ledger.
@@ -392,6 +408,7 @@ unsafe extern "C-unwind" fn h_hit(this: Ptr, mult: i32, damager: Ptr, source: i3
                 if let Some(w) = wallet_of(rt, this) {
                     if wallet_add(rt, w, 0, e.plan.armour as i32) {
                         e.coins -= e.plan.armour;
+                        e.said = e.said.saturating_sub(e.plan.armour);
                         e.used += 1;
                         armour = e.plan.armour;
                         C_ARMOUR.fetch_add(1, Ordering::Relaxed);
@@ -431,7 +448,7 @@ unsafe extern "C-unwind" fn h_hit(this: Ptr, mult: i32, damager: Ptr, source: i3
             let x = crate::debug::position(&sh.rt, this).map_or(0.0, |p| p[0]);
             let mut q = lock(&HITS);
             if q.len() < 64 {
-                q.push(HitSeen { seat: s, lost: own, armour, local, x });
+                q.push(HitSeen { seat: s, lost: own, armour, left: armour.saturating_sub(lost), local, x });
             }
         }
         *lock(&LAST_HIT_SEEN) = Some(Json::obj().with("seat", seat).with("before", coins_before).with("after", after).with("armour", armour).with("lost", own).with("source", source).with("at_ms", tick_ms()));

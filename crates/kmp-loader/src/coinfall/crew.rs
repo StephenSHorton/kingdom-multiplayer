@@ -41,6 +41,9 @@ const OWNER: &str = super::ID;
 const SWEEP_MS: u64 = 250;
 const VIEW_EVERY_MS: u64 = 1000;
 const STASH_TELL_MS: u64 = 500;
+/// What is not empty is said again this often: a game that stood down for a moment (a loading
+/// screen, a lost link) forgot it, and nobody else knows that it did.
+const SAY_AGAIN_MS: u64 = 5000;
 const REFILL_EVERY_MS: u64 = 1000;
 /// After a refill, the synced purse needs a moment before it is read again.
 const REFILL_SETTLE_MS: u64 = 3000;
@@ -59,6 +62,14 @@ pub const DEFAULT_PAD: crate::counter::PadButton = crate::counter::PadButton::L3
 enum Purpose {
     Keel,
     Rein { leader: usize },
+}
+
+/// Coins asked of a client's purse, not answered yet.
+#[derive(Clone, Copy, Debug)]
+struct Levy {
+    seat: usize,
+    why: Purpose,
+    asked: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -89,19 +100,20 @@ struct Host {
     facing: BTreeMap<usize, i32>,
     moving: BTreeMap<usize, u64>,
     leader_purse: BTreeMap<usize, u32>,
-    /// A leader's purse drops not settled yet: (coins, first, last).
-    rein_due: BTreeMap<usize, (u32, u64, u64)>,
-    /// Coins that ever fell from a seat's bag, and when its purse last lost coins other than by
+    /// A leader's purse drops not settled yet.
+    rein_due: BTreeMap<usize, rules::ReinRun>,
+    /// Coins a seat's purse ever lost without paying (see [`not_paid`]), and when its purse last lost coins other than by
     /// paying (a spill, a hit, a rook, a levy).
     fell: BTreeMap<usize, u32>,
     other_loss: BTreeMap<usize, u64>,
-    levies: BTreeMap<u32, (usize, Purpose, u64)>,
+    levies: BTreeMap<u32, Levy>,
     next_levy: u32,
     keel: Option<(Vec<(usize, u32)>, u32, u64)>,
     last_hit: BTreeMap<usize, u64>,
     last_refill: BTreeMap<usize, u64>,
-    pool_told: BTreeMap<usize, PoolView>,
-    names: BTreeMap<usize, String>,
+    pool_told: BTreeMap<usize, (PoolView, u64)>,
+    /// Who sits where, as of the last sweep: (peer, name).
+    names: BTreeMap<usize, (u16, String)>,
     sent_view: Option<(CrewView, u64)>,
     next_sweep: u64,
     next_refill: u64,
@@ -174,11 +186,16 @@ pub fn flags(mut now: Now) -> Now {
     now
 }
 
-/// A new campaign or the end of one: nothing carries over.
-pub fn reset() {
+/// A new campaign or the end of one: nothing carries over, and nothing of ours stays on screen.
+/// Coins in a rook that has not flown yet go back into the purse.
+pub unsafe fn reset(rt: &Runtime) {
     *lock(&S) = None;
     ROOK_UNTIL.store(0, Ordering::Release);
-    ROOK_LOADED.store(0, Ordering::Release);
+    let loaded = ROOK_LOADED.swap(0, Ordering::AcqRel);
+    if loaded > 0 {
+        game::put(rt, loaded, 0);
+    }
+    overlay::retain(rt, OWNER, &[]);
     stash::set_pool(false, 0, 0);
     crate::coinfall::input::steer(None, 0);
 }
@@ -210,12 +227,17 @@ pub fn pad_of(s: &super::Settings) -> crate::counter::PadButton {
     }
 }
 
+/// The signal's key, none when it is the reopen key (one press would do both).
+pub fn key_of(s: &super::Settings) -> Option<i32> {
+    s.signal_key.filter(|k| s.reopen_key != Some(*k))
+}
+
 /// A fresh signal press that counts now.
 unsafe fn signal_pressed(rt: &Runtime, s: &super::Settings) -> Option<&'static str> {
     use crate::win::{focused, key_held};
     let now = tick_ms();
     let focus = focused();
-    let k = s.signal_key.is_some_and(|vk| focus && key_held(vk) && ![0x11, 0x12].iter().any(|m| key_held(*m)));
+    let k = key_of(s).is_some_and(|vk| focus && key_held(vk) && ![0x11, 0x12].iter().any(|m| key_held(*m)));
     let key_fresh = crate::counter::fresh_press(k, KEY_HELD.swap(k, Ordering::Relaxed), false, true);
     let fake = now < FAKE_UNTIL.load(Ordering::Relaxed) && !FAKE_TAKEN.swap(true, Ordering::Relaxed);
     let mut pad_fresh = false;
@@ -265,6 +287,14 @@ unsafe fn rear(rt: &Runtime) {
 // ------------------------------------------------------------------ the rook's load (owner)
 
 static T_DROP: AtomicUsize = AtomicUsize::new(0);
+/// Coins the local monarch tossed on the ground.
+static C_TOSSED: AtomicU64 = AtomicU64::new(0);
+
+/// Coins this machine's purse lost without paying for anything in the world: spilled from a full
+/// bag, tossed on the ground, or taken by this mod. Only ever grows.
+fn not_paid() -> u32 {
+    (stash::C_FELL.load(Ordering::Relaxed) + C_TOSSED.load(Ordering::Relaxed) + game::C_CHARGED.load(Ordering::Relaxed)) as u32
+}
 type DropFn = unsafe extern "C-unwind" fn(Ptr, i32, *const c_void);
 
 /// `Player.TryDropCurrency(currencyType)`: with a rook perched, the coin goes into it instead.
@@ -282,8 +312,22 @@ unsafe extern "C-unwind" fn h_drop(this: Ptr, ty: i32, mi: *const c_void) {
         true
     }))
     .unwrap_or(false);
-    if !taken {
-        std::mem::transmute::<usize, DropFn>(T_DROP.load(Ordering::Acquire))(this, ty, mi);
+    if taken {
+        return;
+    }
+    // Its purse, when it is this machine's own monarch and a coin.
+    let purse = || {
+        catch_unwind(AssertUnwindSafe(|| {
+            let sh = crate::shared().filter(|_| ty == 0)?;
+            (local_monarch(&sh.rt) == Some(this)).then(|| game::purse(&sh.rt).0)
+        }))
+        .ok()
+        .flatten()
+    };
+    let before = purse();
+    std::mem::transmute::<usize, DropFn>(T_DROP.load(Ordering::Acquire))(this, ty, mi);
+    if let (Some(a), Some(b)) = (before, purse()) {
+        C_TOSSED.fetch_add(a.saturating_sub(b) as u64, Ordering::Relaxed);
     }
 }
 
@@ -314,9 +358,7 @@ pub unsafe fn from_client(rt: &Runtime, l: &mut Live, seat: usize, m: Msg) {
         match m {
             Msg::Stash { coins, cap: _, put, fell } => {
                 note_fell(h, seat, fell);
-                if !pool_on(c) {
-                    stash::seat_coins(seat, coins);
-                }
+                stash::seat_coins(seat, coins);
                 if put > 0 {
                     deposit(rt, c, h, seat, put, f);
                 }
@@ -352,7 +394,7 @@ pub unsafe fn from_host(rt: &Runtime, m: Msg) {
             s.own.view = v;
             s.own.view_at = tick_ms();
         }),
-        Msg::Hit { lost, armour } => stash::hit_notice(lost, armour),
+        Msg::Hit { lost, armour, left } => stash::hit_notice(rt, lost, armour, left),
         Msg::Levy { n, coins } => {
             let have = game::purse(rt).0;
             let k = coins.min(have);
@@ -363,7 +405,8 @@ pub unsafe fn from_host(rt: &Runtime, m: Msg) {
     }
 }
 
-/// Coins or gems into a seat's purse with the bag's sparkle.
+/// Coins into a seat's purse with the bag's sparkle. The seat must be taken: coins for a player
+/// who left would be gone (callers choose who gets them instead).
 unsafe fn give(rt: &Runtime, c: &Camp, seat: usize, coins: u32) {
     if coins == 0 {
         return;
@@ -410,9 +453,65 @@ fn set_pool_count(c: &mut Camp, n: u32) {
     c.caps.insert("pool".into(), ("reign".into(), n));
 }
 
+/// The day's ledgers of the pool, what a seat put in and what it drew. They go by the player's
+/// name, as the bench does: the next one at a seat does not inherit them, and leaving and coming
+/// back does not open a new draw limit.
+fn dep_key(c: &Camp, seat: usize) -> String {
+    format!("pool_dep@{}", ledger_of(seat, c.seats.get(&seat).map(|s| s.name.as_str())))
+}
+fn draw_key(c: &Camp, seat: usize) -> String {
+    format!("pool_draw@{}", ledger_of(seat, c.seats.get(&seat).map(|s| s.name.as_str())))
+}
+fn ledger_of(seat: usize, name: Option<&str>) -> String {
+    match name.filter(|n| !super::nameless(n)) {
+        Some(n) => format!("={n}"),
+        None => seat.to_string(),
+    }
+}
+
 /// What a seat put in less what it drew today.
 fn own_balance(c: &Camp, seat: usize, f: Option<super::game::Facts>) -> u32 {
-    day_n(c, &format!("pool_dep@{seat}"), f).saturating_sub(day_n(c, &format!("pool_draw@{seat}"), f)).min(cap_n(c, "pool"))
+    day_n(c, &dep_key(c, seat), f).saturating_sub(day_n(c, &draw_key(c, seat), f)).min(cap_n(c, "pool"))
+}
+
+/// Who left takes their share of the pool to the bench (booked as drawn), who is back puts it into
+/// the pool again (booked as put in). Returns the seats that changed hands.
+fn bench_pool(c: &mut Camp, h: &mut Host, f: Option<super::game::Facts>) -> Vec<usize> {
+    let names: BTreeMap<usize, (u16, String)> = c.seats.iter().map(|(k, s)| (*k, (s.peer, s.name.clone()))).collect();
+    let was = std::mem::replace(&mut h.names, names.clone());
+    let changed: Vec<usize> = was.keys().chain(names.keys()).copied().filter(|s| was.get(s) != names.get(s)).collect::<BTreeSet<_>>().into_iter().collect();
+    // Also when the pool closes with them (one monarch left): their share is not that one's.
+    let held = rules::anyone(&c.reign, CrewKind::CommonPurse).is_some();
+    let present = c.reign.players();
+    for seat in &changed {
+        let Some((_, name)) = was.get(seat).filter(|_| held) else { continue };
+        let who = ledger_of(*seat, Some(name));
+        let (dep, draw) = (format!("pool_dep@{who}"), format!("pool_draw@{who}"));
+        if super::nameless(name) {
+            // Nobody to keep it for: it stays the crew's, and the seat's ledgers start empty.
+            c.caps.remove(&dep);
+            c.caps.remove(&draw);
+            continue;
+        }
+        let share = rules::leave_share(day_n(c, &dep, f), day_n(c, &draw, f), cap_n(c, "pool"), present + 1);
+        if share > 0 {
+            set_pool_count(c, cap_n(c, "pool") - share);
+            add_day(c, &draw, f, share);
+            let k = format!("pool_bench@{name}");
+            let had = cap_n(c, &k);
+            c.caps.insert(k, ("reign".into(), had + share));
+            note(h, format!("Common Purse: {name} left; their share of {share} waits on the bench"));
+        }
+    }
+    for seat in &changed {
+        let Some((_, name)) = names.get(seat) else { continue };
+        if let Some(e) = c.caps.remove(&format!("pool_bench@{name}")) {
+            set_pool_count(c, cap_n(c, "pool") + e.1);
+            add_day(c, &dep_key(c, *seat), f, e.1);
+            note(h, format!("Common Purse: {name} is back; {} goes back into the pool", e.1));
+        }
+    }
+    changed
 }
 
 /// Coins a seat caught into the pool: what fits goes in, the rest back to its purse.
@@ -424,7 +523,7 @@ unsafe fn deposit(rt: &Runtime, c: &mut Camp, h: &mut Host, seat: usize, put: u3
     let count = cap_n(c, "pool");
     let fits = put.min(pool_cap(c).saturating_sub(count));
     set_pool_count(c, count + fits);
-    add_day(c, &format!("pool_dep@{seat}"), f, fits);
+    add_day(c, &dep_key(c, seat), f, fits);
     if put > fits {
         note(h, format!("Common Purse: slot {seat} caught {put}, {} did not fit and went back", put - fits));
         give(rt, c, seat, put - fits);
@@ -441,34 +540,9 @@ unsafe fn pool_tick(rt: &Runtime, c: &mut Camp, h: &mut Host, f: Option<super::g
     if took > 0 {
         let n = cap_n(c, "pool").saturating_sub(took);
         set_pool_count(c, n);
-        add_day(c, &format!("pool_draw@{ME}"), f, took);
+        add_day(c, &draw_key(c, ME), f, took);
     }
-    // Leavers take their share to the bench; returners bring it back.
     let present = c.reign.present();
-    let names: BTreeMap<usize, String> = c.seats.iter().map(|(k, s)| (*k, s.name.clone())).collect();
-    let gone: Vec<(usize, String)> = h.names.iter().map(|(k, v)| (*k, v.clone())).collect();
-    for (seat, name) in &gone {
-        if !present.contains(seat) && on {
-            let share = rules::leave_share(day_n(c, &format!("pool_dep@{seat}"), f), day_n(c, &format!("pool_draw@{seat}"), f), cap_n(c, "pool"), present.len() + 1);
-            if share > 0 {
-                set_pool_count(c, cap_n(c, "pool") - share);
-                let k = format!("pool_bench@{name}");
-                let had = cap_n(c, &k);
-                c.caps.insert(k, ("reign".into(), had + share));
-                note(h, format!("Common Purse: {name} left; their share of {share} waits on the bench"));
-            }
-        }
-    }
-    for (seat, name) in &names {
-        if !h.names.contains_key(seat) {
-            let k = format!("pool_bench@{name}");
-            if let Some(e) = c.caps.remove(&k) {
-                set_pool_count(c, cap_n(c, "pool") + e.1);
-                note(h, format!("Common Purse: {name} is back; {} goes back into the pool", e.1));
-            }
-        }
-    }
-    h.names = names;
     if !on {
         // The writ is gone (or the crew is one): what the pool held goes back to the purses.
         let left = cap_n(c, "pool");
@@ -483,7 +557,7 @@ unsafe fn pool_tick(rt: &Runtime, c: &mut Camp, h: &mut Host, f: Option<super::g
         }
         stash::set_pool(false, 0, 0);
         for (seat, s) in &c.seats {
-            if h.pool_told.get(seat).is_some_and(|p| p.cap > 0) {
+            if h.pool_told.get(seat).is_some_and(|p| p.0.cap > 0) {
                 net::send(Some(s.peer), &Msg::Pool(PoolView::default()));
             }
         }
@@ -491,7 +565,8 @@ unsafe fn pool_tick(rt: &Runtime, c: &mut Camp, h: &mut Host, f: Option<super::g
         return PoolView::default();
     }
     let cap = pool_cap(c);
-    let mut count = cap_n(c, "pool").min(cap);
+    // A leaver's room goes with them, the coins do not: until it drains, the pool may be overfull.
+    let mut count = cap_n(c, "pool");
     // Batched refills by day (amendment 5): one payment per purse at 30 or less.
     let night = f.is_none_or(|f| f.night);
     if !night && now >= h.next_refill {
@@ -504,11 +579,11 @@ unsafe fn pool_tick(rt: &Runtime, c: &mut Camp, h: &mut Host, f: Option<super::g
                 continue;
             }
             let Some(purse) = economy::purse_of(rt, *seat, ME) else { continue };
-            let room = rules::draw_room(day_n(c, &format!("pool_dep@{seat}"), f), day_n(c, &format!("pool_draw@{seat}"), f), island);
+            let room = rules::draw_room(day_n(c, &dep_key(c, *seat), f), day_n(c, &draw_key(c, *seat), f), island);
             let n = rules::refill(purse, count, room);
             if n > 0 {
                 count -= n;
-                add_day(c, &format!("pool_draw@{seat}"), f, n);
+                add_day(c, &draw_key(c, *seat), f, n);
                 h.last_refill.insert(*seat, now);
                 super::pay_purse(rt, c, *seat, Cost { coins: n, gems: 0 });
                 note(h, format!("Common Purse: {n} coins to slot {seat} (purse {purse}, pool now {count})"));
@@ -525,8 +600,9 @@ unsafe fn pool_tick(rt: &Runtime, c: &mut Camp, h: &mut Host, f: Option<super::g
         seats.push((*seat, s.peer, v));
     }
     for (seat, peer, v) in seats {
-        if h.pool_told.get(&seat) != Some(&v) && net::send(Some(peer), &Msg::Pool(v)) {
-            h.pool_told.insert(seat, v);
+        let told = h.pool_told.get(&seat).is_some_and(|t| t.0 == v && now.saturating_sub(t.1) < SAY_AGAIN_MS);
+        if !told && net::send(Some(peer), &Msg::Pool(v)) {
+            h.pool_told.insert(seat, (v, now));
         }
     }
     mine
@@ -681,7 +757,13 @@ unsafe fn flights_tick(rt: &Runtime, c: &Camp, h: &mut Host, now: u64) {
         if fl.f.lost {
             continue;
         }
-        let to = if present.contains(&fl.to) { fl.to } else { fl.from };
+        let Some(to) = [fl.to, fl.from].into_iter().find(|s| present.contains(s)) else {
+            // Both left: the coins stay the kingdom's, at the castle.
+            if let Some(cx) = game::castle_x(rt) {
+                let _ = game::spawn(rt, false, fl.f.coins, [cx, 0.0, 0.0]);
+            }
+            continue;
+        };
         give(rt, c, to, fl.f.coins);
         note(h, format!("Rook Post: {} coins reached slot {to}", fl.f.coins));
     }
@@ -694,7 +776,8 @@ unsafe fn raise_roof(rt: &Runtime, c: &mut Camp, h: &mut Host, f: Option<super::
     let Some(fx) = f else { return "Raise the Roof: no clock".into() };
     let seals = rules::anyone(&c.reign, CrewKind::RaiseTheRoof).unwrap_or(1);
     let site = site as Ptr;
-    if !crate::overlay::alive(rt, site) {
+    // Looked up again: the sweep's pointer is up to a quarter of a second old.
+    if !objects_x(rt, "ConstructionBuildingComponent").iter().any(|o| o.0 == site) || call_bool(rt, site, "get_NeedsMoreWork") != Some(true) {
         h.roof = None;
         return "Raise the Roof: the build is gone".into();
     }
@@ -702,6 +785,9 @@ unsafe fn raise_roof(rt: &Runtime, c: &mut Camp, h: &mut Host, f: Option<super::
         return "Raise the Roof: no more today".into();
     }
     if invoke_inst(rt, site, "ForceComplete", &mut []).is_err() {
+        if let Some(e) = c.caps.get_mut("roof") {
+            e.1 = e.1.saturating_sub(1);
+        }
         return "Raise the Roof: the build could not be finished".into();
     }
     // ForceComplete finishes it here only. The game's own last hammer blow (UpdateBuildPoints) then
@@ -722,6 +808,12 @@ pub unsafe fn event(rt: &Runtime, c: &mut Camp, event: Event) {
     }
     with(|s| {
         let h = &mut s.host;
+        if h.keel.is_some() {
+            // A landfall on the first snow: one sharing-out at a time, or the first one's coins
+            // would go with its ledger.
+            note(h, format!("Even Keel ({}): still sharing out the last one", event.name()));
+            return;
+        }
         let present = c.reign.present();
         if present.len() <= 1 {
             if event == Event::Land {
@@ -750,7 +842,7 @@ pub unsafe fn event(rt: &Runtime, c: &mut Camp, event: Event) {
                 }
             } else if let Some(st) = c.seats.get(seat) {
                 h.next_levy += 1;
-                h.levies.insert(h.next_levy, (*seat, Purpose::Keel, tick_ms() + LEVY_WAIT_MS));
+                h.levies.insert(h.next_levy, Levy { seat: *seat, why: Purpose::Keel, asked: *n });
                 net::send(Some(st.peer), &Msg::Levy { n: h.next_levy, coins: *n });
             }
         }
@@ -760,12 +852,16 @@ pub unsafe fn event(rt: &Runtime, c: &mut Camp, event: Event) {
 }
 
 unsafe fn on_levied(rt: &Runtime, c: &Camp, h: &mut Host, from: usize, n: u32, taken: u32) {
-    let Some((seat, why, _)) = h.levies.remove(&n).filter(|l| l.0 == from) else {
+    // Only the one who was asked answers it, and with no more than was asked.
+    let Some(Levy { seat, why, asked }) = h.levies.get(&n).copied().filter(|l| l.seat == from) else {
         // Too late (the share-out is over): the coins go back to the purse they came from.
+        let taken = taken.min(rules::KEEL_MAX_GIVE.max(rules::REIN_DAILY));
         note(h, format!("a levy of {taken} from slot {from} came too late and went back"));
         give(rt, c, from, taken);
         return;
     };
+    h.levies.remove(&n);
+    let taken = taken.min(asked);
     match why {
         Purpose::Keel => {
             if let Some(k) = h.keel.as_mut() {
@@ -774,6 +870,7 @@ unsafe fn on_levied(rt: &Runtime, c: &Camp, h: &mut Host, from: usize, n: u32, t
                 give(rt, c, seat, taken);
             }
         }
+        Purpose::Rein { leader } if !c.reign.is_present(leader) => give(rt, c, seat, taken),
         Purpose::Rein { leader } => {
             give(rt, c, leader, taken);
             note(h, format!("Lead Rein: slot {seat}'s purse paid {taken} back to slot {leader}"));
@@ -782,13 +879,15 @@ unsafe fn on_levied(rt: &Runtime, c: &Camp, h: &mut Host, from: usize, n: u32, t
 }
 
 unsafe fn keel_tick(rt: &Runtime, c: &Camp, h: &mut Host, now: u64) {
-    let waiting = h.levies.values().any(|v| matches!(v.1, Purpose::Keel));
+    let waiting = h.levies.values().any(|v| matches!(v.why, Purpose::Keel));
     let Some((purses, total, deadline)) = h.keel.clone() else { return };
     if waiting && now < deadline {
         return;
     }
-    h.levies.retain(|_, v| !matches!(v.1, Purpose::Keel));
+    h.levies.retain(|_, v| !matches!(v.why, Purpose::Keel));
     h.keel = None;
+    // Who left meanwhile gets none of it.
+    let purses: Vec<(usize, u32)> = purses.into_iter().filter(|p| c.reign.is_present(p.0)).collect();
     let pays = rules::keel_pays(&purses, total);
     for (seat, n) in &pays {
         give(rt, c, *seat, *n);
@@ -876,7 +975,7 @@ unsafe fn reins_tick(rt: &Runtime, c: &mut Camp, h: &mut Host, f: Option<super::
     // What a leader pays, the follower's purse pays back (critique K20). Drops are gathered until
     // the purse is quiet: one that spilled, was hit, fed a rook or was levied meanwhile pays
     // nothing (seen live: an overfull bag spilling into the Common Purse was charged as building).
-    note_fell(h, ME, stash::C_FELL.load(Ordering::Relaxed) as u32);
+    note_fell(h, ME, not_paid());
     let now = tick_ms();
     let leaders: BTreeSet<usize> = h.reins.iter().map(|r| r.0).collect();
     h.leader_purse.retain(|l, _| leaders.contains(l));
@@ -884,17 +983,16 @@ unsafe fn reins_tick(rt: &Runtime, c: &mut Camp, h: &mut Host, f: Option<super::
     for l in leaders {
         let Some(now_p) = economy::purse_of(rt, l, ME) else { continue };
         let was = h.leader_purse.insert(l, now_p).unwrap_or(now_p);
-        if now_p < was {
-            let d = h.rein_due.entry(l).or_insert((0, now, now));
-            d.0 += was - now_p;
-            d.2 = now;
+        if let Some(r) = rules::rein_run(h.rein_due.get(&l).copied(), was, now_p, now) {
+            h.rein_due.insert(l, r);
         }
         if h.perched.contains_key(&l) {
             h.other_loss.insert(l, now);
         }
-        let Some((paid, first, last)) = h.rein_due.get(&l).copied() else { continue };
+        let Some(run) = h.rein_due.get(&l).copied() else { continue };
+        let paid = run.before.saturating_sub(now_p);
         let other = h.other_loss.get(&l).copied().max(h.last_hit.get(&l).copied());
-        let Some(payment) = rules::rein_settles(first, last, other, now) else { continue };
+        let Some(payment) = rules::rein_settles(run.first, run.last, other, now) else { continue };
         h.rein_due.remove(&l);
         if !payment {
             continue;
@@ -915,7 +1013,7 @@ unsafe fn reins_tick(rt: &Runtime, c: &mut Camp, h: &mut Host, f: Option<super::
                 }
             } else if let Some(st) = c.seats.get(&fo) {
                 h.next_levy += 1;
-                h.levies.insert(h.next_levy, (fo, Purpose::Rein { leader: l }, tick_ms() + LEVY_WAIT_MS));
+                h.levies.insert(h.next_levy, Levy { seat: fo, why: Purpose::Rein { leader: l }, asked: n });
                 net::send(Some(st.peer), &Msg::Levy { n: h.next_levy, coins: n });
             }
             break;
@@ -923,7 +1021,7 @@ unsafe fn reins_tick(rt: &Runtime, c: &mut Camp, h: &mut Host, f: Option<super::
     }
 }
 
-/// A seat's count of coins that fell from its bag went up: its purse lost coins without paying.
+/// A seat's count of coins lost without paying ([`not_paid`]) went up.
 fn note_fell(h: &mut Host, seat: usize, fell: u32) {
     if h.fell.insert(seat, fell).is_some_and(|was| was != fell) {
         h.other_loss.insert(seat, tick_ms());
@@ -937,14 +1035,14 @@ unsafe fn hits(c: &mut Camp, h: &mut Host, now: u64, f: Option<super::game::Fact
         h.last_hit.insert(hit.seat, now);
         if !hit.local {
             if let Some(st) = c.seats.get(&hit.seat) {
-                net::send(Some(st.peer), &Msg::Hit { lost: hit.lost, armour: hit.armour });
+                net::send(Some(st.peer), &Msg::Hit { lost: hit.lost, armour: hit.armour, left: hit.left });
             }
         }
         if hit.armour > 0 && !hit.local && pool_on(c) {
             // Armour from the Common Purse: the seat's own balance in it pays (amendment 6).
             let n = cap_n(c, "pool").saturating_sub(hit.armour);
             set_pool_count(c, n);
-            add_day(c, &format!("pool_draw@{}", hit.seat), f, hit.armour);
+            add_day(c, &draw_key(c, hit.seat), f, hit.armour);
         }
         let before = h.reins.len();
         h.reins.retain(|r| r.0 != hit.seat && r.1 != hit.seat);
@@ -965,6 +1063,19 @@ unsafe fn host_tick(rt: &Runtime, l: &mut Live, now: u64) {
     with(|s| {
         let h = &mut s.host;
         hits(c, h, now, f);
+        for seat in bench_pool(c, h, f) {
+            // A new face (or an empty seat): nothing kept for the last one, and everything told.
+            stash::forget_seat(seat);
+            h.pool_told.remove(&seat);
+            h.levies.retain(|_, l| l.seat != seat);
+            h.reins.retain(|r| r.0 != seat && r.1 != seat);
+            h.home.retain(|s| *s != seat);
+            h.perched.remove(&seat);
+            h.leader_purse.remove(&seat);
+            h.rein_due.remove(&seat);
+            h.fell.remove(&seat);
+            h.sent_view = None;
+        }
         if now < h.next_sweep {
             return;
         }
@@ -1029,8 +1140,9 @@ unsafe fn host_tick(rt: &Runtime, l: &mut Live, now: u64) {
             home: h.home.iter().map(|s| *s as u32).collect(),
         };
         let timed = view.alarm.is_some() || !view.perched.is_empty() || !view.flights.is_empty();
+        let every = if timed { VIEW_EVERY_MS } else { SAY_AGAIN_MS };
         let send = match &h.sent_view {
-            Some((v, at)) => v.shape() != view.shape() || (timed && now.saturating_sub(*at) >= VIEW_EVERY_MS),
+            Some((v, at)) => v.shape() != view.shape() || (view != CrewView::default() && now.saturating_sub(*at) >= every),
             None => true,
         };
         if send {
@@ -1106,9 +1218,10 @@ unsafe fn own_tick(rt: &Runtime, l: &mut Live, me: usize, host: bool) {
     if !host {
         let (coins, cap) = (stash::coins(), stash::capacity());
         let (put, _) = stash::take_pool_moves();
-        let fell = stash::C_FELL.load(Ordering::Relaxed) as u32;
+        let fell = not_paid();
         let told = with(|st| (st.own.told_stash, st.own.told_at));
-        if put > 0 || ((coins, cap, fell) != told.0 && now.saturating_sub(told.1) >= STASH_TELL_MS) {
+        let ago = now.saturating_sub(told.1);
+        if put > 0 || ((coins, cap, fell) != told.0 && ago >= STASH_TELL_MS) || (coins > 0 && ago >= SAY_AGAIN_MS) {
             net::send(Some(kmp_net::HOST_PEER), &Msg::Stash { coins, cap, put, fell });
             with(|st| {
                 st.own.told_stash = (coins, cap, fell);
@@ -1156,7 +1269,8 @@ unsafe fn own_tick(rt: &Runtime, l: &mut Live, me: usize, host: bool) {
     if !host {
         let alarm = view.alarm.filter(|a| a.2 > age);
         let xs: Vec<(usize, f32)> = crate::players::players().seen(rt).into_iter().filter_map(|m| Some((m.slot as usize, position(rt, m.monarch as Ptr)?[0]))).collect();
-        let near = my_x.is_some_and(|x| xs.iter().any(|(s, ox)| *s != me && (ox - x).abs() <= NEAR_CREW));
+        let reach = super::table(l).map_or(1.0, |t| rules::reach(t.r));
+        let near = my_x.is_some_and(|x| xs.iter().any(|(s, ox)| *s != me && (ox - x).abs() <= NEAR_CREW * reach));
         let dir = super::input::own_dir();
         let answering = match (my_x, alarm) {
             (Some(x), Some(a)) if a.0 as usize != me => rules::answering(x, dir, a.1),
@@ -1264,10 +1378,8 @@ unsafe fn rope(rt: &Runtime, a: &mut Art, w: i32, sag: i32) -> Option<Ptr> {
         let y = (4.0 * sag as f32 * t * (1.0 - t)).round() as i32;
         px[(y * w + x) as usize] = LEATHER;
     }
+    // Kept for good: a rein is never longer than its breaking length, so there are few of them.
     let s = overlay::sprite_from_pixels(rt, "kmp_crew_rope", w, h, &px).ok()?;
-    if a.ropes.len() > 64 {
-        a.ropes.clear();
-    }
     a.ropes.insert(key, handle(rt, s));
     Some(s)
 }
@@ -1395,13 +1507,12 @@ unsafe fn cues(rt: &Runtime, me: usize) {
     }
     // The Common Purse: the game's coin, the pool in our digits, the crew's tie under them.
     if pool.cap > 0 || stash::pooled() {
-        let count = if crate::modnet::role() == crate::modnet::Role::Client { pool.count } else { with(|s| s.host.pool_told.values().next().map(|v| v.count)).unwrap_or(pool.count) };
         let n = monarchs.len().clamp(1, 8);
         if let Some(c) = a.coin {
             overlay::icon(rt, OWNER, "pool_coin", target(rt, c), Anchor::BottomLeft, 4, POOL_Y + 3);
             keep.push("pool_coin".into());
         }
-        overlay::text(rt, OWNER, "pool_n", &count.to_string(), Anchor::BottomLeft, 16, POOL_Y + 5);
+        overlay::text(rt, OWNER, "pool_n", &pool.count.to_string(), Anchor::BottomLeft, 16, POOL_Y + 5);
         keep.push("pool_n".into());
         if let Some(t) = tie(rt, a, n) {
             overlay::icon(rt, OWNER, "pool_tie", t, Anchor::BottomLeft, 4, POOL_Y);
@@ -1438,7 +1549,7 @@ pub fn state() -> Json {
                     .with("loaded", ROOK_LOADED.load(Ordering::Relaxed))
                     .with("coins_taken", C_ROOK_COINS.load(Ordering::Relaxed)),
             )
-            .with("pool", Json::obj().with("count", o.pool.count).with("cap", o.pool.cap).with("room", o.pool.room).with("own", o.pool.own).with("told", Json::Arr(h.pool_told.iter().map(|(k, v)| Json::obj().with("slot", *k).with("count", v.count).with("cap", v.cap).with("own", v.own)).collect())))
+            .with("pool", Json::obj().with("count", o.pool.count).with("cap", o.pool.cap).with("room", o.pool.room).with("own", o.pool.own).with("told", Json::Arr(h.pool_told.iter().map(|(k, (v, _))| Json::obj().with("slot", *k).with("count", v.count).with("cap", v.cap).with("own", v.own)).collect())))
             .with("view", net_view(&o.view))
             .with("x", Json::Obj(h.x.iter().map(|(k, v)| (k.to_string(), Json::from(*v))).collect()))
             .with("log", Json::Arr(h.log.iter().map(|s| Json::from(s.as_str())).collect()))
@@ -1459,4 +1570,49 @@ fn places() -> Json {
 
 fn net_view(v: &CrewView) -> Json {
     Json::parse(std::str::from_utf8(&net::encode(&Msg::Crew(v.clone()))[2..]).unwrap_or("{}")).unwrap_or(Json::obj())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(v: &[(u16, usize, &str)]) -> Vec<(u16, usize, String)> {
+        v.iter().map(|(p, s, n)| (*p, *s, n.to_string())).collect()
+    }
+
+    /// The Common Purse over a crew that changes: no coin is made or lost, a share goes and comes
+    /// back with its name, and nobody inherits the ledgers of the one who sat there before.
+    #[test]
+    fn a_leavers_share_waits_on_the_bench_and_the_seat_starts_clean() {
+        let mut c = super::super::new_camp("kpool", 1);
+        let card = c.reign.index_of("shared_saddlebags").unwrap();
+        c.reign.grant(kmp_coinfall::engine::Owner::Crew, card);
+        let f = Some(game::Facts { day: 3, ..Default::default() });
+        let mut h = Host::default();
+        let total = |c: &Camp| cap_n(c, "pool") + c.caps.iter().filter(|e| e.0.starts_with("pool_bench@")).map(|e| e.1 .1).sum::<u32>();
+        c.sync_seats(&at(&[(2, 1, "ann"), (3, 2, "bo")]));
+        assert_eq!(bench_pool(&mut c, &mut h, f), [1, 2]);
+        set_pool_count(&mut c, 60);
+        let k = dep_key(&c, 1);
+        add_day(&mut c, &k, f, 12);
+        assert_eq!((own_balance(&c, 1, f), own_balance(&c, 2, f)), (12, 0));
+        assert!(bench_pool(&mut c, &mut h, f).is_empty(), "nobody moved");
+        // Another player takes Ann's seat between two sweeps.
+        c.sync_seats(&at(&[(4, 1, "cy"), (3, 2, "bo")]));
+        assert_eq!(bench_pool(&mut c, &mut h, f), [1]);
+        assert_eq!((cap_n(&c, "pool"), cap_n(&c, "pool_bench@ann"), own_balance(&c, 1, f)), (48, 12, 0));
+        // Cy leaves: there is nothing of theirs in it.
+        c.sync_seats(&at(&[(3, 2, "bo")]));
+        bench_pool(&mut c, &mut h, f);
+        assert_eq!((cap_n(&c, "pool"), total(&c)), (48, 60));
+        // Ann is back at another seat: her share is in the pool and hers to spend again.
+        c.sync_seats(&at(&[(3, 2, "bo"), (5, 3, "ann")]));
+        bench_pool(&mut c, &mut h, f);
+        assert_eq!((cap_n(&c, "pool"), total(&c), own_balance(&c, 3, f)), (60, 60, 12));
+        // The last crewmates leave: the pool closes for the host, Ann's share still waits for her.
+        c.sync_seats(&[]);
+        bench_pool(&mut c, &mut h, f);
+        assert!(!pool_on(&c));
+        assert_eq!((cap_n(&c, "pool"), cap_n(&c, "pool_bench@ann")), (48, 12));
+    }
 }
