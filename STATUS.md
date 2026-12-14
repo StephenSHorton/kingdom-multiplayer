@@ -4,6 +4,47 @@ Read research/RESEARCH.md and memory note kingdom-multiplayer-project first.
 
 The mod kit is named **Crownkit** (Stephen, 2026-12-12): user-facing text says Crownkit; the repo, the `kmp-` crates, the lobby tag value and the `%LOCALAPPDATA%/kingdom-multiplayer` folder keep their names. Stephen's 12-12 decisions: docs/design/DECISIONS-2026-12-12.md (the 12-11 ones: DECISIONS-2026-12-11.md).
 
+## NEXT SESSION: START HERE (stopped after 0.2.5)
+Released: 0.2.5 (tag v0.2.5), from master. Nothing is half-built and no workflow is running. The Steam folder on the dev PC still holds 0.1.3 (dll a647d4d7); run `Install.bat` from the 0.2.5 zip before playing with others. Sections further down are history; this list wins where they disagree.
+
+**Ask or tell Stephen first**
+- Go on with Ragged Riders (#143) + Poorhouse (#144)? Offered, not answered.
+- A Coinfall switch for the campaign being played, so an old save can join in? Offered after a friend's old save showed no cards, not answered.
+- DECISIONS 12-12 items 18-23 (co-op writ questions S1-S6) are recommendations taken without an answer from him; he can change any.
+- How the real sessions went. Wanted: `logs/kmp.log` from anything odd.
+
+**Never tried by a person**
+- A real key or pad: Mods screen navigation, View (villager counter), E / R3 (reopen a draft), Q / L3 (signal).
+- Any 0.2.x release over Steam between PCs. The last real Steam session was on 0.1.x.
+- Coinfall pass 2 and the co-op writs with 3 or more players: every run had at most 2.
+
+**Built, never seen working in a game**
+- Co-op: Even Keel, Hue and Cry's speed boost, Kin Full's free hit, the siege's Crown draft, Lead Rein's rule that tossed coins are not charged, the signal's rear on a crewmate's screen.
+- Pass 2: Pauper's Dawn, Winter Stores, Landfall Purse, the land / blood moon / spring payouts, the Granary's releases, Golden Grove's gems, Plunder Sack's and Siegebreaker's stash fills. Balance against real runs is owed.
+- The director's bank reset on a lost crown (6ddadb4): no test of its own either.
+- A content pack switched off in the Mods screen, then a relaunch; the Mods screen locked on a joined client.
+
+**Not built**
+- Parked writs: Changeling Crowns #166 (needs the oath), Ragged Riders (V8 vagrant carry), Poorhouse and Hand-Me-Downs (V9 promote), One Crown Between Us and the other crown-saving writs; the rest of the 21 co-op writs are design only (COINFALL-COOP-CARDS.md). Reasons: that doc's section 11 and COINFALL-PASS-2.md section 12.
+- Bastion got no new writ in pass 2 (idea: Mason's Salvage) and has no playable Crown.
+- The new steeds and the chain gun cannot be found in a normal game. Only test zips carry the helper that gives one.
+- The Mods screen has room for 10 rows; more content packs need a third column.
+
+**Known bugs, open**
+- A rejoin during a wave can leave two extra troll masks on the joiner.
+- Host `id_window_violations` ended at 4 in run-1797158317; cause not found.
+- Two riders firing: other clients draw a few extra rounds (picture only).
+- `noobj` grows a little on clients after steed grants and rejoins.
+- Hue and Cry: a crewmate too far away to see the struck monarch gets no cue (`offscreen` has no call to flash a marker).
+- Day caps of Rook Post and Lead Rein go by seat, so a new player in a seat inherits them.
+- Windows Defender deleted one test build as a false positive. The release zips from 0.2.2 on were scanned clean; scan each new one before publishing.
+
+**Website (gh-pages 316ba40) is behind the releases:** it does not mention minimizing a draft (E / R3), the co-op writs, the Kin banner or the signal (Q / L3). Its Coinfall panel still says sprint "puts the draft away until later". Both chain-gun shots are dark; the threat director and loading-screen riders panels have no picture.
+
+**Housekeeping**
+- Branch `hotfix-deferred-join` and worktree `../kmp-hotfix` are fully merged into master; releases come from master now.
+- Old review and rig folders are piling up in `%LOCALAPPDATA%/kingdom-multiplayer` (`wf_*`, `review-wf_*`, `profiles`). Keep `kmp.toml`, `packs`, `sidecar`, `logs` and `art-review` when cleaning.
+
 ## Decisions (Stephen, 2026-12-11)
 - N players, as many as it holds (configurable cap, set from soak). Difficulty scales with player count (host-side knobs, config, conservative default).
 - Online only, no split screen. Lose when ANY crown lost (reuse game's challenge rule path). ALL players aboard to sail. Only one player (host) gets the dog; every player gets their own steed, special steeds included (see CORRECTION below).
