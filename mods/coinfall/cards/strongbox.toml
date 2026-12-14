@@ -1,0 +1,21 @@
+# Coinfall writ #139 (docs/design/COINFALL-PASS-2.md §3.2, new). Our own name and text.
+[card]
+id = "strongbox"
+number = 139
+name = "Strongbox"
+tier = "crown"
+scope = "personal"
+banner = "saddle"
+text = "An iron box behind the saddle that Greed must break before your crown."
+set = "launch"
+gate = "personal:saddle>=3 or portal_destroyed"
+# Changes how the crown is lost: Tithe +5 (COINFALL-PASS-2 principle 6).
+power_weight = 15
+
+# 40 more stash room. A hit on an empty purse spends 5 of this monarch's own stash coins
+# instead of the crown, at most 8 hits a night (critique C7).
+[effect_1]
+verb = "stash"
+capacity = 40
+armour = 5
+armour_hits = 8

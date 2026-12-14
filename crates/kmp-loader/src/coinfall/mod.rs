@@ -38,6 +38,7 @@ mod input;
 mod net;
 mod reopen;
 mod save;
+mod stash;
 pub(crate) mod ui;
 
 use crate::coop::lock;
@@ -727,6 +728,7 @@ fn period(per: CapPer, f: &game::Facts) -> String {
     match per {
         CapPer::Day | CapPer::Night => format!("d{}", f.day),
         CapPer::Island => format!("i{}", f.land),
+        CapPer::Reign => "reign".to_string(),
     }
 }
 
@@ -854,6 +856,47 @@ unsafe fn pay_seat(rt: &Runtime, c: &mut Camp, f: &game::Facts, event: Event, se
         if matches!(p.reward, Reward::Trees { .. }) {
             continue;
         }
+        if let Reward::Repay { share } = p.reward {
+            let owed = stash::take_ledger(seat);
+            let n = ((owed as f64 * share).floor() as u32).min(p.amount as u32);
+            if n > 0 {
+                pay_purse(rt, c, seat, Cost { coins: n, gems: 0 });
+                if seat == ME {
+                    game::sparkle(rt);
+                }
+            }
+            info!("coinfall: {} on {}: {owed} coins knocked out since the last dawn, {n} paid back", p.key, event.name());
+            push_event("coinfall_payout", ID, Json::obj().with("from", p.key).with("event", event.name()).with("paid", format!("{n} coins back of {owed}")));
+            continue;
+        }
+        if let Reward::Stash { grow, else_castle } = p.reward {
+            if within_cap(&mut c.caps, &p.key, p.cap, f, 1) == 0 {
+                continue;
+            }
+            let n = p.amount as u32;
+            let done = if seat != ME {
+                // No STASH message yet: a crewmate's share is the castle pile (co-op stand-in).
+                match reward(rt, c, seat, false, n.max(else_castle), true) {
+                    Ok(k) => format!("{k} coins at the castle (crewmate)"),
+                    Err(e) => format!("nothing ({e})"),
+                }
+            } else {
+                stash::grow(grow);
+                if stash::capacity() == 0 && else_castle > 0 {
+                    match reward(rt, c, seat, false, else_castle, true) {
+                        Ok(k) => format!("{k} coins at the castle (no stash)"),
+                        Err(e) => format!("nothing ({e})"),
+                    }
+                } else {
+                    let k = stash::fill(n);
+                    game::sparkle(rt);
+                    format!("stash +{grow} room, +{k} coins ({}/{})", stash::coins(), stash::capacity())
+                }
+            };
+            info!("coinfall: {} on {}: {done}", p.key, event.name());
+            push_event("coinfall_payout", ID, Json::obj().with("from", p.key).with("event", event.name()).with("paid", done));
+            continue;
+        }
         let mut amount = p.amount;
         if let Some((_, div)) = &p.per {
             amount *= (game::working_farmlands(rt) / div) as f64;
@@ -878,7 +921,7 @@ unsafe fn pay_seat(rt: &Runtime, c: &mut Camp, f: &game::Facts, event: Event, se
                 None => continue,
             },
             Reward::Empower(_) => format!("{} fields blessed", game::empower(rt, None)),
-            Reward::TopUp { .. } | Reward::Trees { .. } => continue,
+            Reward::TopUp { .. } | Reward::Trees { .. } | Reward::Stash { .. } | Reward::Repay { .. } => continue,
         };
         info!("coinfall: {} on {}: {done}", p.key, event.name());
         push_event("coinfall_payout", ID, Json::obj().with("from", p.key).with("event", event.name()).with("paid", done));
@@ -1419,6 +1462,7 @@ unsafe fn stand_down(rt: &Runtime, l: &mut Live, why: &str) {
     POWER.store(u64::MAX, Ordering::Release);
     if ACTING.swap(false, Ordering::AcqRel) {
         fields::restore_all(rt);
+        stash::forget();
     }
     l.facts = None;
     l.can_open = false;
@@ -1642,6 +1686,9 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
     }
     c.reign.world.season = season_of(f.season);
     trees(c, &f);
+    stash::set_night(f.night, was.is_some_and(|w| w.land != f.land));
+    stash::sync(&format!("{} {}", c.key, c.reign_no), &mut c.caps);
+    stash::set_plan(effects::stash_plan(&c.reign, ME));
     if !f.night && f.playing && f.day > c.last_dawn && tier_known {
         c.reign.world.statues = game::statues(rt);
         // Pass 2 V1: a landing (not the first island's) and the morning after a blood moon.
@@ -1697,6 +1744,7 @@ unsafe fn tick(rt: &Runtime) {
         screen_tick(rt, l);
     }
     economy::tick(rt);
+    stash::tick(rt);
     reopen_tick(rt, l);
     badge_tick(rt, l);
     if ACTING.load(Ordering::Acquire) && !fields::step(rt) && now >= NEXT_SWEEP.load(Ordering::Acquire) {
@@ -1704,6 +1752,8 @@ unsafe fn tick(rt: &Runtime) {
         if let (Some(c), Some(f)) = (&l.camp, l.facts) {
             fields::begin(effects::field_plans(&c.reign, ME, Now { red_moon: f.red_moon, night: f.night, winter: f.season == SEASON_WINTER }));
         } else if let (Some(t), Some(st)) = (table(l), &l.mirror.state) {
+            stash::set_plan(effects::stash_plan(t.r, t.me));
+            stash::set_night(st.now.night, false);
             fields::begin(effects::owner_plans(t.r, t.me, st.now));
         }
     }
@@ -1733,6 +1783,9 @@ impl crate::mods::Mod for CoinfallMod {
         fields::install(rt)?;
         if let Err(e) = economy::install(rt) {
             warn!("coinfall: tree writs pay nothing in this build: {e}");
+        }
+        if let Err(e) = stash::install(rt) {
+            warn!("coinfall: the stash and the hit ledger are off in this build: {e}");
         }
         game::hook(rt, "Portal", "Crumble", 1, h_crumble as *const () as usize, &T_CRUMBLE)?;
         game::hook(rt, "WorldEatingSerpentPortal", "Crumble", 1, h_crumble_serpent as *const () as usize, &T_CRUMBLE_SERPENT)?;
@@ -1869,6 +1922,7 @@ fn cmd_state(req: &Json) -> Json {
     j.set("reopen", reopen::json(s.reopen_key, reopen_pad(&s)));
     j.set("paid", Json::obj().with("coins", game::C_COINS.load(Ordering::Relaxed)).with("gems", game::C_GEMS.load(Ordering::Relaxed)));
     j.set("economy", economy::state());
+    j.set("stash", stash::state());
     if req.bool("fields") == Some(true) {
         j.set("fields", fields::json(&sh.rt));
     }

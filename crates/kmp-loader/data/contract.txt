@@ -849,3 +849,8 @@ field  opt Assembly-CSharp.dll - WorkableTree _chopped
 method opt Assembly-CSharp.dll - WorkableTree OnJobFinish 1
 method opt Assembly-CSharp.dll - Player GetCurrencyBag 0
 method opt Assembly-CSharp.dll - CurrencyBag PlayUpgradeEffect 0
+method opt Assembly-CSharp.dll - Player CoinFellFromBag 1
+method opt Assembly-CSharp.dll - Player OnReceiveDamageHandler 3
+method opt Assembly-CSharp.dll - Wallet RemoveCurrency 2
+method opt Assembly-CSharp.dll - Wallet AddCurrency 2
+method opt Assembly-CSharp.dll - Player get_hasCrown 0

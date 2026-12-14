@@ -45,7 +45,7 @@ named_enum!(Deity { Archer = "archer", Worker = "worker", Knight = "knight", Far
 named_enum!(SetKind { Launch = "launch", Later = "later" });
 named_enum!(FieldOp { Add = "field_add", Mul = "field_mul", Set = "field_set" });
 named_enum!(Currency { Coin = "coin", Gem = "gem" });
-named_enum!(CapPer { Day = "day", Night = "night", Island = "island" });
+named_enum!(CapPer { Day = "day", Night = "night", Island = "island", Reign = "reign" });
 named_enum!(Who { Picker = "picker", Crew = "crew", Everyone = "everyone" });
 named_enum!(Tool { Bow = "bow", Hammer = "hammer", Scythe = "scythe" });
 named_enum!(
@@ -466,6 +466,13 @@ pub enum Action {
     /// `min_each` (the vanilla roll too); `gem_chance` per tree for a gem, at most `gem_cap` a
     /// day for the kingdom (COINFALL-PASS-2 V5).
     TreeBursts { bursts: BySeal, min_each: BySeal, gem_chance: f64, gem_cap: u32 },
+    /// Coins into the holder's saddlebag stash (COINFALL-PASS-2 V4): `amount (+ per island)`,
+    /// and `grow` more room first (Plunder Sack). A monarch with no stash gets `else_castle`
+    /// coins at the castle instead.
+    StashFill { amount: BySeal, amount_per_island: BySeal, grow: u32, else_castle: u32, cap: u32, cap_per: CapPer },
+    /// Pays back `share` of the coins Greed knocked out of the holder since the last time, at
+    /// most `cap + cap_per_island x island` (COINFALL-PASS-2 V7).
+    Repay { share: f64, cap: u32, cap_per_island: u32 },
     Promote { tools: Vec<Tool>, cap: u32, cap_per: CapPer, divide_by_players: bool },
     EmpowerFarmland { target: FarmTarget },
     OpenScreen { tier: Tier, who: Who, waive_gates: bool },
@@ -497,6 +504,11 @@ pub enum Effect {
     Deity { deities: Vec<Deity>, statue_buff: bool, fallback: Vec<FieldWrite> },
     Director(DirectorEvent),
     DraftRule { free_rerolls: u32, screen_size: Option<u32> },
+    /// The saddlebag stash (COINFALL-PASS-2 V4): coins that would spill from a full purse go
+    /// in while there is room, and refill the purse by day. `armour`: a hit on an empty purse
+    /// spends that many stash coins instead of the crown, `armour_hits` times a night.
+    /// `press`: overflow past the stash becomes a gem every `press` coins, `press_cap` an island.
+    Stash { capacity: BySeal, armour: u32, armour_hits: u32, press: u32, press_cap: BySeal },
 }
 
 /// How often a writ may be held (AUGMENTS §2.5 "Seals"). Drawing a held sealed writ again adds
@@ -1047,6 +1059,11 @@ fn check_seals(cx: &mut Ctx, line: usize, seals: Seals, tier: Tier, tags: &[Tag]
             Effect::Window { inner, .. } => inner.iter().for_each(|w| check_write(cx, w)),
             Effect::Deity { .. } => cx.err(line, "a deity effect is a switch: no seals"),
             Effect::Director(_) => {}
+            Effect::Stash { armour, .. } => {
+                if endless || *armour > 0 {
+                    cx.err(line, "a stash grows by numbered seals; the armour is one of a kind");
+                }
+            }
             Effect::DraftRule { free_rerolls, screen_size } => {
                 if endless {
                     cx.err(line, "draft_rule counts whole rerolls: seals must be a number, not endless");
@@ -1076,7 +1093,7 @@ fn check_seals(cx: &mut Ctx, line: usize, seals: Seals, tier: Tier, tags: &[Tag]
                         cx.err(line, format!("at its top seal this generator pays up to {total} coins a {}; the seal limit is {limit}", cap_per.name()));
                     }
                 }
-                Action::TopUp { .. } | Action::TreeBursts { .. } => {
+                Action::TopUp { .. } | Action::TreeBursts { .. } | Action::StashFill { .. } | Action::Repay { .. } => {
                     if endless {
                         cx.err(line, "a top-up or a tree burst is whole coins: seals must be a number, not endless");
                     }
@@ -1145,6 +1162,27 @@ fn parse_effect(cx: &mut Ctx, sec: &Section, inner: &[&Section], fallback: &[&Se
             Some(Effect::Window { open: open?, close: close?, inner: writes })
         }
         "on_event" => parse_on_event(cx, sec).map(Effect::OnEvent),
+        "stash" => {
+            cx.check_keys(sec, &["verb", "capacity", "armour", "armour_hits", "press", "press_cap"]);
+            let capacity = cx.by_seal(sec, "capacity").unwrap_or(BySeal::one(0));
+            if capacity.0.iter().any(|c| *c > 60) {
+                cx.err(sec.line_of("capacity"), "stash: one writ holds at most 60 (the Coffer)");
+            }
+            let armour = cx.uint_opt(sec, "armour").unwrap_or(0);
+            let armour_hits = cx.uint_opt(sec, "armour_hits").unwrap_or(0);
+            if (armour > 0) != (armour_hits > 0) {
+                cx.err(sec.line, "stash: armour and armour_hits (a night) go together");
+            }
+            let press = cx.uint_opt(sec, "press").unwrap_or(0);
+            let press_cap = cx.by_seal(sec, "press_cap").unwrap_or(BySeal::one(0));
+            if (press > 0) != press_cap.0.iter().any(|c| *c > 0) {
+                cx.err(sec.line, "stash: press (coins a gem) and press_cap (gems an island) go together");
+            }
+            if press > 0 && press < 8 {
+                cx.err(sec.line_of("press"), "stash: a gem costs at least 8 spilled coins");
+            }
+            Some(Effect::Stash { capacity, armour, armour_hits, press, press_cap })
+        }
         "deity" => {
             cx.check_keys(sec, &["verb", "deities", "statue_buff"]);
             let deities = cx.enum_list(sec, "deities", Deity::parse, Deity::names());
@@ -1446,6 +1484,32 @@ fn parse_on_event(cx: &mut Ctx, sec: &Section) -> Option<OnEvent> {
             }
             Action::TreeBursts { bursts, min_each, gem_chance, gem_cap }
         }
+        "stash_fill" => {
+            cx.check_keys(sec, &keys(&["amount", "amount_per_island", "grow", "else_castle", "cap", "cap_per"]));
+            let amount = cx.by_seal(sec, "amount").unwrap_or(BySeal::one(0));
+            let amount_per_island = cx.by_seal(sec, "amount_per_island").unwrap_or(BySeal::one(0));
+            let grow = cx.uint_opt(sec, "grow").unwrap_or(0);
+            let else_castle = cx.uint_opt(sec, "else_castle").unwrap_or(0);
+            let cap = cx.uint_opt(sec, "cap").unwrap_or(0);
+            if cap == 0 {
+                cx.err(sec.line, "stash_fill: needs a cap >= 1 (fills per cap_per)");
+            }
+            let cap_per = cx.enum_req(sec, "cap_per", CapPer::parse, CapPer::names());
+            Action::StashFill { amount, amount_per_island, grow, else_castle, cap, cap_per: cap_per? }
+        }
+        "repay" => {
+            cx.check_keys(sec, &keys(&["share", "cap", "cap_per_island"]));
+            let share = cx.num_opt(sec, "share").unwrap_or(0.0);
+            if !(share > 0.0 && share <= 1.0) {
+                cx.err(sec.line_of("share"), "repay: share must be > 0 and <= 1");
+            }
+            let cap = cx.uint_opt(sec, "cap").unwrap_or(0);
+            if cap == 0 {
+                cx.err(sec.line, "repay: needs a cap >= 1 (coins a day)");
+            }
+            let cap_per_island = cx.uint_opt(sec, "cap_per_island").unwrap_or(0);
+            Action::Repay { share, cap, cap_per_island }
+        }
         "promote" => {
             cx.check_keys(sec, &keys(&["tools", "cap", "cap_per", "divide_by_players"]));
             let tools = cx.enum_list(sec, "tools", Tool::parse, Tool::names());
@@ -1478,7 +1542,7 @@ fn parse_on_event(cx: &mut Ctx, sec: &Section) -> Option<OnEvent> {
         o => {
             cx.err(
                 sec.line_of("action"),
-                format!("on_event: unknown action '{o}' (known: spawn_currency, top_up, tree_bursts, promote, empower_farmland, open_screen)"),
+                format!("on_event: unknown action '{o}' (known: spawn_currency, top_up, tree_bursts, stash_fill, repay, promote, empower_farmland, open_screen)"),
             );
             return None;
         }
@@ -1497,6 +1561,9 @@ fn parse_on_event(cx: &mut Ctx, sec: &Section) -> Option<OnEvent> {
     }
     if condition == Some(Condition::Winter) && matches!(action, Action::OpenScreen { .. }) {
         cx.err(sec.line_of("condition"), "winter gates a payout, not a bonus screen");
+    }
+    if matches!(action, Action::Repay { .. }) && event != Event::DayStart {
+        cx.err(sec.line_of("action"), "repay pays at day_start");
     }
     if matches!(action, Action::TreeBursts { .. }) && event != Event::TreeFelled {
         cx.err(sec.line_of("action"), "tree_bursts listens to tree_felled");
@@ -1533,7 +1600,13 @@ fn check_by_seal(cx: &mut Ctx, line: usize, seals: Seals, effects: &[Effect]) {
                 }
             }
             Action::TreeBursts { bursts, min_each, .. } => lists.extend([("bursts", bursts), ("min_each", min_each)]),
+            Action::StashFill { amount, amount_per_island, .. } => lists.extend([("amount", amount), ("amount_per_island", amount_per_island)]),
             _ => {}
+        }
+    }
+    for e in effects {
+        if let Effect::Stash { capacity, press_cap, .. } = e {
+            lists.extend([("capacity", capacity), ("press_cap", press_cap)]);
         }
     }
     for (k, l) in lists {
@@ -1568,6 +1641,11 @@ fn check_scope(cx: &mut Ctx, line: usize, scope: Scope, effects: &[Effect]) {
                     if matches!(scope, Scope::Kingdom | Scope::All) && !cap_per_player && !divide_by_players {
                         cx.err(line, "a kingdom-wide generator's cap must be divided by the player count (divide_by_players = true) or be per player (cap_per_player = true)");
                     }
+                }
+            }
+            Effect::Stash { .. } => {
+                if !matches!(scope, Scope::Personal | Scope::All) {
+                    cx.err(line, "a stash is the monarch's own: scope personal or all");
                 }
             }
             Effect::Director(_) | Effect::DraftRule { .. } => {}

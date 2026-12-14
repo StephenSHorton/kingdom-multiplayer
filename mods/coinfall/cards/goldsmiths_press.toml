@@ -1,0 +1,18 @@
+# Coinfall writ #141 (docs/design/COINFALL-PASS-2.md §3.1, new). Our own name and text.
+[card]
+id = "goldsmiths_press"
+number = 141
+name = "Goldsmith's Press"
+tier = "gem"
+scope = "personal"
+banner = "sheaf"
+text = "Coins that would spill from a full purse are pressed into gems."
+set = "launch"
+seals = 2
+
+# Past the stash, every 12 spilled coins become a gem in the purse, at most 2 an island
+# (seal 2: 3).
+[effect_1]
+verb = "stash"
+press = 12
+press_cap = [2, 3]

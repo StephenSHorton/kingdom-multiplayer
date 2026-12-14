@@ -1,0 +1,20 @@
+# Coinfall writ #140 (docs/design/COINFALL-PASS-2.md §3.2, new). Our own name and text.
+[card]
+id = "plunder_sack"
+number = 140
+name = "Plunder Sack"
+tier = "copper"
+scope = "personal"
+banner = "bounty"
+text = "Every portal that falls sews you a bigger sack, and fills it."
+set = "launch"
+
+# Each crumbling portal: 15 more stash room and 15 coins into it, up to 4 portals a reign.
+[effect_1]
+verb = "on_event"
+event = "portal_crumble"
+action = "stash_fill"
+amount = 15
+grow = 15
+cap = 4
+cap_per = "reign"

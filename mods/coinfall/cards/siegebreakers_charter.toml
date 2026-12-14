@@ -6,22 +6,38 @@ name = "Siegebreaker's Charter"
 tier = "crown"
 scope = "kingdom"
 banner = "bounty"
-text = "Knights who march on portals strike faster and harder."
+text = "Knights strike portals harder, and every broken portal pays each monarch's saddlebags."
 set = "launch"
 gate = "bounty>=3 or portal_destroyed"
 
 [effect_1]
-verb = "field_add"
-class = "Knight"
-field = "_attackCooldownReduction"
-value = 0.2
-reapply = ["OnEnable", "Character.Promote"]
-max = 0.5
-
-[effect_2]
 verb = "field_mul"
 class = "Knight"
 field = "_portalDamage"
 value = 1.25
 reapply = ["OnEnable", "Character.Promote"]
 cap = "knight_portal_damage"
+
+# Pass 2 (COINFALL-PASS-2 §3.2, critique C3): each crumbling portal puts 20 + 5 per island
+# coins into every monarch's stash (no stash: 10 at the castle), and a gem each at the castle.
+[effect_2]
+verb = "on_event"
+event = "portal_crumble"
+action = "stash_fill"
+amount = 20
+amount_per_island = 5
+else_castle = 10
+cap = 3
+cap_per = "island"
+
+[effect_3]
+verb = "on_event"
+event = "portal_crumble"
+action = "spawn_currency"
+currency = "gem"
+at = "castle"
+amount = 1
+cap = 3
+cap_events = true
+cap_per = "island"
+cap_per_player = true

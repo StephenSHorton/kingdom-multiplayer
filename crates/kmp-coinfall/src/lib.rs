@@ -47,18 +47,18 @@ mod pack_tests {
             eprintln!("error: {e}");
         }
         assert!(pack.is_ok(), "{} errors", pack.errors.len());
-        assert_eq!(pack.cards.len(), 85);
+        assert_eq!(pack.cards.len(), 89);
         let s = summarize(&pack.cards, SetKind::Launch);
-        assert_eq!(s.total, 80);
-        assert_eq!(summarize(&pack.cards, SetKind::Later).total, 5);
+        assert_eq!(s.total, 85);
+        assert_eq!(summarize(&pack.cards, SetKind::Later).total, 4);
         let b = |x: Banner| s.by_banner.get(&x).copied().unwrap_or(0);
         assert_eq!(
             (b(Banner::Yew), b(Banner::Sheaf), b(Banner::Bastion), b(Banner::Saddle), b(Banner::Camp), b(Banner::Bounty)),
-            (10, 13, 9, 18, 6, 9)
+            (10, 14, 9, 20, 6, 11)
         );
         assert_eq!(s.greedmarks, 12);
-        assert_eq!(s.crowns, 7);
-        assert_eq!(s.personal, 22);
+        assert_eq!(s.crowns, 8);
+        assert_eq!(s.personal, 27);
         let crowns: Vec<&str> = pack.cards.iter().filter(|c| c.tier == Tier::Crown).map(|c| c.id.as_str()).collect();
         assert_eq!(
             crowns,
@@ -69,6 +69,7 @@ mod pack_tests {
                 "oath_of_spear_and_shield",
                 "royal_muster",
                 "siegebreakers_charter",
+                "strongbox",
                 "tithe_barn"
             ]
         );
@@ -83,7 +84,7 @@ mod pack_tests {
         let launch: Vec<_> = pack.cards.iter().filter(|c| c.set == SetKind::Launch).collect();
         let standing = launch.iter().filter(|c| c.seals.is_endless()).count();
         let capped = launch.iter().filter(|c| matches!(c.seals, Seals::Max(_))).count();
-        assert_eq!((standing, capped, launch.len() - standing - capped), (23, 29, 28));
+        assert_eq!((standing, capped, launch.len() - standing - capped), (23, 31, 31));
         assert_eq!(crate::pack::standing_supply(&pack.cards, Some(SetKind::Launch)), (10, 13));
         assert!(crate::pack::standing_supply_issues(&pack.cards, Some(SetKind::Launch)).is_empty());
         assert!(crate::pack::standing_supply_issues(&pack.cards, None).is_empty());

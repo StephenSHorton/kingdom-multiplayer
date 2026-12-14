@@ -1,0 +1,19 @@
+# Coinfall writ #149 (docs/design/COINFALL-PASS-2.md §3.1, new). Our own name and text.
+[card]
+id = "grudge_ledger"
+number = 149
+name = "Grudge Ledger"
+tier = "copper"
+scope = "personal"
+banner = "bounty"
+text = "Every coin Greed knocks from you is written down; half comes back at dawn."
+set = "launch"
+
+# Hits are read on the host (V7); at dawn half of them back, at most 6 + 2 per island.
+[effect_1]
+verb = "on_event"
+event = "day_start"
+action = "repay"
+share = 0.5
+cap = 6
+cap_per_island = 2

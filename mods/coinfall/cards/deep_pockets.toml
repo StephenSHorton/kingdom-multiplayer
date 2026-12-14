@@ -1,4 +1,4 @@
-# Coinfall writ #89 (docs/design/AUGMENTS.md §3). Our own name and text.
+# Coinfall writ #89 (docs/design/COINFALL-PASS-2.md §3.2, rewritten). Our own name and text.
 [card]
 id = "deep_pockets"
 number = 89
@@ -6,13 +6,12 @@ name = "Deep Pockets"
 tier = "copper"
 scope = "personal"
 banner = "saddle"
-text = "Your purse holds more."
-set = "later"
+text = "Saddlebags catch the coins your purse can't hold. Each seal, a bigger bag."
+set = "launch"
+seals = 4
 
+# The bag ladder: Belt Pouch 12, Satchel 25, Saddlebags 40, Coffer 60. Coins that would spill
+# from a full purse go in; by day it refills a purse at 30 or less (owner side, V4).
 [effect_1]
-verb = "field_add"
-class = "Wallet"
-field = "TotalCapacity"
-value = 200
-reapply = []
-cap = "wallet_capacity"
+verb = "stash"
+capacity = [12, 25, 40, 60]

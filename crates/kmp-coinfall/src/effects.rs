@@ -80,6 +80,41 @@ pub enum Reward {
     TopUp { to: u32, at_most: Option<u32> },
     /// More rolls of a felled tree's coins (COINFALL-PASS-2 V5); the loader sums the writs.
     Trees { bursts: u32, min_each: u32, gem_chance: f64, gem_cap: u32 },
+    /// Coins into the monarch's stash (`amount`), `grow` more room first; with no stash,
+    /// `else_castle` coins at the castle.
+    Stash { grow: u32, else_castle: u32 },
+    /// Back `share` of the coins knocked out of the monarch, at most `amount`.
+    Repay { share: f64 },
+}
+
+/// A monarch's saddlebag stash from the writs that act for them (COINFALL-PASS-2 V4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StashPlan {
+    pub capacity: u32,
+    /// Stash coins a hit on an empty purse spends instead of the crown (Strongbox).
+    pub armour: u32,
+    pub armour_hits: u32,
+    /// Spilled coins a gem, past the stash (Goldsmith's Press), and gems an island.
+    pub press: u32,
+    pub press_cap: u32,
+}
+
+pub fn stash_plan(r: &Reign, p: usize) -> StashPlan {
+    let mut s = StashPlan::default();
+    for (_, c, seals) in held(r, p) {
+        for e in &r.card(c).effects {
+            if let Effect::Stash { capacity, armour, armour_hits, press, press_cap } = e {
+                s.capacity += capacity.at(seals, false);
+                s.armour = s.armour.max(*armour);
+                s.armour_hits = s.armour_hits.max(*armour_hits);
+                if *press > 0 {
+                    s.press = if s.press == 0 { *press } else { s.press.min(*press) };
+                    s.press_cap += press_cap.at(seals, false);
+                }
+            }
+        }
+    }
+    s
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,7 +173,7 @@ pub fn playable(c: &Card) -> Result<(), &'static str> {
     }
     for e in &c.effects {
         match e {
-            Effect::Field(_) | Effect::DraftRule { .. } => {}
+            Effect::Field(_) | Effect::DraftRule { .. } | Effect::Stash { .. } => {}
             Effect::Window { open, close, .. } => {
                 if window(*open, *close, Now::default()).is_none() {
                     return Err("window events not raised in game");
@@ -157,7 +192,7 @@ pub fn playable(c: &Card) -> Result<(), &'static str> {
                             return Err("world count not readable");
                         }
                     }
-                    Action::EmpowerFarmland { .. } | Action::TopUp { .. } | Action::TreeBursts { .. } => {}
+                    Action::EmpowerFarmland { .. } | Action::TopUp { .. } | Action::TreeBursts { .. } | Action::StashFill { .. } | Action::Repay { .. } => {}
                     Action::Promote { .. } => return Err("promoting a recruit is not wired"),
                     Action::OpenScreen { .. } => return Err("bonus screens come with Greedmarks"),
                 }
@@ -397,6 +432,12 @@ pub fn payouts(r: &Reign, p: usize, event: Event) -> Vec<Payout> {
                 Action::TreeBursts { bursts, min_each, gem_chance, gem_cap } => {
                     (Reward::Trees { bursts: bursts.at(seals, false), min_each: min_each.at(seals, false), gem_chance: *gem_chance, gem_cap: *gem_cap }, 0.0, None, None)
                 }
+                Action::StashFill { amount, amount_per_island, grow, else_castle, cap, cap_per } => {
+                    cap_events = true;
+                    let each = amount.at(seals, false) + amount_per_island.at(seals, false) * island;
+                    (Reward::Stash { grow: *grow, else_castle: *else_castle }, each as f64, None, Some((*cap, *cap_per)))
+                }
+                Action::Repay { share, cap, cap_per_island } => (Reward::Repay { share: *share }, (cap + cap_per_island * island) as f64, None, None),
                 Action::EmpowerFarmland { .. } if holder == Owner::Crew && !first => continue,
                 Action::EmpowerFarmland { target } => (Reward::Empower(*target), 1.0, None, None),
                 _ => continue,
@@ -435,7 +476,7 @@ mod tests {
     use crate::rules::{Rules, Step};
 
     /// Launch writs the loader honours (COINFALL-PASS-2 §5).
-    const LIVE_POOL: usize = 66;
+    const LIVE_POOL: usize = 71;
 
     fn pool() -> Vec<Card> {
         crate::pack::builtin(&FieldTable::builtin()).cards.into_iter().filter(|c| c.set == SetKind::Launch && playable(c).is_ok()).collect()
@@ -682,5 +723,34 @@ mod tests {
         r.grant(Owner::Crew, c).unwrap();
         let bank = |winter| plan(&r, Now { winter, ..Now::default() }, "Banker", "dailyInterest").unwrap();
         assert!((bank(false).value(0.07, false, 0.0) - 0.1).abs() < 1e-9 && (bank(true).value(0.07, false, 0.0) - 0.2).abs() < 1e-9);
+    }
+
+    /// The bag ladder (pass 2 V4): Deep Pockets by seal, Strongbox on top with its armour,
+    /// Goldsmith's Press by seal; Plunder Sack and Siegebreaker's fill, Grudge Ledger repays.
+    #[test]
+    fn stash_plans_and_fills() {
+        let mut r = reign();
+        assert_eq!(stash_plan(&r, 0), StashPlan::default());
+        for (seals, cap) in [(1, 12), (2, 25), (3, 40), (4, 60)] {
+            give(&mut r, "deep_pockets", 1);
+            assert_eq!(stash_plan(&r, 0).capacity, cap, "seal {seals}");
+        }
+        give(&mut r, "strongbox", 1);
+        give(&mut r, "goldsmiths_press", 2);
+        assert_eq!(stash_plan(&r, 0), StashPlan { capacity: 100, armour: 5, armour_hits: 8, press: 12, press_cap: 3 });
+        for _ in 0..2 {
+            r.start_island();
+        }
+        give(&mut r, "plunder_sack", 1);
+        let c = r.index_of("siegebreakers_charter").unwrap();
+        r.grant(Owner::Crew, c).unwrap();
+        let p = payouts(&r, 0, Event::PortalCrumble);
+        let sack = p.iter().find(|x| x.key == "plunder_sack#0").unwrap();
+        assert_eq!((sack.reward, sack.amount, sack.cap), (Reward::Stash { grow: 15, else_castle: 0 }, 15.0, Some((4, CapPer::Reign))));
+        let siege = p.iter().find(|x| x.key == "siegebreakers_charter#1").unwrap();
+        assert_eq!((siege.reward, siege.amount), (Reward::Stash { grow: 0, else_castle: 10 }, 30.0), "20 + 5 x island 2");
+        give(&mut r, "grudge_ledger", 1);
+        let g = payouts(&r, 0, Event::DayStart).into_iter().find(|x| x.key == "grudge_ledger#0").unwrap();
+        assert_eq!((g.reward, g.amount), (Reward::Repay { share: 0.5 }, 10.0), "at most 6 + 2 x island 2");
     }
 }
