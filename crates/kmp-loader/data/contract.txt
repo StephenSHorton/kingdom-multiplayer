@@ -862,4 +862,5 @@ class  opt Assembly-CSharp.dll - Wall
 class  opt Assembly-CSharp.dll - Portal
 class  opt Assembly-CSharp.dll - ConstructionBuildingComponent
 method opt Assembly-CSharp.dll - ConstructionBuildingComponent ForceComplete 0
+method opt Assembly-CSharp.dll - ConstructionBuildingComponent SendConstructionCompleteRPC 0
 method opt Assembly-CSharp.dll - ConstructionBuildingComponent get_NeedsMoreWork 0

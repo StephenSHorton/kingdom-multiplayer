@@ -704,6 +704,11 @@ unsafe fn raise_roof(rt: &Runtime, c: &mut Camp, h: &mut Host, f: Option<super::
     if invoke_inst(rt, site, "ForceComplete", &mut []).is_err() {
         return "Raise the Roof: the build could not be finished".into();
     }
+    // ForceComplete finishes it here only. The game's own last hammer blow (UpdateBuildPoints) then
+    // tells the clients with this call, which does nothing while no client has caught up.
+    if let Err(e) = invoke_inst(rt, site, "SendConstructionCompleteRPC", &mut []) {
+        warn!("coinfall: Raise the Roof: the clients were not told the build is done: {e:?}");
+    }
     h.roof = None;
     format!("Raise the Roof: the build at x {x:.1} rose at once (slots {slots:?})")
 }

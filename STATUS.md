@@ -1189,12 +1189,14 @@ Built from COINFALL-COOP-CARDS.md on the critique's amendments (§9). The build 
 - Both kills: 0 save changes, registry restored, audio peak 0, no game left, Steam version.dll a647d4d7 unchanged.
 
 **Not seen live:**
+- **Step 0 without Common Purse.** Both runs held it, so the client's own refill was off and the host read the pool balance, not the client's stash count. The bug this step is for (a client's stash refilling during a daytime robbery) was not replayed.
 - **Step 0's armour half:** Strongbox armour spent on the host for a client. Whether coins added to the host's copy of the wallet are the ones the hit knocks out is still unproven; only the HIT notice was seen. Slot 1 had no own coins in the pool, and the reign ended first.
-- Raise the Roof: no build was under way on the seeded island.
+- Raise the Roof: no build was under way on the seeded island. The dump shows `ForceComplete` tells no client, so the game's `SendConstructionCompleteRPC` now follows it; neither call has run in a game.
 - Even Keel, which fires at landfall and the winter turn.
 - The fixed Lead Rein purse link, with a leader that really pays for a build.
 - A late `LEVIED` going back to its purse (read from the code: before the fix those coins were lost).
 - Kin Full's free hit, and Common Purse shares when a player leaves and returns.
 - Hue and Cry's speed for a crewmate who answers.
+- The rear on a crewmate's screen, and the Kin icon on a card.
 - The alarm "!" cue: the only alarm while a shot was taken came with the crown-loss screen.
 - The cue changes made after run 2 (the rook's count, the Common Purse tally moved to the bottom-left because the draft badge's size follows the canvas, and the crown pips). They need one `kmp-rig shot` at 1:1, so by the CLAUDE.md art rule these cues are not done. The two live runs of this pass were used up.
