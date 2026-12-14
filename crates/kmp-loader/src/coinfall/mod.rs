@@ -781,6 +781,26 @@ unsafe fn pay_purse(rt: &Runtime, c: &Camp, seat: usize, cost: Cost) {
     }
 }
 
+/// The kingdom's granary (pass 2 V6, Tithe Barn), in the caps so it rides the sidecar.
+const GRANARY: &str = "granary";
+
+/// Harvests (pass 2 V6): each lays coins by in the granary, up to its size.
+fn harvests(c: &mut Camp) {
+    let h = economy::take_harvests();
+    if h.is_empty() {
+        return;
+    }
+    let Some(seat) = c.reign.present().first().copied() else { return };
+    for x in effects::payouts(&c.reign, seat, Event::Harvest) {
+        let Reward::Store { blessed, cap } = x.reward else { continue };
+        let have = c.caps.get(GRANARY).map_or(0, |e| e.1);
+        let add: u32 = h.iter().map(|b| if *b { blessed } else { x.amount as u32 }).sum();
+        let now = (have + add).min(cap);
+        c.caps.insert(GRANARY.into(), ("reign".into(), now));
+        info!("coinfall: {} harvests: granary {have} -> {now} (holds {cap})", h.len());
+    }
+}
+
 /// Felled trees (pass 2 V5): the held tree writs, summed for the hook, and the extra bursts.
 unsafe fn trees(c: &mut Camp, f: &game::Facts) {
     let mut p = economy::TreePlan::default();
@@ -853,7 +873,24 @@ unsafe fn pay_seat(rt: &Runtime, c: &mut Camp, f: &game::Facts, event: Event, se
             push_event("coinfall_payout", ID, Json::obj().with("from", p.key).with("event", event.name()).with("paid", format!("{gap} coin top-up")).with("seen", seen));
             continue;
         }
-        if matches!(p.reward, Reward::Trees { .. }) {
+        if matches!(p.reward, Reward::Trees { .. } | Reward::Store { .. }) {
+            continue;
+        }
+        if let Reward::Release { share } = p.reward {
+            let have = c.caps.get(GRANARY).map_or(0, |e| e.1);
+            let k = ((have as f64 * share).ceil() as u32).min(have);
+            if k == 0 {
+                continue;
+            }
+            let done = match reward(rt, c, seat, false, k, true) {
+                Ok(n) => {
+                    c.caps.insert(GRANARY.into(), ("reign".into(), have - k));
+                    format!("{n} coins from the granary at the castle ({} left)", have - k)
+                }
+                Err(e) => format!("nothing ({e})"),
+            };
+            info!("coinfall: {} on {}: {done}", p.key, event.name());
+            push_event("coinfall_payout", ID, Json::obj().with("from", p.key).with("event", event.name()).with("paid", done));
             continue;
         }
         if let Reward::Repay { share } = p.reward {
@@ -921,7 +958,7 @@ unsafe fn pay_seat(rt: &Runtime, c: &mut Camp, f: &game::Facts, event: Event, se
                 None => continue,
             },
             Reward::Empower(_) => format!("{} fields blessed", game::empower(rt, None)),
-            Reward::TopUp { .. } | Reward::Trees { .. } | Reward::Stash { .. } | Reward::Repay { .. } => continue,
+            Reward::TopUp { .. } | Reward::Trees { .. } | Reward::Stash { .. } | Reward::Repay { .. } | Reward::Store { .. } | Reward::Release { .. } => continue,
         };
         info!("coinfall: {} on {}: {done}", p.key, event.name());
         push_event("coinfall_payout", ID, Json::obj().with("from", p.key).with("event", event.name()).with("paid", done));
@@ -1686,6 +1723,7 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
     }
     c.reign.world.season = season_of(f.season);
     trees(c, &f);
+    harvests(c);
     stash::set_night(f.night, was.is_some_and(|w| w.land != f.land));
     stash::sync(&format!("{} {}", c.key, c.reign_no), &mut c.caps);
     stash::set_plan(effects::stash_plan(&c.reign, ME));
@@ -1923,6 +1961,7 @@ fn cmd_state(req: &Json) -> Json {
     j.set("paid", Json::obj().with("coins", game::C_COINS.load(Ordering::Relaxed)).with("gems", game::C_GEMS.load(Ordering::Relaxed)));
     j.set("economy", economy::state());
     j.set("stash", stash::state());
+    j.set("granary", with_live(|l| l.camp.as_ref().and_then(|c| c.caps.get(GRANARY).map(|e| e.1))));
     if req.bool("fields") == Some(true) {
         j.set("fields", fields::json(&sh.rt));
     }

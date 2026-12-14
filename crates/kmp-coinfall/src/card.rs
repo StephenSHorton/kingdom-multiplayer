@@ -71,6 +71,7 @@ named_enum!(
         SeasonSpring = "season_spring",
         PortalCrumble = "portal_crumble",
         TreeFelled = "tree_felled",
+        Harvest = "harvest",
         Land = "land",
         StatuePay = "statue_pay",
         BeggarRecruited = "beggar_recruited",
@@ -473,6 +474,11 @@ pub enum Action {
     /// Pays back `share` of the coins Greed knocked out of the holder since the last time, at
     /// most `cap + cap_per_island x island` (COINFALL-PASS-2 V7).
     Repay { share: f64, cap: u32, cap_per_island: u32 },
+    /// A harvest lays `amount` coins by in the kingdom's granary (`blessed` for a blessed
+    /// field), per player, up to `(cap + cap_per_island x island) x players` (V6).
+    Store { amount: u32, blessed: u32, cap: u32, cap_per_island: u32 },
+    /// Drops `share` of the granary at the castle.
+    Release { share: f64 },
     Promote { tools: Vec<Tool>, cap: u32, cap_per: CapPer, divide_by_players: bool },
     EmpowerFarmland { target: FarmTarget },
     OpenScreen { tier: Tier, who: Who, waive_gates: bool },
@@ -1093,7 +1099,7 @@ fn check_seals(cx: &mut Ctx, line: usize, seals: Seals, tier: Tier, tags: &[Tag]
                         cx.err(line, format!("at its top seal this generator pays up to {total} coins a {}; the seal limit is {limit}", cap_per.name()));
                     }
                 }
-                Action::TopUp { .. } | Action::TreeBursts { .. } | Action::StashFill { .. } | Action::Repay { .. } => {
+                Action::TopUp { .. } | Action::TreeBursts { .. } | Action::StashFill { .. } | Action::Repay { .. } | Action::Store { .. } | Action::Release { .. } => {
                     if endless {
                         cx.err(line, "a top-up or a tree burst is whole coins: seals must be a number, not endless");
                     }
@@ -1497,6 +1503,28 @@ fn parse_on_event(cx: &mut Ctx, sec: &Section) -> Option<OnEvent> {
             let cap_per = cx.enum_req(sec, "cap_per", CapPer::parse, CapPer::names());
             Action::StashFill { amount, amount_per_island, grow, else_castle, cap, cap_per: cap_per? }
         }
+        "store" => {
+            cx.check_keys(sec, &keys(&["amount", "blessed", "cap", "cap_per_island"]));
+            let amount = cx.uint_opt(sec, "amount").unwrap_or(0);
+            let blessed = cx.uint_opt(sec, "blessed").unwrap_or(amount);
+            let cap = cx.uint_opt(sec, "cap").unwrap_or(0);
+            if amount == 0 || cap == 0 {
+                cx.err(sec.line, "store: needs amount >= 1 and a cap >= 1");
+            }
+            let cap_per_island = cx.uint_opt(sec, "cap_per_island").unwrap_or(0);
+            if event.is_some_and(|e| e != Event::Harvest) {
+                cx.err(sec.line_of("event"), "store fills at harvest");
+            }
+            Action::Store { amount, blessed, cap, cap_per_island }
+        }
+        "release" => {
+            cx.check_keys(sec, &keys(&["share"]));
+            let share = cx.num_opt(sec, "share").unwrap_or(0.0);
+            if !(share > 0.0 && share <= 1.0) {
+                cx.err(sec.line_of("share"), "release: share must be > 0 and <= 1");
+            }
+            Action::Release { share }
+        }
         "repay" => {
             cx.check_keys(sec, &keys(&["share", "cap", "cap_per_island"]));
             let share = cx.num_opt(sec, "share").unwrap_or(0.0);
@@ -1542,7 +1570,7 @@ fn parse_on_event(cx: &mut Ctx, sec: &Section) -> Option<OnEvent> {
         o => {
             cx.err(
                 sec.line_of("action"),
-                format!("on_event: unknown action '{o}' (known: spawn_currency, top_up, tree_bursts, stash_fill, repay, promote, empower_farmland, open_screen)"),
+                format!("on_event: unknown action '{o}' (known: spawn_currency, top_up, tree_bursts, stash_fill, repay, store, release, promote, empower_farmland, open_screen)"),
             );
             return None;
         }
@@ -1630,8 +1658,8 @@ fn check_scope(cx: &mut Ctx, line: usize, scope: Scope, effects: &[Effect]) {
                 }
             }
             Effect::OnEvent(o) => {
-                if matches!(o.action, Action::TreeBursts { .. }) && !matches!(scope, Scope::Kingdom | Scope::All) {
-                    cx.err(line, "tree_bursts pays every felled tree in the kingdom: scope kingdom");
+                if matches!(o.action, Action::TreeBursts { .. } | Action::Store { .. } | Action::Release { .. }) && !matches!(scope, Scope::Kingdom | Scope::All) {
+                    cx.err(line, "tree_bursts and the granary are the kingdom's: scope kingdom");
                 }
                 let host_action = matches!(o.action, Action::SpawnCurrency { .. } | Action::Promote { .. } | Action::EmpowerFarmland { .. });
                 if host_action && scope == Scope::Personal {

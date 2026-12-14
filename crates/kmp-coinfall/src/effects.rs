@@ -85,6 +85,10 @@ pub enum Reward {
     Stash { grow: u32, else_castle: u32 },
     /// Back `share` of the coins knocked out of the monarch, at most `amount`.
     Repay { share: f64 },
+    /// Into the granary: `amount` a harvest (`blessed` for a blessed field), up to `cap`.
+    Store { blessed: u32, cap: u32 },
+    /// `share` of the granary at the castle.
+    Release { share: f64 },
 }
 
 /// A monarch's saddlebag stash from the writs that act for them (COINFALL-PASS-2 V4).
@@ -141,7 +145,7 @@ pub struct Payout {
 }
 
 /// Events the loader raises.
-pub const EVENTS: [Event; 10] = [
+pub const EVENTS: [Event; 11] = [
     Event::DayStart,
     Event::Dusk,
     Event::RedMoonStart,
@@ -152,6 +156,7 @@ pub const EVENTS: [Event; 10] = [
     Event::PortalCrumble,
     Event::Land,
     Event::TreeFelled,
+    Event::Harvest,
 ];
 
 /// World counts for `per`: `players` is counted here, the others are read by the loader.
@@ -192,7 +197,7 @@ pub fn playable(c: &Card) -> Result<(), &'static str> {
                             return Err("world count not readable");
                         }
                     }
-                    Action::EmpowerFarmland { .. } | Action::TopUp { .. } | Action::TreeBursts { .. } | Action::StashFill { .. } | Action::Repay { .. } => {}
+                    Action::EmpowerFarmland { .. } | Action::TopUp { .. } | Action::TreeBursts { .. } | Action::StashFill { .. } | Action::Repay { .. } | Action::Store { .. } | Action::Release { .. } => {}
                     Action::Promote { .. } => return Err("promoting a recruit is not wired"),
                     Action::OpenScreen { .. } => return Err("bonus screens come with Greedmarks"),
                 }
@@ -438,6 +443,12 @@ pub fn payouts(r: &Reign, p: usize, event: Event) -> Vec<Payout> {
                     (Reward::Stash { grow: *grow, else_castle: *else_castle }, each as f64, None, Some((*cap, *cap_per)))
                 }
                 Action::Repay { share, cap, cap_per_island } => (Reward::Repay { share: *share }, (cap + cap_per_island * island) as f64, None, None),
+                // The granary is the kingdom's: once in all, sized for the crew (critique C11).
+                Action::Store { .. } | Action::Release { .. } if !first => continue,
+                Action::Store { amount, blessed, cap, cap_per_island } => {
+                    (Reward::Store { blessed: blessed * crew, cap: (cap + cap_per_island * island) * crew }, (amount * crew) as f64, None, None)
+                }
+                Action::Release { share } => (Reward::Release { share: *share }, 0.0, None, None),
                 Action::EmpowerFarmland { .. } if holder == Owner::Crew && !first => continue,
                 Action::EmpowerFarmland { target } => (Reward::Empower(*target), 1.0, None, None),
                 _ => continue,
@@ -593,8 +604,11 @@ mod tests {
         // Pauper's Dawn at seal 2 on island 1: up to 12 + 3, only when broke (10), 4 an island.
         let alms = p.iter().find(|x| x.key == "dawn_alms#0").unwrap();
         assert_eq!((alms.reward, alms.cap, alms.cap_events), (Reward::TopUp { to: 15, at_most: Some(10) }, Some((4, CapPer::Island)), true));
-        let barn = p.iter().find(|x| x.key == "tithe_barn#0").unwrap();
-        assert_eq!(barn.per, Some(("working_farmlands".to_string(), 2)));
+        // The granary (pass 2 V6): a winter dawn opens a quarter; harvests fill it.
+        let barn = p.iter().find(|x| x.key == "tithe_barn#4").unwrap();
+        assert!(barn.winter_only && barn.reward == Reward::Release { share: 0.25 });
+        let store = payouts(&r, 0, Event::Harvest);
+        assert_eq!((store[0].reward, store[0].amount), (Reward::Store { blessed: 3, cap: 30 }, 1.0));
         assert!(p.iter().any(|x| x.reward == Reward::Empower(FarmTarget::Nearest)));
         assert!(payouts(&r, 0, Event::Dusk).is_empty());
     }
@@ -644,8 +658,9 @@ mod tests {
         }
         r.unseat(0);
         let at = |e: Event| (1..3).map(|p| payouts(&r, p, e)).collect::<Vec<_>>();
-        let barn = at(Event::DayStart);
-        assert_eq!((barn[0].len(), barn[1].len()), (1, 1));
+        let barn = at(Event::Harvest);
+        assert_eq!((barn[0].len(), barn[1].len()), (1, 0), "the granary is the kingdom's: once");
+        assert_eq!(barn[0][0].reward, Reward::Store { blessed: 6, cap: 60 }, "sized for 2 players");
         let feast = at(Event::SeasonAutumn);
         assert_eq!((feast[0].len(), feast[1].len()), (1, 0), "every field is blessed once");
         let portal = at(Event::PortalCrumble);

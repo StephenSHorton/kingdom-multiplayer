@@ -1,4 +1,4 @@
-# Coinfall writ #14 (docs/design/AUGMENTS.md §3). Our own name and text.
+# Coinfall writ #14 (docs/design/COINFALL-PASS-2.md §3.1, rewritten as the Granary). Our own name and text.
 [card]
 id = "tithe_barn"
 number = 14
@@ -6,21 +6,46 @@ name = "Tithe Barn"
 tier = "crown"
 scope = "kingdom"
 banner = "sheaf"
-text = "Fields pay the crown at dawn."
+text = "Every harvest lays a coin by in the granary; it opens in hard times."
 set = "launch"
 gate = "sheaf>=3 or statue:farmer"
-# Crown 10 + Tithe 5 (AUGMENTS §2.7).
 power_weight = 15
 
-# 1 coin by each monarch per 2 working fields, at most 6 a day per player.
+# Host: each harvest stores a coin per player (a blessed field 3), up to (20 + 10 per island)
+# per player (critique C11). The field still pays its own coins.
 [effect_1]
 verb = "on_event"
-event = "day_start"
-action = "spawn_currency"
-currency = "coin"
+event = "harvest"
+action = "store"
 amount = 1
-per = "working_farmlands"
-per_divisor = 2
-cap = 6
-cap_per = "day"
-cap_per_player = true
+blessed = 3
+cap = 20
+cap_per_island = 10
+
+# It opens at the castle in the scarce windows: half the morning after a blood moon,
+[effect_2]
+verb = "on_event"
+event = "red_moon_clear"
+action = "release"
+share = 0.5
+
+# all of it at a landing (the only coins that cross the sea),
+[effect_3]
+verb = "on_event"
+event = "land"
+action = "release"
+share = 1.0
+
+# and a quarter at the first snow and on each winter dawn.
+[effect_4]
+verb = "on_event"
+event = "season_winter"
+action = "release"
+share = 0.25
+
+[effect_5]
+verb = "on_event"
+event = "day_start"
+condition = "winter"
+action = "release"
+share = 0.25

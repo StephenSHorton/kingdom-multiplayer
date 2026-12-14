@@ -243,7 +243,41 @@ unsafe extern "C-unwind" fn h_tree(this: Ptr, worker: Ptr, mi: *const c_void) ->
 }
 
 pub unsafe fn install(rt: &Runtime) -> Result<(), String> {
+    if let Err(e) = game::hook(rt, "Farmland", "DropCoins", 0, h_harvest as *const () as usize, &T_HARVEST) {
+        warn!("coinfall: the granary sees no harvests in this build: {e}");
+    }
     game::hook(rt, "WorkableTree", "OnJobFinish", 1, h_tree as *const () as usize, &T_TREE)
+}
+
+// ------------------------------------------------------------------ harvests (V6)
+
+static T_HARVEST: AtomicUsize = AtomicUsize::new(0);
+type DropFn = unsafe extern "C-unwind" fn(Ptr, *const c_void) -> Ptr;
+/// Harvests since the last poll: whether each field was blessed.
+static HARVESTS: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+pub static C_HARVESTS: AtomicU64 = AtomicU64::new(0);
+
+/// `Farmland.DropCoins()`: a field's harvest starts dropping its coins (host).
+unsafe extern "C-unwind" fn h_harvest(this: Ptr, mi: *const c_void) -> Ptr {
+    let blessed = catch_unwind(AssertUnwindSafe(|| {
+        let sh = crate::shared()?;
+        if !host(&sh.rt) {
+            return None;
+        }
+        Some(crate::coop::get_bool(&sh.rt, this, "isEmpowered").unwrap_or(false))
+    }))
+    .ok()
+    .flatten();
+    let r = std::mem::transmute::<usize, DropFn>(T_HARVEST.load(Ordering::Acquire))(this, mi);
+    if let Some(b) = blessed {
+        C_HARVESTS.fetch_add(1, Ordering::Relaxed);
+        lock(&HARVESTS).push(b);
+    }
+    r
+}
+
+pub fn take_harvests() -> Vec<bool> {
+    std::mem::take(&mut *lock(&HARVESTS))
 }
 
 /// The extra bursts for one felled tree. `gem_ok` says whether the day's gem cap has room;
@@ -275,5 +309,6 @@ pub fn state() -> Json {
     Json::obj()
         .with("trees", Json::obj().with("felled", C_FELLED.load(Ordering::Relaxed)).with("extra_coins", C_TREE_COINS.load(Ordering::Relaxed)).with("gems", C_TREE_GEMS.load(Ordering::Relaxed)).with("bursts", p.bursts).with("min_each", p.min_each).with("gem_chance", p.gem_chance).with("gem_cap", p.gem_cap).with("last", lock(&LAST_TREE).clone()))
         .with("queued_coins", C_QUEUED.load(Ordering::Relaxed))
+        .with("harvests", C_HARVESTS.load(Ordering::Relaxed))
         .with("dusk_purses", Json::Arr(lock(&DUSK).iter().map(|(s, p)| Json::obj().with("seat", *s).with("coins", *p)).collect()))
 }
