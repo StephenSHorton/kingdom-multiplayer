@@ -1219,7 +1219,7 @@ Built from COINFALL-COOP-CARDS.md on the critique's amendments (§9). The build 
 - **run-1797217632:**
   - Step 0 without the Common Purse: after a hit by day the client's stash stood still for 5 s, then refilled.
   - Strongbox for the client: hits on an empty purse took 5 stash coins each (40, 35, 30, 25), and the coins left were the same on both machines. With coins in the purse, or an empty stash, no armour was spent.
-  - Lead Rein: two tosses charged nothing; a paid 3 and a paid 1 were charged 3 and 1.
+  - Lead Rein: a paid 3 and a paid 1 were charged 3 and 1. Two tosses charged nothing, but the host's bag was overfull and spilling then, which also stops a charge, so the toss rule itself is not proven live.
   - No build was seen although a scaffold stood at x -42. That is the Raise the Roof bug above.
 - **run-1797218735**, with that fix:
   - Raise the Roof: the host paid a wall at x 129, the client signalled, and the wall stood at level 1 on both machines within 3.5 s.
