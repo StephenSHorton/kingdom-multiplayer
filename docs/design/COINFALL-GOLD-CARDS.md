@@ -391,14 +391,13 @@ Build in this order; each step lands alone: **A** Royal Angler, **B** the marker
 - `gold::the_flag_keeps_clear_of_portals_and_walls`
 - `gold::a_sapling_bears_2_4_7_10_and_14_outside`
 - `gold::a_deer_pays_once_and_four_coins_whatever_fat_game_says`
-- counts: `pack_tests::launch_pack_validates` (cards +4, launch +4, Sheaf +2, Kin +2, personal +2, capped +1, unique +3) and `pack_tests::launch_pack_keeps_growing_for_30_islands`
+- counts: `pack_tests::launch_pack_validates` (cards +4, launch +4, Sheaf +2, Kin +2, personal +2, capped +1, unique +3), `pack_tests::launch_pack_keeps_growing_for_30_islands`, and `effects`' `the_in_game_pool_never_runs_dry` (`LIVE_POOL` is 78 today, +4; the Ragged Riders branch changes it too)
 
 `kmp-loader`:
 - `net::a_line_and_a_mark_survive_the_wire`, `net::a_line_out_of_range_is_refused`
 - `fishing::a_nudge_of_the_stick_right_after_the_press_is_ignored`
 - `fishing::fish_and_pulls_go_by_name_not_by_seat`
 - `save::marks_survive_the_sidecar_and_an_old_file_has_none`
-- `effects::the_in_game_pool_never_runs_dry` (`LIVE_POOL` is 78 today, +4)
 
 ### 6.3 One short live run (rig, two copies, rig saves, sound off)
 Before step A's art, one read-only pass answers reads 1, 2 and 6. After D, one run:
