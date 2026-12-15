@@ -101,7 +101,7 @@ The average rises to 2.35 and stops there, all of it from rare catches. The ordi
 
 ### 2.5 The fish: what stops a farmer
 - The water holds **9 fish** for each angler. Each pull takes one.
-- **3 come back each dawn**, up to 9. With two or more monarchs holding this writ, **2 each**.
+- **3 come back each dawn**, up to 9. With two or more monarchs in the game holding this writ, **2 each** (a writ on the bench does not count). A friend who drafts it costs you a fish a day and brings their own water and, sitting beside you, better odds.
 - A fresh writ starts with 9.
 - The rod never starts again by itself after the fish are gone.
 
@@ -129,13 +129,14 @@ Exact sums from the tables, checked with 300,000 simulated sessions (16.32 again
 
 | | Coins a day | Sheet %, islands 1 / 3 / 5 |
 |---|---|---|
-| Ceiling, seal 1: a full sitting every third day | 5.4 | 39 / 24 / 19 |
-| Ceiling, seal 2 | 6.3 | 46 / 28 / 22 |
-| Ceiling, seal 2 with company | 6.7 | 48 / 30 / 23 |
+| A full sitting every third day, seal 1 | 5.4 | 39 / 24 / 19 |
+| **Ceiling, seal 1:** 9 fish before a dawn and its 3 after, every fourth day | **5.8** | **42 / 26 / 20** |
+| Ceiling, seal 2 | 6.5 | 47 / 29 / 23 |
+| Ceiling, seal 2 with company | 6.8 | 49 / 30 / 24 |
 | Typical, seal 1: two sittings in three [guess] | 3.6 | 26 / 16 / 13 |
 | 3 pulls every day, seal 1 | 3.2 | 23 / 14 / 11 |
 
-Resting the water three days is the best plan; four or more wastes fish (4.1 a day).
+Fish that arrive at dawn join a row already running, so sitting through a dawn is the best plan by a little. Let the water rest longer and fish are wasted (9 fish every fourth day: 4.1 a day).
 
 **A player who casts once and never moves:** 9 pulls, 16.3 coins on average in 90 s, then nothing until they press again. Standing there all day earns no more.
 
@@ -143,16 +144,16 @@ Resting the water three days is the best plan; four or more wastes fish (4.1 a d
 
 | Crew | One angler | Everyone angles | Everyone, sitting together (company) | The first draft, everyone |
 |---|---|---|---|---|
-| 1 | 55 / 34 / 27 | 55 / 34 / 27 | – | 73 / 44 / 35 |
-| 2 | 39 / 24 / 19 | 52 / 32 / 25 | 57 / 34 / 27 | 103 / 63 / 49 |
-| 4 | 28 / 17 / 13 | 74 / 45 / 35 | 80 / 49 / 38 | 145 / 88 / 70 |
-| 8 | 20 / 12 / 9 | 104 / 64 / 50 | 113 / 69 / 54 | 205 / 125 / 99 |
+| 1 | 59 / 36 / 29 | 59 / 36 / 29 | – | 73 / 44 / 35 |
+| 2 | 42 / 26 / 20 | 54 / 33 / 26 | 58 / 35 / 28 | 103 / 63 / 49 |
+| 4 | 30 / 18 / 14 | 76 / 46 / 37 | 82 / 50 / 39 | 145 / 88 / 70 |
+| 8 | 21 / 13 / 10 | 107 / 66 / 52 | 115 / 70 / 55 | 205 / 125 / 99 |
 
-Highest seals, four anglers: 86 / 52 / 41, with company 91 / 56 / 44. Four anglers each taking one full sitting on the same day land 65 coins between them (seal 2: 76); 95% of such days stay at or under 101 and 99% at or under 120 (seal 2: 117 and 139); someone lands a bag on 64% of them (seal 2: 76%). It takes a Gem pick from each of the four.
+Highest seals, four anglers: 87 / 53 / 42, with company 92 / 56 / 44. Four anglers each taking one full sitting on the same day land 65 coins between them (seal 2: 76); 95% of such days stay at or under 101 and 99% at or under 120 (seal 2: 117 and 139); someone lands a bag on 64% of them (seal 2: 76%). It takes a Gem pick from each of the four.
 
 **Is it ever the best way to earn?** While the fish last, yes: about 11 coins a minute, against 3-4 for the model's whole island 1 economy (a day is about 4 minutes [web]). But it lasts 90 s every third day, and that other income keeps arriving meanwhile. A harvest, the merchant or a chest beats a pull on the spot. It matters most when you are broke and fades as the realm grows, because it does not scale with the island.
 
-**Tier.** The ceiling is above a Copper's 5-15% and near Moneylender's Favour (up to 34%), so Gem. **If it is too rich, lower the fish a dawn (3 to 2), never the bag.** At 2 a dawn the ceiling is 26 / 16 / 13.
+**Tier.** The ceiling is above a Copper's 5-15% and near Moneylender's Favour (up to 34%), so Gem. **If it is too rich, lower the fish a dawn (3 to 2), never the bag.** At 2 a dawn the ceiling is 27 / 16 / 13.
 
 ### 2.7 A full purse
 - Catches go through `economy::queue` [built]: at most 12 coins at once, so a bag falls as 12 and then 8, half a second later.
@@ -183,14 +184,15 @@ Highest seals, four anglers: 86 / 52 / 41, with company 91 / 56 / 44. Four angle
 **The order in `crew::resolve`** [built, one table]. New rows in bold:
 1. **A line of yours is out: put it away.** Always first, so the second press never opens a rook or a roof.
 2. Shake off followers. 3. Raise the Roof. 4. Rook Post. 5. Hitch.
-6. **Standing still: cast.**
+6. **Holding Royal Angler and standing still: cast.**
 7. Walk home (riding, outside, alone). 8. Nothing.
 
 - **A swallowed press, found in the built code:** Rook Post is chosen at any perch even when the day's sends are used up, and then only logs a refusal. With Rook Post at seal 2 every wall is a perch, so an angler could never cast there. Fix: `at.perch` is false when no send is left today or the gap between sends runs. While a send is left, the rook wins; step 3 u away to fish.
+- **Hitch does not get in the way of fishing together:** it needs a leader who walked within the last second, 2 u or less ahead of you [built]. A friend sitting beside you is no leader.
 - **Walk Home:** someone who stands still outside, alone, with both writs, casts. Ride and press to walk home. That is already how people use it.
 - **The rear.** The owner rears at the press, before the host answers [built]. An angler who stands still skips the rear, full stop. No second answer is needed: the cast, the rook or the roof is the answer.
 - **L3 is the click of the movement stick**, so the press itself can nudge the stick. Movement is ignored for **0.4 s after the press**, and "standing still" means moved at most 0.5 u in the last second. Live read 2.
-- `input::own_dir_held_ms` is fed for the local monarch on every poll (`input::fed` in `mod.rs`) [built]. While a draft holds the input it does not count directions, which is what lets the line stay out [inferred].
+- The owner's own direction is read by `input::own_dir_held_ms`, the same reading that lets go of the rein [built]. While a draft holds the keys the owner's stop rule is off (`input::held_by_draft`), so steering a draft never puts the rod away.
 
 ### 2.10 Co-op and authority
 - **The host decides.** Holder, standing still, place, fish, row, dice and coins all live on the host.
@@ -316,6 +318,7 @@ Coins are per player and day over an 18-day island. The percentages are sheet %,
 | Risks | Pooled deer come back as the same object: forget "paid" when a deer is switched off. The daily cap holds either way. The state that makes a deer follow a monarch (some steeds attract deer) only makes one pin easy |
 
 ### 3.4 Next, not in the first batch
+The full write-ups (looks, hooks, edge cases) are in this file at commit `5fc72e6`. Copy a card back from there when its turn comes, and recheck it against §8.
 
 | Card | Rule in short | Coins a day, islands 1 / 3 / 5 | Why it waits |
 |---|---|---|---|
@@ -344,7 +347,7 @@ A thing of ours at a place: `{id, kind, x, stage, ends_day, seats}`. The host ke
 
 **All four held, typical use:** 10.1 / 11.0 / 11.9 coins a day for a player who holds them all, sheet 73 / 48 / 41%. For a crew of two (one angler, one planter) that is 103 / 71 / 62 crew %. **So the batch can double a pair's island 1 income on the model.** It takes four picks, two of them Gems, so a crew holds them all only for the end of island 1 at best. Still the first thing to check on real runs. Knobs, in order: the fish (3 a dawn to 2), the Map (every third dawn to every fourth), the Sapling's last step.
 
-AUGMENTS limits sealed coin generators to 12 a day and 30 an island. Pass 2's coin cards already pass the second, and so do these.
+**These break an older rule.** AUGMENTS §2.5 limits a sealed coin generator to 12 coins a day and 30 an island per monarch. Royal Angler can bring up to 105 an island (seal 2: 117) and 49 in one lucky sitting; Torn Map up to 60 to 108. The rule was written for writs that pay for nothing. Pass 2's coin writs (Golden Grove, Moneylender's Favour) already left it behind, and the card check does not enforce it on the `crew` verb. Amend the AUGMENTS line with step A: it covers `payout` writs, and coin cards you play for are held to this doc's shares.
 
 ---
 
@@ -356,7 +359,7 @@ Build in this order; each step lands alone: **A** Royal Angler, **B** the marker
 
 | File | A: Royal Angler | B, C, D |
 |---|---|---|
-| `mods/coinfall/cards/*.toml` | `royal_angler.toml`: gem, personal, sheaf, seals 2, launch, `verb = "crew"`, `kind = "royal_angler"`. The verb takes a personal solo card: only the Kin Banner demands `multiplayer_only` [built] | `torn_map.toml`, `penny_sapling.toml`, `beaters.toml`, the same verb |
+| `mods/coinfall/cards/*.toml` | `royal_angler.toml`: gem, personal, sheaf, seals 2, launch, `verb = "crew"`, `kind = "royal_angler"`. The verb takes a personal card that also works solo: only the Kin Banner demands `multiplayer_only`, and `crew::plan` reads a seat's own writs [built] | `torn_map.toml`, `penny_sapling.toml`, `beaters.toml`, the same verb |
 | `crates/kmp-coinfall/src/card.rs` | `CrewKind::RoyalAngler` | `TornMap`, `PennySapling`, `Beaters` |
 | `crates/kmp-coinfall/src/fishing.rs` (new, pure) | `SHOAL = 9`, `REGROW = [3, 2]`, the ladder, `opens(seals, company)`, `table(row, …)`, `roll(table, u)`, `pull_seed(key, reign, name, n)`, `regrow(missing, days, anglers)`, a `Line` with times passed in: out, bite, catch, pause, quiet | – |
 | `crates/kmp-coinfall/src/gold.rs` (new, pure) | – | who sees which mark, both-held timer, flag placement against walls and portals; growth steps; deer pinned, cap by crew size |
@@ -432,7 +435,7 @@ A real pad in hand (L3) stays for Stephen, with the other pad checks in STATUS.
 ## 7. Open for Stephen
 Each runs on the recommendation unless he says otherwise.
 1. **The fish run out: 9 pulls (about 90 s), then 3 come back each dawn. Is that enough sitting?** [Yes. It lets one sitting run long enough for the rare catches, without making fishing the whole economy. The alternative is more fish, with a smaller bag.]
-2. **Only the player who drafts the card can fish, or the whole crew?** [Only the one who drafts it. If one pick let four players fish, it could come close to a whole crew's early income. A crewmate sitting next to them helps instead.]
+2. **A pair holding all four cards could roughly double its early income, on our guessed income model. Build all four, or tone them down first?** [Build them as written and play. It takes four picks, so it comes late on island 1 and fades after. If it is too much, fish come back slower first; the bag of 20 stays.]
 3. **Should that crewmate help the odds (rare catches open one pull sooner)?** [Yes. It gives two friends a reason to sit by the water, and it adds chances, not coins per catch.]
 
 ---
@@ -442,10 +445,10 @@ Each runs on the recommendation unless he says otherwise.
 | Id | Change | Why |
 |---|---|---|
 | G1 | **No empty pulls.** Weed (0 coins, 30%) and the double coin (5%) are gone; an ordinary pull is always one coin. | "When you pull the rod out of the water a coin comes out." A pull that pays nothing broke that. It was an open question; his words answer it. |
-| G2 | **6 bites a day became 9 fish that regrow 3 a dawn.** | With 6 bites only pulls 5 and 6 could land the bag: 5.9% on a perfect day, 1 in 17, and 0% for someone who makes three casts. The row hardly mattered. Now a row runs 9 pulls and five of them can land it: 22.6% a sitting. The ceiling fell from 7.1 to 5.4 coins a day (51 to 39% on island 1). |
+| G2 | **6 bites a day became 9 fish that regrow 3 a dawn.** | With 6 bites only pulls 5 and 6 could land the bag: 5.9% on a perfect day, 1 in 17, and 0% for someone who makes three casts. The row hardly mattered. Now a row runs 9 pulls and five of them can land it: 22.6% a sitting. The ceiling fell from 7.1 to 5.8 coins a day (51 to 42% on island 1). |
 | G3 | Purse chance 3% to 5%. Boot and Pike unchanged. | A real hope, see G2. The old figures were recomputed and were right: 7.1 and 8.1 a day. |
 | G4 | Seal 2 opens everything **two** pulls sooner, not one. | One pull sooner is worth 8% more coins here, too little for a second Gem pick. Now +17%, and a short stop can land the bag. |
-| G5 | Two or more anglers: 2 fish a dawn each. | Four anglers at the old cap made 145% of the modelled income of a four-player crew on island 1. Now 74%. |
+| G5 | Two or more anglers: 2 fish a dawn each. | Four anglers at the old cap made 145% of the modelled income of a four-player crew on island 1. Now 76%. |
 | G6 | **The yardstick is a crew's, not a player's.** Crew % added. | DIFFICULTY-SIM's formula has `√(N/2)`: it is the income of the whole crew at N = 2. Pass 2 copied it as "per player". Pass 2's own table needs the same correction. |
 | G7 | **The dice are fixed per pull**, by name and pull count. | The built `economy::chance` seeds from the clock, and unsaved play is undone by a reload: free re-rolls of a bad sitting. |
 | G8 | The rod goes away first on a second press; Rook Post yields when it has no send left. | The built table would have opened a rook instead of putting the rod away, and swallowed every press at a wall with Rook Post at seal 2. |
