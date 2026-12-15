@@ -170,9 +170,11 @@ unsafe fn seat_of(rt: &Runtime, monarch: Ptr) -> Option<usize> {
     crate::players::players().seen(rt).into_iter().find(|m| m.monarch as Ptr == monarch).map(|m| m.slot as usize)
 }
 
-/// (riders, seals) behind a seat, for the hit.
+/// (riders, seals) behind a seat, for the hit. Nobody while Coinfall stands down with people in the
+/// book (the game's own online co-op, opened with riders aboard): a hit there is the game's alone.
 pub fn behind(seat: usize) -> (u32, u32) {
-    with(|s| if s.key.is_some() { (s.book.aboard(seat), s.seals.get(&seat).copied().unwrap_or(0)) } else { (0, 0) })
+    let acting = super::ACTING.load(Ordering::Acquire);
+    with(|s| if acting && s.key.is_some() { (s.book.aboard(seat), s.seals.get(&seat).copied().unwrap_or(0)) } else { (0, 0) })
 }
 
 /// Greed drags one rider off for good (§4.1, seal 2 and up).
@@ -387,6 +389,13 @@ pub unsafe fn tick(rt: &Runtime, camp: Option<&mut Camp>, facts: Option<game::Fa
             put_down(rt);
         }
         say(c, now);
+    }
+    if !acting {
+        // The last campaign's Hand-Me-Downs must not note down recruits here for a later one.
+        *lock(&PLAN) = None;
+        for h in std::mem::take(&mut *lock(&HIRED)) {
+            free(rt, h);
+        }
     }
     let (want, known) = with(|s| {
         if !acting {
@@ -785,6 +794,26 @@ mod tests {
         assert!(drawn.windows(2).all(|w| w[0] < w[1]), "more riders, more pixels: {drawn:?}");
         assert!(s.pivot.0 > 0 && s.pivot.0 < s.w && s.pivot.1.abs() < 12, "the seat is at the first one's feet: {:?}", s.pivot);
         assert!(sheet("size 2 1\npivot 0 0\nriders 1\na.\n").is_none(), "an unknown colour");
+    }
+
+    /// Opening the game's own online co-op with riders aboard: the book keeps them, and a hit must
+    /// take the player's coins and not a rider nobody sees.
+    #[test]
+    fn a_hit_meets_riders_only_while_coinfall_plays() {
+        let was = super::super::ACTING.load(Ordering::Acquire);
+        with(|s| {
+            *s = State { key: Some("ragged hit".into()), ..State::default() };
+            s.book.sync(&[]);
+            s.book.climb(ME);
+            s.seals.insert(ME, 2);
+        });
+        super::super::ACTING.store(false, Ordering::Release);
+        assert_eq!(behind(ME), (0, 0));
+        super::super::ACTING.store(true, Ordering::Release);
+        assert_eq!(behind(ME), (1, 2));
+        super::super::ACTING.store(was, Ordering::Release);
+        assert_eq!(with(|s| s.book.total()), 1, "still in the book");
+        with(|s| *s = State::default());
     }
 
     /// The sidecar follows the game's save, not the moment it is written.
