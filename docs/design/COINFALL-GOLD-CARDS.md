@@ -147,7 +147,7 @@ Against income, at seal 1:
 |---|---|---|---|---|
 | All six, every single day (the ceiling) | 7.1 | 51% | 31% | 25% |
 | All six on one day in three, three casts on the others [guess] | 4.0 | 29% | 18% | 14% |
-| Three casts a day | 2.4 | 17% | 11% | 8% |
+| Three casts a day | 2.4 | 18% | 11% | 8% |
 
 At seal 2 the ceiling is 59 / 36 / 28%.
 
@@ -450,7 +450,7 @@ Two need a crew, three work alone.
 - **Numbers:** #171-#179. Check that no other branch took them first.
 - **Pool:** the batch moves the launch count and the Banner counts, so `LIVE_POOL` and the `summarize` check change with it.
 - **Writ gems:** none of these makes a gem, so the cap of 4 is untouched.
-- **Tests for §2.4,** in a pure module: every row sums to 100; the ordinary split is the same at every streak; a full day's expected coins are 7.14 at seal 1 and 8.14 at seal 2; a seventh bite never comes.
+- **Tests for §2.4,** in a pure module: every row sums to 100; the ordinary split is the same at every streak; a full day's expected coins are 7.125 at seal 1 and 8.1325 at seal 2; a seventh bite never comes.
 - **Order of overflow stays:** stash or pool, then Press, then the ground or the river.
 
 ## 7. Open for Stephen
