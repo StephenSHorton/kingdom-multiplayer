@@ -4,8 +4,8 @@ Read research/RESEARCH.md and memory note kingdom-multiplayer-project first.
 
 The mod kit is named **Crownkit** (Stephen, 2026-12-12): user-facing text says Crownkit; the repo, the `kmp-` crates, the lobby tag value and the `%LOCALAPPDATA%/kingdom-multiplayer` folder keep their names. Stephen's 12-12 decisions: docs/design/DECISIONS-2026-12-12.md (the 12-11 ones: DECISIONS-2026-12-11.md).
 
-## NEXT SESSION: START HERE (after 0.2.5)
-Released: 0.2.5 (tag v0.2.5), from master. Since then, not released: the vagrant cards (Ragged Riders, Poorhouse, Hand-Me-Downs; last section of this file). The Steam folder on the dev PC still holds 0.1.3 (dll a647d4d7); run `Install.bat` from the 0.2.5 zip before playing with others. Sections further down are history; this list wins where they disagree.
+## NEXT SESSION: START HERE (after 0.2.6)
+Released: 0.2.6 (tag v0.2.6), from master, with the vagrant cards (last section of this file). Next up: the gold writs, designed in `docs/design/COINFALL-GOLD-CARDS.md` (build spec §6, questions for Stephen §7); not built. The Steam folder on the dev PC still holds 0.1.3 (dll a647d4d7); run `Install.bat` from the 0.2.6 zip before playing with others. Sections further down are history; this list wins where they disagree.
 
 **Ask or tell Stephen first**
 - DECISIONS 12-12 items 18-23 (co-op writ questions S1-S6) are recommendations taken without an answer from him; he can change any.
@@ -39,7 +39,7 @@ Released: 0.2.5 (tag v0.2.5), from master. Since then, not released: the vagrant
 - Day caps of Rook Post and Lead Rein go by seat, so a new player in a seat inherits them.
 - Windows Defender deleted one test build as a false positive. The release zips from 0.2.2 on were scanned clean; scan each new one before publishing.
 
-**Website (gh-pages 316ba40) is behind the releases:** it does not mention minimizing a draft (E / R3), the co-op writs, the Kin banner or the signal (Q / L3). Its Coinfall panel still says sprint "puts the draft away until later". Both chain-gun shots are dark; the threat director and loading-screen riders panels have no picture.
+**Website:** gh-pages 253d7be matches 0.2.6. Still wanted: a bright daytime shot of a co-op writ, brighter chain-gun shots, pictures for the threat director and loading-screen riders panels.
 
 **Housekeeping**
 - Branch `hotfix-deferred-join` and worktree `../kmp-hotfix` are fully merged into master; releases come from master now.
