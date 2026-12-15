@@ -497,7 +497,7 @@ The code wins where it disagrees with §2 and §6.
 | ice hole | not drawn | winter not seen |
 
 ### 9.3 Live reads of §6.4
-Runs: run-1797374977 (read only, 0.2.6 as released), run-1797376405 and run-1797377024 (with the card). Greece biome, land 5, days 18-25.
+Runs: run-1797374977 (read only, 0.2.6 as released), run-1797376405, run-1797377024 and run-1797378056 (with the card). Greece biome, land 5, days 18-25.
 
 | # | Answer | Evidence |
 |---|---|---|
@@ -505,7 +505,7 @@ Runs: run-1797374977 (read only, 0.2.6 as released), run-1797376405 and run-1797
 | 2 | **Unseen: no pad on the rig.** The 0.4 s grace stays. `own_dir_held_ms` follows the monarch's own direction, a stick's too [dump] | static |
 | 3 | Not tried: no test command spawns it. Our own splash instead | static |
 | 4 | 20 coins fall within 0.8 u of the monarch. One that stands still picks up 14 or 15 of them in about a second; the rest lie until it rides through them, or a worker takes them | run-1797376405, three purses |
-| 5 | Boat: `Player.isOnBoat`. Cave: `Managers.caveHelper`, `IsPositionInCave(x)`. Crown: `Player.get_hasCrown`. **Crown seen** (a monarch who lost it gets "no water here"); boat and cave could not be staged | run-1797377024, static |
+| 5 | Boat: `Player.isOnBoat`. Cave: `Managers.caveHelper`, `IsPositionInCave(x)`. Crown: `Player.get_hasCrown`. **Crown seen:** after the load Greed emptied the host's purse and knocked its crown off; it got "no water here (no crown)" until it had picked the crown up. Boat and cave could not be staged | run-1797377024, static |
 | 6 | **Yes.** A client's dropped coin shows on the host within 0.05 s with `dropper` "Player 2" and policy 1. `droppedBy` is null everywhere, so read `dropper`. The game keeps the dropper off its own coin for 1.5 s [C#], **less than Penny Sapling's 2 s**. A subject took the coin after about 1.5 s | run-1797374977 |
 | 7 | **Yes.** A monarch standing still never scared a deer, 4 s each at 6, 3.5, 2 and 1 u. Riding, Pegasus made it run at 2 to 3 u; a chariot rode through it unnoticed. `Deer.IsThreat`: not moving = no; a steed with `attractsDeer` = no. Defaults `alertRange` 6, `threatRange` 4 [C#]; the prefab's values were not read. Beaters' 5 u stands | run-1797374977 |
 | 8 | About 10 s an in-game hour, 4 minutes a day | run-1797374977 |
@@ -518,6 +518,8 @@ Runs: run-1797374977 (read only, 0.2.6 as released), run-1797376405 and run-1797
 - **Purse of 20 (2):** by day and by night, on both machines (read 4 for the coins).
 - **Greed hit in mid-cast (3):** line and row gone on both, 3 coins lost.
 - **Draft in mid-cast (4):** the line stayed, the draft's own stick did not end it, the pull paid, closing with the gallop key did not count as riding off.
-- **Reload (5):** the pull after the load had the same number as before it (0.7116, then 0.9808), and brought the same catch.
+- **Reload (5):** the last game save and its sidecar were written together, after the purse. The coin pulled after that save was gone from both; the pull after the load had the same number (0.7116, then 0.9808) and brought the same coin.
+- **A client leaves in mid-cast** (run-1797378056, by day, no hit): its line and the drawing go as soon as the host sees the peer leave. No pull, no coins for the empty monarch.
+- **The host saves and quits in mid-cast:** saved and closed cleanly.
 - **Also:** a dawn gave fish back; a purse at 30 or more stopped the recast; opting out in mid-cast cleared both screens; a client that came back kept its fish and pull count; two anglers side by side.
-- **Not seen:** a real stick or L3 click; winter; other biomes; boat and cave; a boot or a pike in the game (on the sheet only); Common Purse, Rook Post or Lead Rein together with a line (unit tests only); more than two players; a line the host drops because its player left (the seat emptied and no pull followed; the moment was not caught).
+- **Not seen:** a real stick or L3 click; winter; other biomes; boat and cave; a boot or a pike in the game (on the sheet only); Common Purse, Rook Post or Lead Rein together with a line (unit tests only); more than two players; going from one campaign to another in the same session with a line out (it runs the same `stand_down` as opting out, which was seen).

@@ -432,7 +432,8 @@ Co-op writs (COINFALL-COOP-CARDS §11).
 - **`fish`** (host, test only): per player the fish left, pulls made, the row, and `next` (the next pull's number). `{"slot":1,"row":4,"missing":2,"u":0.01}` makes the next pull a purse of 20. Under 0.05 purse, under 0.09 pike, under 0.17 boot, if the row has opened them. A forced row holds only while a line is out or within 5 s of one.
 - **What `coinfall` shows:** `crew.fishing`: `lines` (host), `last` catch, `drawn` (every part on this screen and where); `crew.view.lines` is what the host sent.
 - **Riding off:** `press {"dir":1,"ms":400}` is the owner's own direction (the monarch does not move): the rod goes at once and the host hears `LET`. `move` moves the monarch without a key: only the host's 2 u backstop sees it.
-- **Hit:** client at x -60, cast, then on the host `spawn {"name":"GreedKnight","dx":...}` 2 u from the client. Teleport home after the first hit.
+- **Hit:** client at x -60, cast, then on the host `spawn {"name":"GreedKnight","dx":...}` 2 u from the client. Teleport home after the first hit. For every other check stay inside the walls by day (x -8): Greed's hit ends a line too, and a monarch without a crown cannot cast.
+- **Save and quit:** `call {"class":"Game","method":"ShowMenuIfInGame"}` first, then `menu {"action":"save_quit"}`; the process ends.
 - **Shots:** days differ in light. `set_time` to 10 or 11 h and try the next day until the sky is clear.
 
 ## Mod manager (core, `manager.rs`)
