@@ -55,8 +55,8 @@
       <figcaption>Chain-gun steed vs greed</figcaption>
     </figure>
     <figure>
-      <button class="shot" type="button" data-full="shots/coinfall-draft-day.png" data-w="736" data-h="370" aria-label="Open screenshot: Coinfall: draft a writ">
-        <img src="shots/coinfall-draft-day.png" width="736" height="370" loading="lazy" decoding="async" alt="The Coinfall draft: three writ cards (Winter Stores, Breaker's Share, Short Rein) with Reroll, Gamble, Banish and Skip buttons.">
+      <button class="shot" type="button" data-full="shots/coinfall-draft.png" data-w="736" data-h="370" aria-label="Open screenshot: Coinfall: draft a writ">
+        <img src="shots/coinfall-draft.png" width="736" height="370" loading="lazy" decoding="async" alt="The Coinfall draft: three writ cards (Twin Rings, Plunder Sack, Goldsmith's Press) with Reroll, Gamble, Banish and Skip buttons.">
       </button>
       <figcaption>Coinfall: draft a writ</figcaption>
     </figure>
@@ -117,7 +117,7 @@
 
 <footer class="foot">
   <p><strong>Unofficial fan mod</strong>, not affiliated with Raw Fury, Fury Studios, noio or Coatsink. Needs Kingdom Two Crowns on Steam for Windows. Screenshots are from the game; the scene and logo on this page are our own.</p>
-  <p>Early testing: sailing with three or more players and play over real Steam sessions are not proven yet, and the new steeds are not placed in the world yet.</p>
+  <p>Early testing: sailing with three or more players, Steam sessions of four or more, and this release over Steam are not proven yet, and the new steeds are not placed in the world yet.</p>
   <p>Made with AI (Anthropic's Claude). If the official Kingdom communities don't accept AI-made mods, please don't post it in their spaces.</p>
   <p>Fonts: <a href="fonts/PressStart2P-OFL.txt">Press Start 2P</a> and <a href="fonts/PixelifySans-OFL.txt">Pixelify Sans</a> (SIL Open Font License).</p>
 </footer>
@@ -152,11 +152,21 @@
   <p>The host's settings count. Turn the rules on or off in the Mods screen.</p>
 </template>
 
-<template id="mod-coinfall" data-shot="shots/coinfall-draft-day.png" data-w="736" data-h="370">
+<template id="mod-coinfall" data-shot="shots/coinfall-draft.png" data-w="736" data-h="370">
   <p>Draft writs: upgrades that last for the whole run. On by default for new campaigns; older saves stay vanilla.</p>
   <p>A draft opens at dawn, inside your walls, after a landing, a survived blood moon, a destroyed portal, the first day of winter, or five days without one. One per dawn; the rest wait.</p>
-  <p>Left and right pick a card, hold the pay button to take it, sprint puts the draft away until later. You can also reroll, gamble, banish or skip.</p>
+  <p>Left and right pick a card, hold the pay button to take it. You can also reroll, gamble, banish or skip.</p>
+  <p>Sprint shrinks the draft to a small badge; <kbd>E</kbd> or R3 (right stick click) reopens it by day.</p>
   <p>In co-op everyone drafts their own writs from their own purse, and the crew votes on kingdom writs.</p>
+  <p>Only when you play with others, writs of the <strong>Kin</strong> banner:</p>
+  <ul>
+    <li><strong>Common Purse</strong>: the crew's saddlebags are one.</li>
+    <li><strong>Rook Post</strong>: a rook flies coins to a crewmate.</li>
+    <li><strong>Raise the Roof</strong>: two crowns at a build finish it at once.</li>
+    <li><strong>Lead Rein</strong>: a crewmate's steed leads yours.</li>
+    <li><strong>Two-Crown Siege</strong>: besiege a portal together and it cracks faster.</li>
+  </ul>
+  <p>Signal your crew with <kbd>Q</kbd> or L3 (left stick click).</p>
 </template>
 
 <template id="mod-director">
