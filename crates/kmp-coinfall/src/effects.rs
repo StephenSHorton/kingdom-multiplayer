@@ -559,7 +559,7 @@ mod tests {
     use crate::rules::{Rules, Step};
 
     /// Launch writs the loader honours (COINFALL-PASS-2 §5).
-    const LIVE_POOL: usize = 81;
+    const LIVE_POOL: usize = 82;
 
     fn pool() -> Vec<Card> {
         crate::pack::builtin(&FieldTable::builtin()).cards.into_iter().filter(|c| c.set == SetKind::Launch && playable(c).is_ok()).collect()

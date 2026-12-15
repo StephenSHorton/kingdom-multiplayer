@@ -54,6 +54,7 @@ named_enum!(
         LeadRein = "lead_rein",
         RaggedRiders = "ragged_riders",
         Poorhouse = "poorhouse",
+        RoyalAngler = "royal_angler",
     }
 );
 named_enum!(Tag { Night = "night", Loud = "loud", Crew = "crew", Meta = "meta", Quest = "quest" });
