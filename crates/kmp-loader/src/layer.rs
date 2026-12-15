@@ -493,7 +493,7 @@ unsafe fn rider_renderers(rt: &Runtime, anchor_go: Ptr, ours: Ptr) -> Vec<Ptr> {
 }
 
 /// Material, sorting and facing from the rider; position in whole game px.
-unsafe fn dress(rt: &Runtime, nudge: (i32, i32), steed: Ptr, anchor_go: Ptr, go: Ptr, sr: Ptr, spec: &LayerSpec) {
+pub(crate) unsafe fn dress(rt: &Runtime, nudge: (i32, i32), steed: Ptr, anchor_go: Ptr, go: Ptr, sr: Ptr, behind: bool) {
     let riders = rider_renderers(rt, anchor_go, sr);
     let order = |r: &Ptr| get::<i32>(rt, *r, "get_sortingOrder").unwrap_or(0);
     let top = riders.iter().copied().max_by_key(order);
@@ -507,7 +507,7 @@ unsafe fn dress(rt: &Runtime, nudge: (i32, i32), steed: Ptr, anchor_go: Ptr, go:
     }
     if let Some(r) = top {
         set_i32(rt, sr, "set_sortingLayerID", get::<i32>(rt, r, "get_sortingLayerID").unwrap_or(0));
-        let ord = if spec.sorting == "behind_rider" { body.map(|b| order(&b)).unwrap_or(0) + 1 } else { order(&r) + 1 };
+        let ord = if behind { body.map(|b| order(&b)).unwrap_or(0) + 1 } else { order(&r) + 1 };
         set_i32(rt, sr, "set_sortingOrder", ord);
     }
     let flip = top.and_then(|r| get::<u8>(rt, r, "get_flipX")).unwrap_or(0) != 0;
@@ -521,7 +521,7 @@ unsafe fn dress(rt: &Runtime, nudge: (i32, i32), steed: Ptr, anchor_go: Ptr, go:
     let body_z = body.and_then(wz);
     let want_z = if !rider_z.is_finite() {
         None
-    } else if spec.sorting == "behind_rider" {
+    } else if behind {
         body_z.map(|b| (b + rider_z) / 2.0)
     } else {
         Some(rider_z - Z_STEP)
@@ -600,7 +600,7 @@ unsafe fn tick_one(rt: &Runtime, st: &mut State, now: u64, steed: Ptr, local: bo
     // Material, sorting and offset: on attach, then four times a second (a biome swap or a new
     // rider visual changes them; the facing comes free with the root's scale).
     if a.last_refresh == 0 || now.saturating_sub(a.last_refresh) >= 250 {
-        dress(rt, nudge, steed, anchor_go, go, sr, &spec);
+        dress(rt, nudge, steed, anchor_go, go, sr, spec.sorting == "behind_rider");
         a.last_refresh = now.max(1);
     }
     let gun = st.driven.iter().find(|d| d.0 == steed as usize).and_then(|&(_, n, ms)| spec.seq_index(n).map(|row| (row, key_at(&spec.seqs[row], ms).0)));

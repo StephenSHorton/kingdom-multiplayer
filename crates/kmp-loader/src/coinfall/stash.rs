@@ -33,6 +33,7 @@ use crate::il2cpp::{Ptr, Runtime};
 use crate::json::Json;
 use crate::win::tick_ms;
 use kmp_coinfall::effects::StashPlan;
+use kmp_coinfall::ragged as rules;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -353,6 +354,20 @@ unsafe extern "C-unwind" fn h_fell(this: Ptr, ty: i32, mi: *const c_void) {
 }
 
 static T_HIT: AtomicUsize = AtomicUsize::new(0);
+/// `DamageSource.Stealer`: the game's hit handler goes straight for the crown.
+const STEALER: i32 = 0x400;
+
+/// A hit as it stood before the game's handler ran.
+#[derive(Clone, Copy)]
+struct Seen {
+    seat: Option<usize>,
+    coins: u32,
+    armour: u32,
+    local: bool,
+    who: rules::Hit,
+    riders: u32,
+    crowned: bool,
+}
 type HitFn = unsafe extern "C-unwind" fn(Ptr, i32, Ptr, i32, *const c_void);
 
 /// `Player.OnReceiveDamageHandler(damageMultiplier, damager, source)`: Greed hit a monarch.
@@ -369,23 +384,45 @@ unsafe extern "C-unwind" fn h_hit(this: Ptr, mult: i32, damager: Ptr, source: i3
         let mut armour = 0;
         let crowned = crate::coop::invoke_inst(rt, this, "get_hasCrown", &mut []).ok().and_then(|b| rt.unbox::<u8>(b)) == Some(1);
         let host = !crate::coop::is_client(rt);
-        // Kin Full: the first hit tonight with a crewmate at one's shoulder costs nothing (a purse
-        // with coins only; an empty purse still loses the crown).
-        if let (Some(s), true) = (seat, host && NIGHT.load(Ordering::Acquire) && coins_before > 0) {
-            let mut g = lock(&SEATS);
-            if let Some(e) = g.get_mut(&s).filter(|e| e.shoulder && !e.shoulder_used) {
+        // Who answers: one pure decision (`kmp_coinfall::ragged::hit`), in the order of
+        // COINFALL-PASS-2 §4.1: Kin Full, a rider (Ragged Riders, seal 2 and up), Strongbox from
+        // the stash or the Common Purse, the game. Kin Full and the riders need coins in the purse:
+        // an empty one still loses the crown.
+        let shoulder = seat.is_some_and(|s| host && NIGHT.load(Ordering::Acquire) && lock(&SEATS).get(&s).is_some_and(|e| e.shoulder && !e.shoulder_used));
+        let (riders, seals) = seat.filter(|_| host).map_or((0, 0), super::ragged::behind);
+        // The game takes no coins from a petrified monarch, and a Stealer goes for the crown.
+        let coins_at_stake = riders > 0 && source != STEALER && crate::debug::call_bool(rt, this, "get_IsPetrified") == Some(false);
+        let who = rules::hit(rules::Blow {
+            riders,
+            seals: if coins_at_stake { seals } else { 0 },
+            purse: coins_before > 0,
+            shoulder,
+            armour: coins_before == 0 && crowned,
+            hermit: source != STEALER && super::vagrants::passenger(rt, this).is_some(),
+        });
+        let seen = Seen { seat, coins: coins_before, armour: 0, local, who, riders, crowned };
+        if let (Some(s), rules::Hit::Shouldered) = (seat, who) {
+            if let Some(e) = lock(&SEATS).get_mut(&s) {
                 e.shoulder_used = true;
-                C_SHOULDER.fetch_add(1, Ordering::Relaxed);
-                info!("coinfall: Kin Full: seat {s}'s hit with a crewmate at the shoulder cost nothing");
-                return Some((seat, coins_before, 0, local, true));
             }
+            C_SHOULDER.fetch_add(1, Ordering::Relaxed);
+            info!("coinfall: Kin Full: seat {s}'s hit with a crewmate at the shoulder cost nothing");
+            return Some(seen);
         }
+        if let (Some(s), rules::Hit::RiderTaken) = (seat, who) {
+            if local {
+                LAST_HIT.store(tick_ms(), Ordering::Release);
+            }
+            super::ragged::dragged(s);
+            return Some(seen);
+        }
+        let spend = who == rules::Hit::Armoured;
         if local {
             LAST_HIT.store(tick_ms(), Ordering::Release);
             let p = *lock(&PLAN);
             let pooled = POOLED.load(Ordering::Acquire);
             let have = if pooled { POOL_OWN.load(Ordering::Acquire) } else { coins() };
-            if coins_before == 0 && crowned && p.armour > 0 && have >= p.armour && ARMOUR_USED.load(Ordering::Acquire) < p.armour_hits {
+            if spend && p.armour > 0 && have >= p.armour && ARMOUR_USED.load(Ordering::Acquire) < p.armour_hits {
                 if let Some(w) = wallet_of(rt, this) {
                     if wallet_add(rt, w, 0, p.armour as i32) {
                         if pooled {
@@ -401,7 +438,7 @@ unsafe extern "C-unwind" fn h_hit(this: Ptr, mult: i32, damager: Ptr, source: i3
                     }
                 }
             }
-        } else if let (Some(s), true) = (seat, host && coins_before == 0 && crowned) {
+        } else if let (Some(s), true) = (seat, host && spend) {
             // Another player's monarch, hit here: its armour comes from what it said it holds.
             let mut g = lock(&SEATS);
             if let Some(e) = g.get_mut(&s).filter(|e| e.plan.armour > 0 && e.coins >= e.plan.armour && e.used < e.plan.armour_hits) {
@@ -417,23 +454,27 @@ unsafe extern "C-unwind" fn h_hit(this: Ptr, mult: i32, damager: Ptr, source: i3
                 }
             }
         }
-        Some((seat, coins_before, armour, local, false))
+        Some(Seen { armour, ..seen })
     }))
     .ok()
     .flatten();
-    if before.is_some_and(|b| b.4) {
-        // Shouldered: the game's hit handler does not run.
+    let who = before.map(|b| b.who);
+    if who == Some(rules::Hit::Shouldered) {
+        // The game's hit handler does not run.
         return;
     }
-    let local = before.is_some_and(|b| b.3);
-    if local {
-        IN_HIT.store(true, Ordering::Release);
+    // Nor when Greed took a rider: the purse stays shut. The hit itself is told below.
+    if who != Some(rules::Hit::RiderTaken) {
+        let local = before.is_some_and(|b| b.local);
+        if local {
+            IN_HIT.store(true, Ordering::Release);
+        }
+        std::mem::transmute::<usize, HitFn>(T_HIT.load(Ordering::Acquire))(this, mult, damager, source, mi);
+        if local {
+            IN_HIT.store(false, Ordering::Release);
+        }
     }
-    std::mem::transmute::<usize, HitFn>(T_HIT.load(Ordering::Acquire))(this, mult, damager, source, mi);
-    if local {
-        IN_HIT.store(false, Ordering::Release);
-    }
-    let Some((seat, coins_before, armour, local, _)) = before else { return };
+    let Some(Seen { seat, coins: coins_before, armour, local, who, riders, crowned }) = before else { return };
     let _ = catch_unwind(AssertUnwindSafe(|| {
         let Some(sh) = crate::shared() else { return };
         let after = purse(&sh.rt, this).unwrap_or(coins_before + armour);
@@ -441,6 +482,14 @@ unsafe extern "C-unwind" fn h_hit(this: Ptr, mult: i32, damager: Ptr, source: i3
         // Stash coins spent as armour are not the purse's: only the purse's own go in the ledger.
         let own = lost.saturating_sub(armour);
         C_HITS.fetch_add(1, Ordering::Relaxed);
+        if let (Some(s), true) = (seat, riders > 0) {
+            // Only a hit that took something shakes a rider off (a petrified monarch's takes nothing).
+            let uncrowned = crowned && crate::debug::call_bool(&sh.rt, this, "get_hasCrown") == Some(false);
+            let n = if lost > 0 || uncrowned { rules::fall(who, riders, uncrowned) } else { 0 };
+            if let (true, Some(at)) = (n > 0, crate::debug::position(&sh.rt, this)) {
+                super::ragged::fall(s, n, at);
+            }
+        }
         if let (Some(s), true) = (seat, own > 0 && !crate::coop::is_client(&sh.rt)) {
             *lock(&LEDGER).entry(s).or_default() += own;
         }

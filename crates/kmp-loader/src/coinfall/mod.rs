@@ -37,6 +37,7 @@ mod fields;
 mod game;
 mod input;
 mod net;
+mod ragged;
 mod reopen;
 mod save;
 mod stash;
@@ -671,13 +672,16 @@ fn flush(c: &Camp, why: &str) {
 
 /// Core flusher, right after a game save: also writes state that only the calendar changed.
 fn flush_after_save(why: &str) {
-    if card_power().is_some() {
-        with_live(|l| {
-            if let Some(c) = l.camp.as_ref().filter(|c| c.opted_in) {
+    let on = card_power().is_some();
+    with_live(|l| {
+        if let Some(c) = l.camp.as_mut() {
+            // Riders set down when Coinfall was switched off are in this save: not in the sidecar too.
+            let moved = ragged::persist(&c.key, &mut c.caps);
+            if moved || (on && c.opted_in) {
                 flush(c, why);
             }
-        });
-    }
+        }
+    });
 }
 
 // ------------------------------------------------------------------ portal hook
@@ -1380,6 +1384,7 @@ unsafe fn on_host(rt: &Runtime, l: &mut Live, body: &[u8]) {
         Some(Msg::Pay(c)) => {
             game::put(rt, c.coins, c.gems);
         }
+        Some(Msg::Ragged(v)) => ragged::from_host(v),
         Some(m @ (Msg::PayShown(_) | Msg::Pool(_) | Msg::Crew(_) | Msg::Hit { .. } | Msg::Levy { .. })) => crew::from_host(rt, m),
         _ => nonsense(l, "the host", body),
     }
@@ -1560,6 +1565,7 @@ fn enter(l: &mut Live, key: &str, f: &game::Facts) {
         Ok(None) => info!("coinfall: campaign {key}: not opted in (no sidecar; reign day {})", f.day),
         Err(e) => error!("coinfall: campaign {key}: sidecar unreadable: {e}; staying off for this campaign"),
     }
+    ragged::enter(key, &c.caps);
     l.camp = Some(c);
     l.facts = None;
     l.closed = false;
@@ -1571,6 +1577,7 @@ fn enter(l: &mut Live, key: &str, f: &game::Facts) {
 /// Client: our own campaign is not in play, the host's is. Our screens, our monarch's fields.
 unsafe fn poll_client(rt: &Runtime, l: &mut Live) {
     if l.camp.take().is_some() {
+        ragged::forget();
         stand_down(rt, l, "joining another player's game");
     }
     // The director plans on the host only.
@@ -1664,11 +1671,13 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
     }
     if !settings().enabled {
         say_tie(None, false);
+        ragged::disband(rt);
         return stand_down(rt, l, "[coinfall] enabled = false");
     }
     let Some(cs) = crate::debug::campaign(rt).filter(|_| crate::coop::kingdom(rt).is_some()) else {
         *lock(&TIE) = None;
         l.camp = None;
+        ragged::forget();
         return stand_down(rt, l, "not in a campaign");
     };
     if game::foreign_session(rt) {
@@ -1678,6 +1687,7 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
     let Some(ident) = crate::sidecar::campaign_now(rt, cs) else {
         *lock(&TIE) = None;
         l.camp = None;
+        ragged::forget();
         return stand_down(rt, l, "no campaign identity");
     };
     let Some(f) = game::facts(rt, cs) else { return };
@@ -1688,16 +1698,21 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
     let Some(c) = l.camp.as_mut() else { return };
     say_tie(Some(&c.key), c.opted_in);
     if !c.opted_in {
+        ragged::disband(rt);
         return stand_down(rt, l, "campaign not opted in");
     }
     if f.reign > c.reign_no {
         info!("coinfall: reign {} (was {}): the crown passed on, the writs went with the old monarch", f.reign, c.reign_no);
         // Written with the game's next save or the first dawn. Until then the file still holds
         // the old reign, and a load into the new one comes through here again.
+        let old = std::mem::take(&mut c.caps);
         *c = Camp { opted_in: true, ..new_camp(&ident.key, f.reign) };
+        ragged::new_reign(&old, &mut c.caps);
         l.screen = 0;
     }
-    let moved = c.sync_seats(&net::roster());
+    let roster = net::roster();
+    let moved = c.sync_seats(&roster);
+    ragged::table(c, &roster, f.land);
     for m in &moved {
         info!("coinfall: {m}");
     }
@@ -1775,6 +1790,7 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
             pay(rt, c, &f, Event::RedMoonClear);
         }
         pay(rt, c, &f, Event::DayStart);
+        ragged::dawn(rt, c);
         l.closed = false;
         flush(c, "dawn");
     }
@@ -1822,6 +1838,7 @@ unsafe fn tick(rt: &Runtime) {
     if ACTING.load(Ordering::Acquire) || l.mirror.reign.is_some() {
         crew::tick(rt, l);
     }
+    ragged::tick(rt, l.camp.as_mut(), l.facts, ACTING.load(Ordering::Acquire));
     if ACTING.load(Ordering::Acquire) && !fields::step(rt) && now >= NEXT_SWEEP.load(Ordering::Acquire) {
         NEXT_SWEEP.store(now + SWEEP_MS, Ordering::Release);
         if let (Some(c), Some(f)) = (&l.camp, l.facts) {
@@ -1865,6 +1882,9 @@ impl crate::mods::Mod for CoinfallMod {
         if let Err(e) = crew::install(rt) {
             warn!("coinfall: Rook Post's load is off in this build: {e}");
         }
+        if let Err(e) = ragged::install(rt) {
+            warn!("coinfall: Ragged Riders, Poorhouse and Hand-Me-Downs are incomplete in this build: {e}");
+        }
         game::hook(rt, "Portal", "Crumble", 1, h_crumble as *const () as usize, &T_CRUMBLE)?;
         game::hook(rt, "WorldEatingSerpentPortal", "Crumble", 1, h_crumble_serpent as *const () as usize, &T_CRUMBLE_SERPENT)?;
         crate::sidecar::register_flusher(ID, flush_after_save);
@@ -1885,7 +1905,7 @@ impl crate::mods::Mod for CoinfallMod {
             Command { name: "act", main_thread: true, handler: cmd_act, help: "{do: pick|reroll|banish|gamble|skip, k?}: a choice on this player's front screen without the keys (costs are charged; on a crew screen in co-op pick and skip are votes; a client's goes to the host, see table.answers)" },
             Command { name: "grant", main_thread: true, handler: cmd_grant, help: "{writ, seals?, slot?}: adds seals of a writ to the monarch in slot (default: this one) or the kingdom" },
             Command { name: "press", main_thread: false, handler: cmd_press, help: "{dir?: -1|0|1, pay?, sprint?, ms?, reopen?, signal?, any_focus?}: test only: keys held where Player.Update hands the monarch its input, while a draft is open or the steed is led (Lead Rein: a held direction takes the reins back); reopen = the reopen key/button reads as held for 150 ms through the same edge and focus/play/Mods screen checks as a real press; signal = the crew signal key reads as pressed once through the same checks (cooldown, draft, Mods screen, play), the steed rears and the host resolves it (any_focus: all but the focus check)" },
-            Command { name: "vagrants", main_thread: true, handler: vagrants::cmd, help: "{op?: put|take, x? | dx?, n?, settler?, home?}: every vagrant with its camp and settler flags; test only, on the host: put spawns n at x (settler = waits at the castle, home = runs to the nearest camp), take despawns the n nearest to x" },
+            Command { name: "vagrants", main_thread: true, handler: vagrants::cmd, help: "{op?: put|take|landfall, x? | dx?, n?, settler?, home?}: every vagrant with its camp and settler flags; test only, on the host: put spawns n at x (settler = waits at the castle, home = runs to the nearest camp), take despawns the n nearest to x, landfall brings every rider aboard ashore as after a crossing" },
         ] {
             ctl::register(c);
         }
@@ -2003,6 +2023,7 @@ fn cmd_state(req: &Json) -> Json {
     j.set("economy", economy::state());
     j.set("stash", stash::state());
     j.set("crew", crew::state());
+    j.set("ragged", ragged::state());
     j.set("signal", Json::obj().with("key", reopen::key_name(crew::key_of(&s))).with("pad", crew::pad_of(&s).name()));
     j.set("granary", with_live(|l| l.camp.as_ref().and_then(|c| c.caps.get(GRANARY).map(|e| e.1))));
     if req.bool("fields") == Some(true) {

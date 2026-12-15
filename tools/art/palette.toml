@@ -34,3 +34,24 @@ colours = ["#f76012", "#f99917", "#feea11"]
 # with partial alpha, which packs may not use (binary alpha), so smoke is drawn in opaque greys.
 source = "campfire_00 stones"
 colours = ["#6f6c6a", "#8a8880", "#97948c"]
+
+# The Ragged Riders (ragged_riders.py), read from the game's vagrants in run-1797359829.
+[ramp.rag_cloth]
+source = "beggar_female_idle_0_greece cloth #bea67e #ded8bd over the forge stone's #706253 #9d8970"
+colours = ["#706253", "#9d8970", "#bea67e", "#ded8bd"]
+
+[ramp.rag_grey]
+source = "beggar_idle_0 greys"
+colours = ["#443b31", "#665f58", "#88847f", "#a19d98"]
+
+[ramp.rag_hair]
+source = "beggar_female_idle_0_greece hair"
+colours = ["#390a0c", "#632d20", "#824537"]
+
+[ramp.rag_rust]
+source = "beggar_female_idle_0_greece reds"
+colours = ["#4e1c16", "#8e4f4b", "#bd7362"]
+
+[ramp.rag_skin]
+source = "beggar_female_idle_0_greece skin"
+colours = ["#c49b81", "#f1b997"]

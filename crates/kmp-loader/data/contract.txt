@@ -866,3 +866,29 @@ field  opt Assembly-CSharp.dll - ConstructionBuildingComponent _scaffolding
 method opt Assembly-CSharp.dll - ConstructionBuildingComponent ForceComplete 0
 method opt Assembly-CSharp.dll - ConstructionBuildingComponent SendConstructionCompleteRPC 0
 method opt Assembly-CSharp.dll - ConstructionBuildingComponent get_NeedsMoreWork 0
+
+# --- Coinfall Ragged Riders, Poorhouse, Hand-Me-Downs (coinfall/ragged.rs, vagrants.rs, docs/design/COINFALL-PASS-2.md 4.1)
+field  opt Assembly-CSharp.dll - Beggar settler
+field  opt Assembly-CSharp.dll - Beggar camp
+field  opt Assembly-CSharp.dll - Beggar coin
+field  opt Assembly-CSharp.dll - Beggar _scaredUntil
+field  opt Assembly-CSharp.dll - Beggar _isEating
+field  opt Assembly-CSharp.dll - Beggar _unitController
+method opt Assembly-CSharp.dll - Beggar get_hasFoundBaker 0
+method opt Assembly-CSharp.dll - Beggar ShouldPlayerControl 0
+method opt Assembly-CSharp.dll - Beggar Scare 1
+method opt Assembly-CSharp.dll - Beggar OnDisable 0
+method opt Assembly-CSharp.dll - Holder GetCharacterByTag 1
+method opt Assembly-CSharp.dll - Kingdom GetClosestBeggarCamp 1
+method opt Assembly-CSharp.dll - Pool SpawnGO 7
+method opt Assembly-CSharp.dll - Character Promote 2
+method opt Assembly-CSharp.dll - IslandSaveData Save 3
+method opt Assembly-CSharp.dll - Player PickUpPassenger 2
+method opt Assembly-CSharp.dll - Player get_passenger 0
+method opt Assembly-CSharp.dll - Player get_isRunning 0
+method opt Assembly-CSharp.dll - Player get_IsPetrified 0
+field  opt Assembly-CSharp.dll - Player pickupPassengerSound
+field  opt Assembly-CSharp.dll - Player dumpPassengerSound
+field  opt Assembly-CSharp.dll - Hermit _playerPassengerTo
+method opt Assembly-CSharp.dll - Steed get_Passenger 0
+method opt Assembly-CSharp.dll - AudioEmitter Play 4

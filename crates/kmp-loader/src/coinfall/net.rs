@@ -21,6 +21,7 @@
 //! | 12 | LEVY | host -> one client | give this many coins (Even Keel, Lead Rein) |
 //! | 13 | LEVIED | client -> host | what was really taken for a LEVY |
 //! | 14 | LET | client -> host | a led follower lets go of the rein |
+//! | 15 | RAGGED | host -> every client | riders behind each slot (Ragged Riders), the whole count each time: on a change, when someone comes or goes, and every 5 s |
 //!
 //! Body: `version u8 | kind u8 | JSON`. A body of another version, a cut or oversized one, or one
 //! whose JSON lacks what it needs decodes to None and is ignored as a whole. Who sent a message is
@@ -187,6 +188,8 @@ pub enum Msg {
     Levy { n: u32, coins: u32 },
     Levied { n: u32, taken: u32 },
     Let,
+    /// Riders behind each slot that has any (Ragged Riders), as they are now.
+    Ragged(Vec<(u32, u32)>),
 }
 
 fn num(j: &Json, k: &str) -> Option<u32> {
@@ -275,6 +278,7 @@ pub fn encode(m: &Msg) -> Vec<u8> {
         Msg::Levy { n, coins } => (12, Json::obj().with("n", *n).with("coins", *coins)),
         Msg::Levied { n, taken } => (13, Json::obj().with("n", *n).with("taken", *taken)),
         Msg::Let => (14, Json::obj()),
+        Msg::Ragged(v) => (15, Json::obj().with("aboard", Json::Arr(v.iter().map(|x| seats(&[x.0, x.1])).collect()))),
     };
     let mut v = vec![VERSION, kind];
     v.extend_from_slice(j.dump().as_bytes());
@@ -333,6 +337,22 @@ fn crew_from(j: &Json) -> Option<CrewView> {
         reins: list("reins")?.iter().map(|r| slots(Some(r)).filter(|v| v.len() == 2).map(|v| (v[0], v[1]))).collect::<Option<_>>()?,
         home: slots(j.get("home"))?,
     })
+}
+
+/// Each slot once, within the session's seats, with 1 to 6 riders.
+fn ragged_from(j: &Json) -> Option<Vec<(u32, u32)>> {
+    let Some(Json::Arr(a)) = j.get("aboard") else { return None };
+    let mut v: Vec<(u32, u32)> = Vec::new();
+    for x in a {
+        let Json::Arr(p) = x else { return None };
+        let [Json::Num(s), Json::Num(n)] = p.as_slice() else { return None };
+        let ok = s.fract() == 0.0 && n.fract() == 0.0 && (0.0..crate::nplayer::MAX_PLAYERS as f64).contains(s) && (1.0..=kmp_coinfall::ragged::MAX_RIDERS as f64).contains(n);
+        if !ok || v.iter().any(|o| o.0 == *s as u32) {
+            return None;
+        }
+        v.push((*s as u32, *n as u32));
+    }
+    Some(v)
 }
 
 /// A snapshot whose every owner is a seat of this session, with sane sizes.
@@ -396,6 +416,7 @@ pub fn decode(b: &[u8]) -> Option<Msg> {
         12 => Msg::Levy { n: num(&j, "n")?, coins: num(&j, "coins")? },
         13 => Msg::Levied { n: num(&j, "n")?, taken: num(&j, "taken")? },
         14 => Msg::Let,
+        15 => Msg::Ragged(ragged_from(&j)?),
         _ => return None,
     })
 }
@@ -455,6 +476,8 @@ mod tests {
             Msg::Levy { n: 2, coins: 20 },
             Msg::Levied { n: 2, taken: 19 },
             Msg::Let,
+            Msg::Ragged(vec![(0, 2), (11, 6)]),
+            Msg::Ragged(vec![]),
         ]
     }
 
@@ -491,6 +514,17 @@ mod tests {
         let mut s = OfferMsg::default();
         s.snap.rerolls = vec![(Owner::Player(12), 1)];
         assert_eq!(decode(&encode(&Msg::Offer(s))), None);
+    }
+
+    #[test]
+    fn rider_counts_have_bounds() {
+        let r = |s: &str| decode(&[&[VERSION, 15], format!("{{\"aboard\":{s}}}").as_bytes()].concat());
+        assert_eq!(r("[[1,6]]"), Some(Msg::Ragged(vec![(1, 6)])));
+        for bad in ["[[12,1]]", "[[1,7]]", "[[1,0]]", "[[-1,2]]", "[[1,1.5]]", "[[1,2],[1,3]]", "[[1]]", "[3]", "null"] {
+            assert_eq!(r(bad), None, "{bad}");
+        }
+        let full: Vec<(u32, u32)> = (0..12).map(|s| (s, 6)).collect();
+        assert_eq!(decode(&encode(&Msg::Ragged(full.clone()))), Some(Msg::Ragged(full)), "a full table fits a small message");
     }
 
     /// A client sees every hand, only its own and the crew's screens, and never the RNG.

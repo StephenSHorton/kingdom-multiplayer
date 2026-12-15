@@ -128,7 +128,7 @@ pub unsafe fn passenger(rt: &Runtime, monarch: Ptr) -> Option<Ptr> {
     invoke_inst(rt, monarch, "get_passenger", &mut []).ok().filter(|p| crate::overlay::alive(rt, *p))
 }
 
-/// Test only: `{op?: "put" | "take", x? | dx?, n?, settler?, home?}`.
+/// Test only: `{op?: "put" | "take" | "landfall", x? | dx?, n?, settler?, home?}`.
 pub fn cmd(req: &Json) -> Json {
     let Some(sh) = crate::shared() else { return super::fail("failed", "runtime not up") };
     let rt = &sh.rt;
@@ -161,7 +161,8 @@ pub fn cmd(req: &Json) -> Json {
                     }
                 }
             }
-            _ => return super::fail("bad_args", "op: put | take"),
+            "landfall" => done = super::ragged::landfall(),
+            _ => return super::fail("bad_args", "op: put | take | landfall"),
         }
         Json::obj().with("done", done).with("error", err)
     }

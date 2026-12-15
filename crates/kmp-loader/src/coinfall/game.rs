@@ -9,9 +9,15 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 /// Detours `class.method/argc` through the hook multiplexer. Priority 10: closer to the game than
 /// the co-op layer's links, so their result (the test rig's held pay key) is what we see.
 pub unsafe fn hook(rt: &Runtime, class: &str, method: &str, argc: i32, handler: usize, slot: &'static AtomicUsize) -> Result<(), String> {
-    let p = rt.class(ACS, "", class).and_then(|k| rt.method(k, method, argc)).and_then(|m| rt.method_pointer(m)).filter(|p| rt.in_module(*p)).ok_or(format!("{class}.{method}/{argc} not found"))?;
-    let hk = crate::detour::chain::register(p, crate::detour::chain::Link::wrap(super::ID, 10, handler, slot)).map_err(|e| format!("cannot hook {class}.{method}: {e}"))?;
-    info!("coinfall: hooked {class}.{method} at GameAssembly+0x{:X} (stole {})", p - rt.base, hk.stolen);
+    let m = rt.class(ACS, "", class).and_then(|k| rt.method(k, method, argc)).ok_or(format!("{class}.{method}/{argc} not found"))?;
+    hook_method(rt, m, &format!("{class}.{method}"), handler, slot)
+}
+
+/// [`hook`] for one of several overloads.
+pub unsafe fn hook_method(rt: &Runtime, m: Ptr, name: &str, handler: usize, slot: &'static AtomicUsize) -> Result<(), String> {
+    let p = rt.method_pointer(m).filter(|p| rt.in_module(*p)).ok_or(format!("{name} has no code"))?;
+    let hk = crate::detour::chain::register(p, crate::detour::chain::Link::wrap(super::ID, 10, handler, slot)).map_err(|e| format!("cannot hook {name}: {e}"))?;
+    info!("coinfall: hooked {name} at GameAssembly+0x{:X} (stole {})", p - rt.base, hk.stolen);
     Ok(())
 }
 
