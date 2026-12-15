@@ -52,6 +52,8 @@ named_enum!(
         TwoCrownSiege = "two_crown_siege",
         ChangelingCrowns = "changeling_crowns",
         LeadRein = "lead_rein",
+        RaggedRiders = "ragged_riders",
+        Poorhouse = "poorhouse",
     }
 );
 named_enum!(Tag { Night = "night", Loud = "loud", Crew = "crew", Meta = "meta", Quest = "quest" });
@@ -355,6 +357,8 @@ pub enum GateCond {
     PortalDestroyed,
     /// `season:autumn,winter`: offered only in one of these seasons (COINFALL-PASS-2 C12).
     Season(Vec<Season>),
+    /// `holds:ragged_riders`: a present monarch (or the kingdom) holds that writ.
+    Holds(String),
 }
 
 /// Any one condition opens the gate (`a or b`).
@@ -385,6 +389,12 @@ impl GateCond {
         if p == "portal_destroyed" {
             return Ok(GateCond::PortalDestroyed);
         }
+        if let Some(id) = p.strip_prefix("holds:") {
+            if id.is_empty() || !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+                return Err(format!("bad writ id '{id}' in gate"));
+            }
+            return Ok(GateCond::Holds(id.to_string()));
+        }
         if let Some(list) = p.strip_prefix("season:") {
             let mut v = Vec::new();
             for n in list.split(',') {
@@ -402,7 +412,7 @@ impl GateCond {
             None => (false, p),
         };
         let (b, n) = rest.split_once(">=").ok_or_else(|| {
-            format!("bad gate condition '{p}' (use <banner>>=<n>, personal:<banner>>=<n>, statue:<deity>, season:<a,b>, hermit_housed, portal_destroyed)")
+            format!("bad gate condition '{p}' (use <banner>>=<n>, personal:<banner>>=<n>, statue:<deity>, season:<a,b>, holds:<writ>, hermit_housed, portal_destroyed)")
         })?;
         let banner = Banner::parse(b.trim()).ok_or_else(|| format!("unknown banner '{}' in gate", b.trim()))?;
         let min: u32 = n.trim().parse().map_err(|_| format!("bad count '{}' in gate", n.trim()))?;

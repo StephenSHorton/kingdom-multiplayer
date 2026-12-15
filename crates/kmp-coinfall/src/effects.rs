@@ -7,7 +7,7 @@
 //!
 //! **First playable slice.** [`playable`] says which writs the loader can honour; the others stay
 //! out of the pool in game, because a writ that adds threat and does nothing would be a trap:
-//! Greedmarks (their price is a director event), promotes, blessings and bonus screens. Where a
+//! Greedmarks (their price is a director event), blessings and bonus screens. Where a
 //! threshold or rank bonus of §3.11 needs one of those, this module uses the bonus named beside
 //! it below, so that every point of Banner weight and every spilled seal buys something real.
 
@@ -199,6 +199,8 @@ pub fn playable(c: &Card) -> Result<(), &'static str> {
                     return Err("window events not raised in game");
                 }
             }
+            // Hand-Me-Downs: the loader asks [`recruit_tools`] when a vagrant is hired.
+            Effect::OnEvent(o) if o.event == Event::BeggarRecruited && o.condition.is_none() && !o.once && matches!(o.action, Action::Promote { .. }) => {}
             Effect::OnEvent(o) => {
                 if !EVENTS.contains(&o.event) {
                     return Err("event not raised in game");
@@ -213,7 +215,7 @@ pub fn playable(c: &Card) -> Result<(), &'static str> {
                         }
                     }
                     Action::EmpowerFarmland { .. } | Action::TopUp { .. } | Action::TreeBursts { .. } | Action::StashFill { .. } | Action::Repay { .. } | Action::Store { .. } | Action::Release { .. } => {}
-                    Action::Promote { .. } => return Err("promoting a recruit is not wired"),
+                    Action::Promote { .. } => return Err("only a recruit is given a tool"),
                     Action::OpenScreen { .. } => return Err("bonus screens come with Greedmarks"),
                 }
             }
@@ -222,6 +224,33 @@ pub fn playable(c: &Card) -> Result<(), &'static str> {
         }
     }
     Ok(())
+}
+
+/// Hand-Me-Downs: what a recruit may be handed, how likely, and how many a day in all.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecruitTools {
+    pub key: String,
+    pub tools: Vec<crate::card::Tool>,
+    pub chance: f64,
+    pub cap: u32,
+    pub cap_per: CapPer,
+}
+
+pub fn recruit_tools(r: &Reign) -> Option<RecruitTools> {
+    let n = r.players().max(1) as u32;
+    r.kingdom().iter().find_map(|c| {
+        let card = r.card(*c);
+        card.effects.iter().find_map(|e| match e {
+            Effect::OnEvent(o) if o.event == Event::BeggarRecruited => match &o.action {
+                Action::Promote { tools, cap, cap_per, divide_by_players } => {
+                    let cap = cap * r.seals(Owner::Crew, *c).max(1);
+                    Some(RecruitTools { key: card.id.clone(), tools: tools.clone(), chance: o.chance.unwrap_or(1.0), cap: if *divide_by_players { cap.div_ceil(n) } else { cap }, cap_per: *cap_per })
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+    })
 }
 
 /// Crew writs the loader does not run yet (COINFALL-COOP-CARDS §11 lists why).
@@ -530,7 +559,7 @@ mod tests {
     use crate::rules::{Rules, Step};
 
     /// Launch writs the loader honours (COINFALL-PASS-2 §5).
-    const LIVE_POOL: usize = 78;
+    const LIVE_POOL: usize = 81;
 
     fn pool() -> Vec<Card> {
         crate::pack::builtin(&FieldTable::builtin()).cards.into_iter().filter(|c| c.set == SetKind::Launch && playable(c).is_ok()).collect()
@@ -553,7 +582,7 @@ mod tests {
     #[test]
     fn the_in_game_pool_never_runs_dry() {
         let p = pool();
-        for out in ["greeds_wager", "hand_me_downs", "oath_of_spear_and_shield"] {
+        for out in ["greeds_wager", "kindly_crown", "oath_of_spear_and_shield"] {
             assert!(!p.iter().any(|c| c.id == out), "{out} must stay out");
         }
         assert_eq!(p.len(), LIVE_POOL);
@@ -709,6 +738,28 @@ mod tests {
         let portal = at(Event::PortalCrumble);
         assert!(portal[0].iter().any(|p| p.key == "bounty raised"), "{portal:?}");
         assert!(portal[1].iter().all(|p| p.key == "gem_hound#0"), "{portal:?}");
+    }
+
+    /// Pass 2 V9: the cards of the vagrant build are draftable, and Hand-Me-Downs' numbers.
+    #[test]
+    fn vagrant_writs_are_playable() {
+        let mut r = Reign::new(pool(), 2, Step::Dusk, 3, Rules::default());
+        for id in ["ragged_riders", "poorhouse", "hand_me_downs"] {
+            assert_eq!(playable(r.card(r.index_of(id).unwrap())), Ok(()), "{id}");
+        }
+        assert_eq!(recruit_tools(&r), None);
+        let c = r.index_of("hand_me_downs").unwrap();
+        r.grant(Owner::Player(1), c).unwrap();
+        let t = recruit_tools(&r).unwrap();
+        assert_eq!((t.tools.len(), t.chance, t.cap), (3, 0.3, 2), "3 a day, shared by 2 players, rounded up");
+        r.grant(Owner::Player(1), c).unwrap();
+        assert_eq!(recruit_tools(&r).unwrap().cap, 3, "seal 2: 6 a day for 2 players");
+        let c = r.index_of("ragged_riders").unwrap();
+        for s in 1..=3 {
+            r.grant(Owner::Player(1), c).unwrap();
+            assert_eq!(crate::ragged::capacity(crate::crew::plan(&r, 1)[&crate::card::CrewKind::RaggedRiders]), 2 * s);
+        }
+        assert!(!crate::crew::plan(&r, 0).contains_key(&crate::card::CrewKind::RaggedRiders), "personal");
     }
 
     #[test]

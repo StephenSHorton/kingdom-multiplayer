@@ -1218,7 +1218,8 @@ impl Reign {
                     && !seen.contains(c)
                     && !on.iter().any(|o| self.excludes(*c, *o))
                     && self.offerable(owner, *c)
-                    && (waive || self.gate_met(owner, card))
+                    // Only a Crown's gate is ever waived: a gated Gem filling a bonus screen keeps its own.
+                    && ((waive && card.tier == Tier::Crown) || self.gate_met(owner, card))
             })
             .collect()
     }
@@ -1243,6 +1244,10 @@ impl Reign {
             GateCond::HermitHoused => self.world.hermit_housed,
             GateCond::PortalDestroyed => self.world.portal_destroyed,
             GateCond::Season(v) => self.world.season.is_some_and(|s| v.contains(&s)),
+            GateCond::Holds(id) => {
+                let is = |c: &CardIx| self.cards[*c].id == *id;
+                self.kingdom.iter().any(is) || self.present().into_iter().any(|p| self.hand(p).iter().any(is))
+            }
         })
     }
 
@@ -2112,6 +2117,23 @@ mod tests {
             assert!(s.offers.iter().all(|o| o.card != ib && o.card != id_));
             r.screens.clear();
         }
+    }
+
+    /// Poorhouse's gate (COINFALL-PASS-2 row 144): nobody carries riders and Camp is low, so no
+    /// screen offers it, not even a bonus Crown screen that waives the Crowns' gates.
+    #[test]
+    fn a_held_writ_opens_a_gate() {
+        let mut gem = mk("poor", Tier::Gem, Scope::Kingdom, &[Banner::Camp]);
+        gem.gate = Some(Gate::parse("holds:rag or camp>=3").unwrap());
+        let cards = vec![gem, mk("rag", Tier::Copper, Scope::Personal, &[Banner::Camp]), mk("g", Tier::Gem, Scope::Kingdom, &[Banner::Yew])];
+        let mut r = Reign::new(cards, 3, Step::Dusk, 1, Rules::default());
+        let offered = |r: &Reign, waive: bool| r.candidates(Owner::Crew, Tier::Gem, &[], &BTreeSet::new(), waive);
+        assert_eq!((offered(&r, false), offered(&r, true)), (vec![2], vec![2]));
+        r.grant(Owner::Player(2), 1).unwrap();
+        assert_eq!(offered(&r, false), vec![0, 2], "any monarch's hand opens the crew's screen");
+        r.unseat(2);
+        assert_eq!(offered(&r, false), vec![2], "the holder left with it");
+        assert!(Gate::parse("holds:").is_err() && Gate::parse("holds:A b").is_err());
     }
 
     #[test]

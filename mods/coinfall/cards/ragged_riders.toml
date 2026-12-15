@@ -1,0 +1,18 @@
+# Coinfall writ #143 (docs/design/COINFALL-PASS-2.md §4.1). Our own name and text.
+[card]
+id = "ragged_riders"
+number = 143
+name = "Ragged Riders"
+tier = "copper"
+scope = "personal"
+banner = "camp"
+text = "Walk through a camp and wanderers climb on, in the hermit's seat. They wait at the castle to be hired."
+set = "launch"
+seals = 3
+
+# 2, 4 or 6 riders by seal, in the passenger seat a hermit uses: one or the other, never both.
+# Picked up at a walk, set down at the castle; they still cost their coin. A hit at seal 1 also
+# knocks one off; from seal 2 Greed takes one instead of coins. They never save the crown.
+[effect_1]
+verb = "crew"
+kind = "ragged_riders"

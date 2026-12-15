@@ -1,0 +1,16 @@
+# Coinfall writ #144 (docs/design/COINFALL-PASS-2.md, row 144). Our own name and text.
+[card]
+id = "poorhouse"
+number = 144
+name = "Poorhouse"
+tier = "gem"
+scope = "kingdom"
+banner = "camp"
+text = "Wanderers waiting at the castle earn their keep."
+set = "launch"
+gate = "holds:ragged_riders or camp>=3"
+
+# Each dawn 1 of every 3 vagrants waiting at the castle becomes a peasant for free, 2 at most.
+[effect_1]
+verb = "crew"
+kind = "poorhouse"
