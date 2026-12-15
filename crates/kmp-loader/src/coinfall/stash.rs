@@ -206,6 +206,11 @@ pub fn seat_coins(seat: usize, coins: u32) {
     lock(&SEATS).entry(seat).or_default().said = coins;
 }
 
+/// Host: what a client's own stash holds, as it last said.
+pub fn seat_said(seat: usize) -> u32 {
+    lock(&SEATS).get(&seat).map_or(0, |s| s.said)
+}
+
 /// Host: another player sits at this seat now (or nobody): what the last one said is not theirs.
 pub fn forget_seat(seat: usize) {
     lock(&SEATS).remove(&seat);

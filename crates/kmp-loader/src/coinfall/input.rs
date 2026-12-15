@@ -42,6 +42,8 @@ static STEER_DIR: AtomicI32 = AtomicI32::new(0);
 /// The player's own direction last frame, and since when it is held (0 = not held).
 static RAW_DIR: AtomicI32 = AtomicI32::new(0);
 static RAW_SINCE: AtomicU64 = AtomicU64::new(0);
+/// The player's own gallop key last frame.
+static RAW_GALLOP: AtomicBool = AtomicBool::new(false);
 pub static C_STEERED: AtomicU64 = AtomicU64::new(0);
 
 pub fn steer(monarch: Option<Ptr>, dir: i32) {
@@ -62,6 +64,11 @@ pub fn own_dir_held_ms() -> u64 {
 /// The last direction the player gave, steered or not.
 pub fn own_dir() -> i32 {
     RAW_DIR.load(Ordering::Acquire)
+}
+
+/// Whether the player holds their own gallop key (Royal Angler: riding off).
+pub fn own_gallop() -> bool {
+    RAW_GALLOP.load(Ordering::Acquire)
 }
 
 /// Test rig: keys pressed at this same point of the input path until a time.
@@ -100,6 +107,7 @@ unsafe extern "C-unwind" fn h_action(this: Ptr, dir: i32, start: u8, stop: u8, k
                 return next(this, d, 0, (d == 0) as u8, 0, 0, mi);
             }
         } else if FED.load(Ordering::Relaxed) == this as usize {
+            RAW_GALLOP.store(pressed().map_or(key != 0, |p| p.sprint), Ordering::Release);
             let own = pressed().map_or(dir, |p| p.dir).signum();
             if RAW_DIR.swap(own, Ordering::AcqRel) != own || own == 0 {
                 RAW_SINCE.store(if own == 0 { 0 } else { tick_ms() }, Ordering::Release);

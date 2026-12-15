@@ -14,13 +14,13 @@
 //! |---|---|---|---|
 //! | 6 | STASH | client -> host | its stash's coins and room, and coins it caught into the Common Purse since the last (`put`) |
 //! | 7 | POOL | host -> one client | the Common Purse: coins, size, room to catch into, this player's own balance |
-//! | 8 | CREW | host -> every client | what every screen draws: the open alarm, rooks perched and in flight, the siege and the roof at a build, the reins |
+//! | 8 | CREW | host -> every client | what every screen draws: the open alarm, rooks perched and in flight, the siege and the roof at a build, the reins, the lines in the water (Royal Angler) |
 //! | 9 | SIGNAL | client -> host | the signal key or button was pressed (the host reads the context) |
 //! | 10 | HIT | host -> one client | Greed hit that client's monarch on the host: coins lost, stash coins spent as armour, and how many of those the hit left for its purse |
 //! | 11 | SEND | client -> host | a rook's load, already taken from the purse |
 //! | 12 | LEVY | host -> one client | give this many coins (Even Keel, Lead Rein) |
 //! | 13 | LEVIED | client -> host | what was really taken for a LEVY |
-//! | 14 | LET | client -> host | a led follower lets go of the rein |
+//! | 14 | LET | client -> host | the player's own direction took the steed back: a led follower lets go of the rein, an angler's line comes in |
 //! | 15 | RAGGED | host -> every client | riders behind each slot (Ragged Riders), the whole count each time: on a change, when someone comes or goes, and every 5 s |
 //!
 //! Body: `version u8 | kind u8 | JSON`. A body of another version, a cut or oversized one, or one
@@ -129,6 +129,21 @@ pub struct Flight {
     pub lost: bool,
 }
 
+/// One line in the water (Royal Angler).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LineView {
+    pub slot: u32,
+    /// 0 out, 1 bite, 2 catch, 3 quiet (flat water).
+    pub state: u32,
+    pub left: u32,
+    /// What hangs on it (`kmp_coinfall::fishing::Catch::look`), 0 before the catch.
+    pub catch: u32,
+    /// Ripple rings, 0 to 3.
+    pub fish: u32,
+    /// Which shadow circles, 0 to 3.
+    pub row: u32,
+}
+
 /// What every screen draws for the crew writs, from the host.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CrewView {
@@ -144,6 +159,8 @@ pub struct CrewView {
     pub reins: Vec<(u32, u32)>,
     /// Slots whose steed walks itself home (Lead Rein alone).
     pub home: Vec<u32>,
+    /// At most one a slot.
+    pub lines: Vec<LineView>,
 }
 
 impl CrewView {
@@ -153,6 +170,7 @@ impl CrewView {
             alarm: self.alarm.map(|a| (a.0, a.1, 0)),
             perched: self.perched.iter().map(|p| (p.0, 0, p.2)).collect(),
             flights: self.flights.iter().map(|f| Flight { left_ms: 0, ..*f }).collect(),
+            lines: self.lines.iter().map(|l| LineView { left: 0, ..*l }).collect(),
             ..self.clone()
         }
     }
@@ -289,6 +307,20 @@ fn seats(v: &[u32]) -> Json {
     Json::Arr(v.iter().map(|s| Json::from(*s)).collect())
 }
 
+const LINE_STATES: [&str; 4] = ["out", "bite", "catch", "quiet"];
+
+fn line_from(j: &Json) -> Option<LineView> {
+    let to = |k: &str, max: u32| num(j, k).filter(|n| *n <= max);
+    Some(LineView {
+        slot: to("slot", crate::nplayer::MAX_PLAYERS as u32 - 1)?,
+        state: LINE_STATES.iter().position(|s| Some(*s) == j.str("state"))? as u32,
+        left: to("left", 60_000)?,
+        catch: to("catch", kmp_coinfall::fishing::LOOKS)?,
+        fish: to("fish", 3)?,
+        row: to("row", 3)?,
+    })
+}
+
 fn crew_json(v: &CrewView) -> Json {
     let at = |x: &Option<(f32, Vec<u32>)>| x.as_ref().map(|(x, s)| Json::obj().with("x", *x).with("slots", seats(s)));
     Json::obj()
@@ -302,6 +334,7 @@ fn crew_json(v: &CrewView) -> Json {
         .with("roof", at(&v.roof))
         .with("reins", Json::Arr(v.reins.iter().map(|r| seats(&[r.0, r.1])).collect()))
         .with("home", seats(&v.home))
+        .with("lines", Json::Arr(v.lines.iter().map(|l| Json::obj().with("slot", l.slot).with("state", LINE_STATES[l.state as usize % 4]).with("left", l.left).with("catch", l.catch).with("fish", l.fish).with("row", l.row)).collect()))
 }
 
 fn crew_from(j: &Json) -> Option<CrewView> {
@@ -336,6 +369,13 @@ fn crew_from(j: &Json) -> Option<CrewView> {
         roof: at("roof")?,
         reins: list("reins")?.iter().map(|r| slots(Some(r)).filter(|v| v.len() == 2).map(|v| (v[0], v[1]))).collect::<Option<_>>()?,
         home: slots(j.get("home"))?,
+        lines: {
+            let v = list("lines")?.iter().map(line_from).collect::<Option<Vec<_>>>()?;
+            if v.iter().enumerate().any(|(i, l)| v[..i].iter().any(|o| o.slot == l.slot)) {
+                return None;
+            }
+            v
+        },
     })
 }
 
@@ -441,6 +481,10 @@ mod tests {
     use super::*;
     use kmp_coinfall::engine::Choice;
 
+    fn line(slot: u32, state: u32) -> LineView {
+        LineView { slot, state, left: 1234, catch: if state == 2 { 6 } else { 0 }, fish: 3, row: 1 }
+    }
+
     fn msgs() -> Vec<Msg> {
         let mut r = super::super::new_camp("knet", 1).reign;
         r.seat(2, None);
@@ -468,6 +512,7 @@ mod tests {
                 roof: None,
                 reins: vec![(0, 2)],
                 home: vec![1],
+                lines: vec![line(0, 2), line(11, 0)],
             }),
             Msg::Crew(CrewView::default()),
             Msg::Signal,
@@ -514,6 +559,47 @@ mod tests {
         let mut s = OfferMsg::default();
         s.snap.rerolls = vec![(Owner::Player(12), 1)];
         assert_eq!(decode(&encode(&Msg::Offer(s))), None);
+    }
+
+    #[test]
+    fn a_line_survives_the_wire() {
+        let v = CrewView { lines: (0..12).map(|s| line(s, s % 4)).collect(), ..CrewView::default() };
+        assert_eq!(decode(&encode(&Msg::Crew(v.clone()))), Some(Msg::Crew(v.clone())));
+        // A clock that runs on is nothing new for the eye; a bite is.
+        let mut w = v.clone();
+        w.lines[0].left = 1;
+        assert_eq!(w.shape(), v.shape());
+        w.lines[0].state = 1;
+        assert_ne!(w.shape(), v.shape());
+    }
+
+    #[test]
+    fn a_line_out_of_range_is_refused() {
+        let with = |l: &str| {
+            let j = String::from_utf8(encode(&Msg::Crew(CrewView::default()))[2..].to_vec()).unwrap();
+            let j = j.replace("\"lines\":[]", &format!("\"lines\":{l}"));
+            decode(&[&[VERSION, 8], j.as_bytes()].concat())
+        };
+        let one = |slot: &str, state: &str, left: &str, catch: &str, fish: &str, row: &str| format!("{{\"slot\":{slot},\"state\":\"{state}\",\"left\":{left},\"catch\":{catch},\"fish\":{fish},\"row\":{row}}}");
+        let good = one("11", "catch", "1000", "6", "3", "3");
+        assert!(with(&format!("[{good}]")).is_some_and(|m| matches!(m, Msg::Crew(v) if v.lines.len() == 1)));
+        for bad in [
+            one("12", "out", "1", "0", "1", "0"),
+            one("-1", "out", "1", "0", "1", "0"),
+            one("1", "gone", "1", "0", "1", "0"),
+            one("1", "out", "60001", "0", "1", "0"),
+            one("1", "catch", "1", "7", "1", "0"),
+            one("1", "out", "1", "0", "4", "0"),
+            one("1", "out", "1", "0", "1", "1.5"),
+            format!("{good},{good}"),
+            "3".into(),
+        ] {
+            assert_eq!(with(&format!("[{bad}]")), None, "{bad}");
+        }
+        assert_eq!(with("null"), None);
+        assert_eq!(with(&format!("[{}]", vec![good; 65].join(","))), None, "too many");
+        // No client message speaks of a line, a catch or a fish: the signal and letting go are empty.
+        assert_eq!((encode(&Msg::Signal).len(), encode(&Msg::Let).len()), (4, 4));
     }
 
     #[test]

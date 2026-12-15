@@ -152,8 +152,8 @@ pub fn pull_seed(key: &str, reign: i32, name: &str, n: u32) -> u64 {
     h
 }
 
-/// Whether the line goes out again by itself after a catch. `room` = free coins in the stash or
-/// the Common Purse, whichever has more.
+/// Whether the line goes out again by itself after a catch. `room` = free coins in the stash, or
+/// in the Common Purse where the crew has one.
 pub fn recasts(purse: u32, room: u32, fish_left: u32) -> bool {
     fish_left > 0 && (purse < RECAST_PURSE || room >= RECAST_ROOM)
 }

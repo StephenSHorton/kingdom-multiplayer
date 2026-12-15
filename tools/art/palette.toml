@@ -55,3 +55,16 @@ colours = ["#4e1c16", "#8e4f4b", "#bd7362"]
 [ramp.rag_skin]
 source = "beggar_female_idle_0_greece skin"
 colours = ["#c49b81", "#f1b997"]
+
+# Royal Angler (royal_angler.py), read in run-1797374977.
+[ramp.water]
+source = "water2 #749cb5 #9fc7d1, water #c7dcdf (its commonest texel: the glints on the stream)"
+colours = ["#749cb5", "#9fc7d1", "#c7dcdf"]
+
+[ramp.weed]
+source = "reed_back_0"
+colours = ["#5d684a", "#8c9e25", "#b7cf1e"]
+
+[ramp.float]
+source = "king's hammer flame #c3311f, gem #f95e39, vagrant cloth #ded8bd"
+colours = ["#c3311f", "#f95e39", "#ded8bd"]

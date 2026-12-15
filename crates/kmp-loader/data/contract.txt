@@ -893,3 +893,11 @@ field  opt Assembly-CSharp.dll - Player dumpPassengerSound
 field  opt Assembly-CSharp.dll - Hermit _playerPassengerTo
 method opt Assembly-CSharp.dll - Steed get_Passenger 0
 method opt Assembly-CSharp.dll - AudioEmitter Play 4
+
+# --- Coinfall Royal Angler (coinfall/fishing.rs, docs/design/COINFALL-GOLD-CARDS.md 2): where no line goes out, the coins' own splash
+field  opt Assembly-CSharp.dll - Player isOnBoat
+field  opt Assembly-CSharp.dll - Managers caveHelper
+class  opt Assembly-CSharp.dll - CaveHelper
+method opt Assembly-CSharp.dll - CaveHelper IsPositionInCave 1
+class  opt Assembly-CSharp.dll - DroppableCurrency
+field  opt Assembly-CSharp.dll - Droppable splashSound

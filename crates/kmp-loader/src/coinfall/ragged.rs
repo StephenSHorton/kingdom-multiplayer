@@ -740,7 +740,12 @@ unsafe fn wear(rt: &Runtime, d: &mut Drawn, slot: u32, n: u32, monarch: Option<P
 /// The game's own sounds for a passenger getting on or off, at that monarch.
 unsafe fn sound(rt: &Runtime, monarch: Ptr, on: bool) {
     let Some(a) = field_ptr(rt, monarch, if on { "pickupPassengerSound" } else { "dumpPassengerSound" }) else { return };
-    let Some(mut at) = position(rt, monarch) else { return };
+    let Some(at) = position(rt, monarch) else { return };
+    play(rt, a, at);
+}
+
+/// One of the game's own sounds (an `AudioEmitter`) at a place in the world.
+pub(super) unsafe fn play(rt: &Runtime, a: Ptr, mut at: [f32; 3]) {
     // Play(Vector3, bool forceSpatial, bool fromEvent, bool forceNoneSpatial), as the game calls it.
     let Some(m) = rt.class(ACS, "", "AudioEmitter").and_then(|k| rt.methods_named(k, "Play", 4).into_iter().find(|m| rt.param_type_name(*m, 3) == "System.Boolean")) else { return };
     let mut no = [0u8; 3];

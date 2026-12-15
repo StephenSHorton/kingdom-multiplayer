@@ -34,6 +34,7 @@
 mod crew;
 mod economy;
 mod fields;
+mod fishing;
 mod game;
 mod input;
 mod net;
@@ -732,6 +733,7 @@ fn dawn_reasons(c: &mut Camp, f: &game::Facts) -> Vec<&'static str> {
 /// A new day's first light. Opens at most one draft, and none over screens still unpicked (in
 /// co-op one idle player does not count, see `Reign::draft_waits`).
 fn dawn(c: &mut Camp, f: &game::Facts) -> Option<String> {
+    fishing::dawn(c, f.day.saturating_sub(c.last_dawn));
     c.last_dawn = f.day;
     c.reign.dawn(true);
     for r in dawn_reasons(c, f) {
@@ -1905,6 +1907,7 @@ impl crate::mods::Mod for CoinfallMod {
             Command { name: "act", main_thread: true, handler: cmd_act, help: "{do: pick|reroll|banish|gamble|skip, k?}: a choice on this player's front screen without the keys (costs are charged; on a crew screen in co-op pick and skip are votes; a client's goes to the host, see table.answers)" },
             Command { name: "grant", main_thread: true, handler: cmd_grant, help: "{writ, seals?, slot?}: adds seals of a writ to the monarch in slot (default: this one) or the kingdom" },
             Command { name: "press", main_thread: false, handler: cmd_press, help: "{dir?: -1|0|1, pay?, sprint?, ms?, reopen?, signal?, any_focus?}: test only: keys held where Player.Update hands the monarch its input, while a draft is open or the steed is led (Lead Rein: a held direction takes the reins back); reopen = the reopen key/button reads as held for 150 ms through the same edge and focus/play/Mods screen checks as a real press; signal = the crew signal key reads as pressed once through the same checks (cooldown, draft, Mods screen, play), the steed rears and the host resolves it (any_focus: all but the focus check)" },
+            Command { name: "fish", main_thread: true, handler: cmd_fish, help: "{slot?, row?, missing?, u?}: the water (Royal Angler): lines out, and per player the fish left, pulls made, pulls in a row and the next pull's number; test only, on the host: sets a player's row, missing fish, or the number of its next pull (u, 0 to 1: under 0.05 is the lost purse)" },
             Command { name: "vagrants", main_thread: true, handler: vagrants::cmd, help: "{op?: put|take|landfall, x? | dx?, n?, settler?, home?}: every vagrant with its camp and settler flags; test only, on the host: put spawns n at x (settler = waits at the castle, home = runs to the nearest camp), take despawns the n nearest to x, landfall brings every rider aboard ashore as after a crossing" },
         ] {
             ctl::register(c);
@@ -2127,6 +2130,14 @@ fn cmd_grant(req: &Json) -> Json {
         flush(c, "grant");
         NEXT_SWEEP.store(0, Ordering::Release);
         Ok(Json::obj().with("holder", kmp_coinfall::snapshot::owner_name(o)).with("seals", s))
+    })
+}
+
+fn cmd_fish(req: &Json) -> Json {
+    on_active(|_, l| {
+        let c = l.camp.as_mut().ok_or(HOST_ONLY)?;
+        let seat = seat_arg(req, &c.reign)?;
+        Ok(crew::fish(c, req, seat))
     })
 }
 
