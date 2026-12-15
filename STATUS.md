@@ -17,7 +17,7 @@ Released: 0.2.5 (tag v0.2.5), from master. Since then, not released: the vagrant
 - Coinfall pass 2 and the co-op writs with 3 or more players: every run had at most 2.
 
 **Built, never seen working in a game**
-- Vagrant cards: a real crossing with riders aboard, riders spilling when the crown goes, a hit with Strongbox or Kin Full while carrying, a seal-2 hit on a client, a seat taken over by another player, an absent player's riders across a host reload, Coinfall switched off while carrying, Poorhouse offered by a real draft, the passenger sounds (the rig is silent), 3 or more players.
+- Vagrant cards: a real crossing with riders aboard, riders spilling when the crown goes, a hit with Strongbox or Kin Full while carrying, a seat taken over by another player, an absent player's riders across a host reload, Coinfall switched off while carrying, Poorhouse offered by a real draft, the passenger sounds (the rig is silent), 3 or more players.
 - Co-op: Even Keel, Hue and Cry's speed boost, Kin Full's free hit, the siege's Crown draft, Lead Rein's rule that tossed coins are not charged, the signal's rear on a crewmate's screen.
 - Pass 2: Pauper's Dawn, Winter Stores, Landfall Purse, the land / blood moon / spring payouts, the Granary's releases, Golden Grove's gems, Plunder Sack's and Siegebreaker's stash fills. Balance against real runs is owed.
 - The director's bank reset on a lost crown (6ddadb4): no test of its own either.
@@ -1287,7 +1287,11 @@ Rules, hit order and what the game does: COINFALL-PASS-2 §4.1 and §12. Recipe:
 - **run-1797362702** (reload, 1 copy, the final build): a pickup in the first seconds after a load. The build before needed the vagrant's `camp`, which a load only hands out again within the first minute.
 - **run-1797363271** (reload, 1 copy, the committed code): 6 riders moved from the chariot (32) to steed 34 with their monarch.
 - The co-op runs were on the build before the last two small changes (pickup without a `camp`; the `settler` clean-up only where Coinfall plays).
+- **run-1797364623** (review, f696f34, host + 1 client, prefix `ragrev`): two seal-2 hits on a client's monarch took one rider each on both machines, and its purse stayed at 18.
+- Review fix f696f34 (unit test only): with riders aboard in a campaign where Coinfall stands down for the game's own online co-op, a seal-2 hit would have taken an unseen rider instead of coins. The book keeps those riders.
 
 **Open:**
+- A real crossing: `Game.SailAway` through ctl `invoke` with group 0 and no boat breaks the game's run loop (NullReferenceException), so it tests nothing. Read from the code: the land number changes only when the new island loads, and the book falls back to the copy of the last game save.
+- With 0 coins but gems in the purse, a hit takes a gem, and the riders all stay, at every seal.
 - The seeded host monarch carries a flame that covers part of the pile on both steeds looked at.
 - A Greed Knight by day empties a purse in seconds and then takes the crown: leave at once in tests.
