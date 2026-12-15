@@ -1,32 +1,30 @@
-# Coinfall gold cards: fishing, and eight more ways to make a coin
+# Coinfall gold cards: fishing, and other ways to make a coin
 
-Status: design only, 2026-12-15. Nothing here is built and nothing was run in a game.
+Status: design only, 2026-12-15, critiqued and reworked the same day (§8 lists every change). Nothing here is built and nothing was run in a game. The first batch is specified in §6.
 
 Stephen: "We should make some clever gold generating cards too. It can't be overpowered, but I imagine one where you can fish. And it's random but when you pull the rod out of the water a coin comes out. And the number of coins can vary based on how many times you've fished already consecutively (like within 5 seconds of eachother). etc etc. No mini game, and the fishing can restarrt automatically so if a player actually wants to wait for a bit they don't have to manually press it. moving cancels it etc etc"
 
-Stephen, binding: ""vary based on how many times you've fished" doesn't mean increase coin count as time goes on, it just means allow for rarer catches to come into play, where you could pull out a bag of 20 coins or something. but no linear increase, just more chances at it)"
+Stephen, binding: "OH and "vary based on how many times you've fished" doesn't mean increase coin count as time goes on, it just means allow for rarer catches to come into play, where you could pull out a bag of 20 coins or something. but no linear increase, just more chances at it)"
 
-Inputs: [COINFALL-PASS-2.md](COINFALL-PASS-2.md) (principles §1, balance sheet §6, as built §12), [COINFALL-COOP-CARDS.md](COINFALL-COOP-CARDS.md) (principles §2, as built §11), [AUGMENTS.md](AUGMENTS.md), the TOMLs in `mods/coinfall/cards`, the loader code, the dump (names and facts only) and the Kingdom wiki.
+Inputs: [COINFALL-PASS-2.md](COINFALL-PASS-2.md) (principles §1, balance sheet §6, as built §12), [COINFALL-COOP-CARDS.md](COINFALL-COOP-CARDS.md) (principles §2, as built §11), [DIFFICULTY-SIM.md](DIFFICULTY-SIM.md) (income model), the TOMLs in `mods/coinfall/cards`, the loader code, the dump (names and facts only) and the Kingdom wiki.
 
-Labels: **[dump]** seen in the static dump. **[C#]** a code initializer that a prefab may override. **[built]** in our code today. **[web]** community source, unverified. **[guess]** my estimate. Percentages and expected coins are arithmetic on the numbers printed here.
+Labels: **[dump]** seen in the static dump. **[C#]** a code initializer that a prefab may override. **[built]** in our code today. **[web]** community source, unverified. **[inferred]** likely, needs a live read. **[guess]** an estimate. Other numbers are arithmetic on the numbers printed here.
 
 ---
 
 ## 1. Rules for a gold card
 
-1. **You do it or you see it.** No card here pays because a clock ticked. You ride somewhere, stand somewhere, or spot something.
+1. **You do it or you see it.** No card here pays because a clock ticked.
 2. **Pass 2 still holds.** Never pour coins into a full bag; pay when coins matter, scale with the island, or make the moment the point.
-3. **The world is the limit.** Fish go quiet, a star fades at dawn, a bird flies off. Where a number is needed as well, the world shows it running out.
-4. **Standing still is a price.** Daylight is about 165 s of a day of about 4 minutes [web]. A coin earned by waiting is paid for with building, scouting and tax rides.
-5. **The host decides every coin.** A client says what its monarch does; it never says what it earned.
+3. **The world is the limit.** Fish go quiet, a map fades at dusk. Where a number is needed, the world shows it running out.
+4. **The host decides every coin.** A client says what its monarch does, never what it earned.
+5. **A gold card never multiplies another one.** Its coins are its own number, not a game field another writ raises.
 
-Yardstick: pass 2's income per player, **250 coins on island 1, 410 on island 3, 520 on island 5**, at 18 days an island. Percentages below are of that.
+**Yardsticks.** The balance sheet uses **250 / 410 / 520 coins an island** (islands 1 / 3 / 5, 18 days each: 13.9 / 22.8 / 28.9 a day) and calls them "per player". The formula behind them (DIFFICULTY-SIM, "Income") is the income of a **whole crew of two**, times `√(N/2)` for other sizes. So the sheet understates every coin card for a crew. This doc prints:
+- **Sheet %**: against 250 / 410 / 520, to compare with pass 2's table.
+- **Crew %**: all monarchs' coins against that model's income for a crew of that size.
 
-What the wiki adds about how coins come and go [web: [Coin](https://kingdomthegame.fandom.com/wiki/Coin), [Pikeman](https://kingdomthegame.fandom.com/wiki/Pikeman), [Deer](https://kingdomthegame.fandom.com/wiki/Deer), [Merchant](https://kingdomthegame.fandom.com/wiki/Merchant)]:
-- Farms and hunting are the steady income. Trees and ruin chests are one-time finds.
-- Coins are also armour: a greedling takes one a bump, a breeder more than twenty a punch.
-- A coin on the ground disappears after 2 minutes. About half of what an overflowing or struck purse spills ends in the river.
-- **Pikemen already fish**: by day, near the walls, one coin a fish, winter included. The wiki calls it a good source of income in that season. So a fishing monarch fits the world, and fish in winter are normal.
+The model itself is invented, not measured. Real runs decide.
 
 ---
 
@@ -40,420 +38,431 @@ What the wiki adds about how coins come and go [web: [Coin](https://kingdomthega
 | Tithe | 6 (Gem default) |
 | Card text | "Cast a line wherever you stand. The longer you sit, the stranger the catch." |
 
-Gem, not Copper, because of its ceiling (§2.5).
-
 ### 2.1 How it plays
-1. Stand still and press the **signal** (Q / L3) once. The monarch takes out a rod and casts.
-2. The bobber sits, dips, and the line comes up with something on it. Coins pop out and land at your feet.
-3. The line goes out again by itself, until you move or the fish go quiet. There is no timing, no second press and no minigame.
+1. Stand still and press the **signal** (Q / L3) once. The monarch casts.
+2. The bobber sits, dips, and **a coin comes out of the water**. It lands at your feet.
+3. The line goes out again by itself. No timing, no second press, no minigame.
 4. **Moving puts the rod away.** So does pressing the signal again.
+5. Keep at it and a shadow starts to circle the bobber. Now something rarer may bite, up to a sunken purse of 20.
+6. When the ripples are gone, so are the fish. The rod goes away and the water needs a few days to fill again.
 
-### 2.2 Starting and stopping
+### 2.2 Start and stop
 
-**Why the signal, and not simply standing still.** The water runs past everything you do, so a stand-still trigger would also cast while you pay for a wall, wait for a builder or hide at night. One press says "I mean to wait here", and everything after it is automatic.
+**Why a press, not just standing still.** The water runs past everything you do, so a stand-still trigger would cast while you pay for a wall or wait for a builder.
 
-| Input | Already means | So |
+| What happens | The line | The row (pulls in a row) |
 |---|---|---|
-| Pay (down / A) | pay or drop | not used; it still works while the line is out, so you can pay or hire without reeling in |
-| Signal (Q / L3) | crew writs; else the steed only rears | **casts** when you stand still and no crew writ wants the press |
-| E / R3 | reopen a draft | not used |
-| Tab / View | villager counter | not used |
+| Own direction held 0.15 s, or a gallop | away at once, nothing caught | kept if you cast again within 5 s |
+| Signal again | away | same |
+| You pay, drop a coin, or open a menu in co-op | stays out | unchanged |
+| A draft opens | **stays out**: the draft holds the monarch still and needs no hand on the rod | unchanged |
+| Greed hits you | away; the hit is the game's own | lost |
+| Rein, rook, swap of steed, boat, cave, crossing, crown lost | away | lost |
+| The clock is paused (solo menu) | waits | unchanged |
 
-**Order.** `crew::resolve` reads a table top to bottom [built]. Fishing goes below Raise the Roof, Rook Post and Lead Rein's hitch. One row overlaps: Lead Rein's walk home (outside the walls, alone). There, **standing still casts, riding walks home**. Nothing changes for a player without Royal Angler. A later paired signal (King's Derby, Changeling) keeps its priority through K24's short wait.
-
-**The rear.** Today the owner rears at the press, before the host resolves it [built]. An angler should not rear and cast at once. So a holder who stands still holds the rear back, the host answers "cast" or something else, and only the second answer rears. Everyone else keeps today's instant rear.
-
-**What ends a line:**
-
-| Cause | What happens | Streak |
-|---|---|---|
-| Your own direction held 0.15 s, or moved over 0.5 u | rod away at once, nothing caught | kept if you cast again within 5 s |
-| Signal again | rod away | same |
-| Greed hit | rod away; the hit is the game's own | lost |
-| A draft opens | rod away | **held while the draft is open**, then 5 s |
-| Rein, rook, steed swap, boat, cave, crossing, crown lost | rod away | lost |
-| A pause that stops the clock | everything waits | unchanged |
-| A menu in co-op (the clock runs) | fishing goes on | unchanged |
-
-- **The 5 seconds** run from the moment a line leaves the water (a pull or a cancel) to the next cast. The recast pause is 1.5 s, so a line left alone never breaks its own streak. The window lets you shuffle over, pay someone and cast again.
-- **A cancelled cast costs no bite, pays nothing and adds nothing to the streak.** The host rolls only at the pull, so cancelling cannot fish for a better roll.
-- You fish from the saddle: a monarch in this game does not dismount. The steed may graze meanwhile.
+- **The 5 seconds** run from the moment a line leaves the water to the next cast. The pause between casts is 1 s, so a line left alone never breaks its own row.
+- **A cancelled cast costs no fish, pays nothing and adds nothing to the row.**
+- You fish from the saddle.
 
 ### 2.3 Where
-- **Anywhere on land, on either side of the walls.** The game itself treats the water as running past every spot: a coin that falls out of a bag can go into it wherever the monarch stands. `Player.CoinFellFromBag` checks only `CanDropInWater(type)` and a probability (`overflowCoinsWaterProbability`), never a place; the coin then moves to depth z −2 and splashes at a random height between −0.8 and −0.2 [dump].
-- **No:** inside a cave or a portal, on the boat, during a crossing.
-- **Docks** need no rule. The waiting boat is just a good place to fish.
-- **Biomes:** I found nothing in that path that depends on the biome, but the odd ones (desert, Dead Lands, the Greece camp) need live check 1.
-- **Winter: fishing stays open.** Winter is a window where coins are short, and pikemen fish through it [web]. The scenery stream does freeze: `River` sets its `Frozen` animation and stops its sound, splashes and particles when `World.IsWinter` [dump]. The front `Water` class has no such check [dump]. If it looks frozen in play, we draw a small ice hole under the bobber; the rules stay the same.
-- A coin landing beside a vagrant hires them, and Greed can grab one. That is the game's own coin on the ground, and it is a good joke at a camp.
+- **Anywhere on land, either side of the walls, day or night, all year.** The game treats the water as running past every spot: `Player.CoinFellFromBag` checks `CanDropInWater(type)` and `overflowCoinsWaterProbability` (0.5 [C#]), never a place. The coin then moves to z -2 and splashes at a random height between -0.8 and -0.2 [dump].
+- **No:** in a cave or portal, on the boat, during a crossing.
+- **Winter stays open.** Coins are short then, and pikemen fish through it [web]. The scenery stream freezes (`River` reads `World.IsWinter` [dump]); the front `Water` class has no such check. If it looks frozen, we draw an ice hole under the bobber.
+- **Night inside the walls is nearly free time**, so a monarch waiting for dawn will fish then. That is a good use of a dull wait, and it is why the fish are limited, not the daylight.
 
 ### 2.4 The catch
 
-One cast takes **12 s** on average: cast 1 s, wait 6-11 s (random), pull 1 s, pause 1.5 s.
+One pull takes **10 s** on average: cast 1 s, wait 5-9 s (random), pull 1 s, pause 1 s.
 
-**Order of the roll.** First the rare catches that are open. If none comes, the ordinary roll, which is **the same on the first pull and the last**:
+**Ordinary catch: one coin. Always one, on the first pull and on the ninth.** It comes up with a small fish, a tangle of weed or an old glove, which is only a drawing.
 
-| Ordinary catch | Coins | Share |
-|---|---|---|
-| **Riverweed** (a green tangle, dripping) | 0 | 30% |
-| **A coin** | 1 | 65% |
-| **Two coins** stuck together | 2 | 5% |
+**Rare catches.** Each pull first rolls the rare catches that are open. If none comes, it is the ordinary coin. "In a row" counts pulls already landed.
 
-The weed is there because he asked for random, and a pull that can fail makes the next one worth watching. It is a named thing you see, not an empty hook. He can turn it off (§7).
-
-**The ladder.** "In a row" counts pulls already landed in this streak.
-
-| Rare catch | Look | Coins | Chance per pull | Opens at, seal 1 | Opens at, seal 2 |
+| Rare catch | Look | Coins | Chance a pull | Opens, seal 1 | Opens, seal 2 |
 |---|---|---|---|---|---|
-| **Drowned Boot** | a boot that pours out coins | 3 | 8% | 2 in a row (3rd pull) | 1 in a row (2nd pull) |
-| **Coin-Fat Pike** | a long fish that spits coins and flops back in | 7 | 4% | 3 in a row (4th pull) | 2 in a row (3rd pull) |
-| **Sunken Purse** | a dripping leather bag, bigger than the rest | **20** | 3% | 4 in a row (5th pull) | 3 in a row (4th pull) |
+| **Drowned Boot** | pours out coins | 3 | 8% | 2 in a row (3rd pull) | at once |
+| **Coin-Fat Pike** | long, spits coins, flops back in | 7 | 4% | 3 in a row (4th pull) | 1 in a row (2nd pull) |
+| **Sunken Purse** | a dripping, bulging bag | **20** | 5% | 4 in a row (5th pull) | 2 in a row (3rd pull) |
 
-**The streak never changes what a catch is worth, and never raises a chance that is already open.** It only opens a rarer thing. A coin is one coin at pull 1 and at pull 6.
+**The row never changes what a catch is worth, and never raises a chance that is already open.** It only opens a rarer thing. From the fifth pull on the odds stand still:
 
-Exact odds per pull at seal 1 (each row sums to 100):
+| In a row (seal 1) | 1 coin | Boot 3 | Pike 7 | Purse 20 | Average |
+|---|---|---|---|---|---|
+| 0-1 | 100% | – | – | – | 1.00 |
+| 2 | 92% | 8% | – | – | 1.16 |
+| 3 | 88% | 8% | 4% | – | 1.40 |
+| 4 and up | 83% | 8% | 4% | 5% | 2.35 |
 
-| In a row | Weed | 1 coin | 2 coins | Boot 3 | Pike 7 | Purse 20 |
-|---|---|---|---|---|---|---|
-| 0-1 | 30.0 | 65.0 | 5.0 | – | – | – |
-| 2 | 27.6 | 59.8 | 4.6 | 8 | – | – |
-| 3 | 26.4 | 57.2 | 4.4 | 8 | 4 | – |
-| 4 and up | 25.5 | 55.25 | 4.25 | 8 | 4 | 3 |
+The average rises to 2.35 and stops there, all of it from rare catches. The ordinary catch is 1.00 in every row.
 
-Seal 2 uses the same rows, each reached one pull sooner. Nothing else about it differs: more chances at the rare ones, as he put it.
+**Seal 2: rarer things bite two pulls sooner.** Even a three-pull stop can land the bag.
 
-### 2.5 The shoal: what stops a farmer
-Each monarch has **6 bites a day**, at either seal, filled again at dawn.
+**Company (co-op).** With a crewmate within 4 u, everything opens **one pull sooner**; the purse always needs at least one pull landed first. The crewmate needs no card and no rod. It adds chances, never coins per catch or fish. At most one step, however many sit there.
 
-You see it, so it needs no message. Ripple rings sit around the bobber: three at 5-6 bites left, two at 3-4, one at 1-2. After the last bite the water goes flat and the monarch puts the rod away. A cast on quiet water sits 4 s with no ripples and comes in. The rod never starts again by itself at dawn, so a player who walks away from the PC gets one day's fish and no more.
+### 2.5 The fish: what stops a farmer
+- The water holds **9 fish** for each angler. Each pull takes one.
+- **3 come back each dawn**, up to 9. With two or more monarchs holding this writ, **2 each**.
+- A fresh writ starts with 9.
+- The rod never starts again by itself after the fish are gone.
 
-Day and night use the same 6 bites. At night the coins lie on the ground where Greed can take them, so fishing past the wall after dusk is a choice with teeth.
+You see it: three ripple rings at 7-9 fish, two at 4-6, one at 1-3, flat water at 0. A cast on flat water sits 4 s and comes in. No text.
 
-**Expected coins** (worked out from the table, and matched by 200,000 simulated days):
+**The choice it makes:** take 3 coins a day, or let the water rest and sit down for a real session with a chance at the bag.
 
-| | Seal 1 | Seal 2 |
+### 2.6 Expected coins
+Exact sums from the tables, checked with 300,000 simulated sessions (16.32 against 16.31 and 18.98 against 19.01).
+
+| One sitting | Coins | Time | Low tenth / middle / high tenth | 95% / 99% | A bag |
+|---|---|---|---|---|---|
+| Seal 1, 3 pulls | 3.2 | 30 s | 3 / 3 / 3 | 5 / 5 | never |
+| Seal 1, 6 pulls | 9.3 | 60 s | 6 / 6 / 18 | 25 / 31 | 9.8% |
+| **Seal 1, all 9** | **16.3** | **90 s** | **9 / 11 / 30** | **34 / 49** | **22.6%, 1 in 4.4** |
+| Seal 1, all 9, company | 17.7 | 90 s | 9 / 13 / 32 | 36 / 51 | 26.5% |
+| Seal 2, 3 pulls | 4.9 | 30 s | 3 / 3 / 9 | 17 / 22 | 5.0% |
+| **Seal 2, all 9** | **19.0** | **90 s** | **9 / 15 / 34** | **40 / 53** | **30.2%, 1 in 3.3** |
+| Seal 2, all 9, company | 20.2 | 90 s | 9 / 15 / 36 | 47 / 55 | 33.7% |
+| Seal 1, all 9, and a dawn brings 3 more in mid-row | 23.4 | 120 s | 12 / 18 / 39 | 50 / 58 | 33.7% |
+
+**The bag.** 5% a pull once open; over a full seal 1 sitting 2.8% a cast. As a rate, with a full sitting every third day: one day in 13. A patient angler (six full sittings on an 18-day island) sees at least one on 79% of islands at seal 1 and 88% at seal 2. Two in one sitting: 2.3%. Often enough to hope for, rare enough to shout about.
+
+**Coins a day, one angler:**
+
+| | Coins a day | Sheet %, islands 1 / 3 / 5 |
 |---|---|---|
-| Ordinary haul, per pull | 0.75 | 0.75 |
-| Ordinary haul, per minute | 3.75 | 3.75 |
-| All six bites in one streak | **7.1 coins in 72 s** (5.9 a minute) | **8.1 coins in 72 s** (6.8 a minute) |
-| The same: middle day / the low tenth / the high tenth | 6 / 3 / 12 | 6 / 3 / 15 |
-| Six bites, streak broken every time | 4.5 | 4.5 |
-| A Sunken Purse on a full day | 5.9%, about 1 day in 17 | 8.7%, about 1 day in 11 |
-| Every bite of every day of an island | 128 coins | 146 coins |
+| Ceiling, seal 1: a full sitting every third day | 5.4 | 39 / 24 / 19 |
+| Ceiling, seal 2 | 6.3 | 46 / 28 / 22 |
+| Ceiling, seal 2 with company | 6.7 | 48 / 30 / 23 |
+| Typical, seal 1: two sittings in three [guess] | 3.6 | 26 / 16 / 13 |
+| 3 pulls every day, seal 1 | 3.2 | 23 / 14 / 11 |
 
-Against income, at seal 1:
+Resting the water three days is the best plan; four or more wastes fish (4.1 a day).
 
-| How you fish | Coins a day | Island 1 | Island 3 | Island 5 |
+**A player who casts once and never moves:** 9 pulls, 16.3 coins on average in 90 s, then nothing until they press again. Standing there all day earns no more.
+
+**A crew, every monarch holding this card and taking every fish, seal 1, crew %, islands 1 / 3 / 5:**
+
+| Crew | One angler | Everyone angles | Everyone, sitting together (company) | The first draft, everyone |
 |---|---|---|---|---|
-| All six, every single day (the ceiling) | 7.1 | 51% | 31% | 25% |
-| All six on one day in three, three casts on the others [guess] | 4.0 | 29% | 18% | 14% |
-| Three casts a day | 2.4 | 18% | 11% | 8% |
+| 1 | 55 / 34 / 27 | 55 / 34 / 27 | – | 73 / 44 / 35 |
+| 2 | 39 / 24 / 19 | 52 / 32 / 25 | 57 / 34 / 27 | 103 / 63 / 49 |
+| 4 | 28 / 17 / 13 | 74 / 45 / 35 | 80 / 49 / 38 | 145 / 88 / 70 |
+| 8 | 20 / 12 / 9 | 104 / 64 / 50 | 113 / 69 / 54 | 205 / 125 / 99 |
 
-At seal 2 the ceiling is 59 / 36 / 28%.
+Highest seals, four anglers: 86 / 52 / 41, with company 91 / 56 / 44. Four anglers each taking one full sitting on the same day land 65 coins between them (seal 2: 76); 95% of such days stay at or under 101 and 99% at or under 120 (seal 2: 117 and 139); someone lands a bag on 64% of them (seal 2: 76%). It takes a Gem pick from each of the four.
 
-**What this says.**
-- It is above a normal Copper (5-15%), in the range of Twin Rings' second seal and Moneylender's Favour. That is why it is a Gem.
-- The ceiling costs 72 of the day's 165 light seconds, every day. For comparison, the merchant pays 7 for one click on islands 1-2 [web], and a harvested field pays 6.
-- It is worth most when you are poor: after a raid, at landfall, in winter. It does not scale with the island, on purpose, so it fades as the realm grows.
-- If it still feels rich in play, lower the bites first, never the bag. The bag is the story people tell.
+**Is it ever the best way to earn?** While the fish last, yes: about 11 coins a minute, against 3-4 for the model's whole island 1 economy (a day is about 4 minutes [web]). But it lasts 90 s every third day, and that other income keeps arriving meanwhile. A harvest, the merchant or a chest beats a pull on the spot. It matters most when you are broke and fades as the realm grows, because it does not scale with the island.
 
-### 2.6 A full purse
-- Coins fall at your feet and you pick them up as the game does. `game::spawn` drops at most 12 at once, so a Sunken Purse falls as 12 and then 8, half a second later (`economy::queue` already bursts this way [built]).
-- **A big catch waits for room.** If the purse holds more than 30 and has no stash room, the 8 stay as a tied bag on the bank until you have spent down to 30, you ride off more than 3 u, or dawn comes. Then they fall. So a jackpot does not pour itself back into the river.
-- **The rod stops recasting at 40 coins** when there is no stash room. You can still cast by hand.
+**Tier.** The ceiling is above a Copper's 5-15% and near Moneylender's Favour (up to 34%), so Gem. **If it is too rich, lower the fish a dawn (3 to 2), never the bag.** At 2 a dawn the ceiling is 26 / 16 / 13.
 
-### 2.7 With the other writs
+### 2.7 A full purse
+- Catches go through `economy::queue` [built]: at most 12 coins at once, so a bag falls as 12 and then 8, half a second later.
+- **The line recasts by itself only while the purse holds fewer than 30**, or while the stash or the Common Purse has 20 free. Then even a bag fits under the comfortable 50 [web]. Above that you can still cast, one press a pull.
+- Coins on the ground are anyone's, as always. The client picks up host-spawned coins at its feet: seen live for the camp pile and for coins the host dropped (STATUS), [inferred] for this call.
+
+### 2.8 With the other writs
 
 | Writ | What happens |
 |---|---|
-| Common Purse | overflow goes to the pool, so an angler can feed the crew's bag. Draw limits unchanged |
-| Deep Pockets | overflow goes to your saddlebag, so fishing continues past 40 |
-| Strongbox | stash coins from fish are armour like any other; the bites bound it |
-| Pauper's Dawn | coins left on the ground are not in the purse, but they vanish in 2 minutes [web]. Its dusk check and 3 an island are unchanged |
-| Granary | none; a fish is not a harvest |
-| Goldsmith's Press | overflow can become gems, inside its cap |
-| Winter Larder | none. Its "nets" are the game's own fishing spot (`PayableFishingRod._coinYield`). Its text could mislead a player who holds both |
-| Grudge Ledger | coins hit out of you count as always |
+| Common Purse | a full purse spills into the pool. A catch from a sitting (99%: 49) raises what the angler may draw back by the same amount, on top of `15 + 5·island`. No coin is made twice |
+| Deep Pockets, Strongbox | overflow goes to the stash, and stash coins are armour as always; the fish bound it |
+| Pauper's Dawn | the purse is read at dusk and at dawn. Giving the catch to a crewmate before dusk, or leaving it on the ground, can fake "broke": already bounded to 3 an island (seal 2: 4). Fishing adds at most one sitting to it |
+| Even Keel, Lead Rein | move coins, make none. The rein reads losses, so a catch is never billed |
+| Goldsmith's Press | overflow can become gems, inside its cap an island |
+| Granary, Twin Rings, Fat Game | none: a fish is no harvest, tree or deer |
+| Winter Larder | none. Its "nets" are the game's own spot (`PayableFishingRod._coinYield`) |
 
-### 2.8 Co-op
-- **The host decides.** It keeps each angler's streak, bites, timer and dice, by player name (seat-keyed caps have a known hole, STATUS "Known bugs").
-- **Messages**, on `MOD_RELIABLE` next to the crew kinds. Numbers are the next free ones when it is built, because Ragged Riders also needs some:
+### 2.9 Input
 
-| Message | Direction | Body | When |
-|---|---|---|---|
-| `SIGNAL` (exists) | owner → host | empty | the press; the host checks holder, standing still, place and bites |
-| `FISH_STOP` | owner → host | empty | the player moved or pressed again; stops at once on their own screen |
-| `LINE` | host → all, and to a joiner | `seat`, `state` (out / catch / quiet / away / not fishing), `left_ms`, `catch`, `ripples` | each change: two or three small messages per cast |
-
-- Each machine draws the rod, bobber and catch from `LINE`. The coins are the game's own, spawned by the host at that monarch's feet and synced as today. **No message carries a coin count from a client.**
-- If the owner moves in the same instant as a pull, the host's word wins: the catch counts and falls where the host saw them.
-- **Two fishing side by side:** each has their own bites, streak and dice. Coins on the ground are anyone's, as always. There is no bonus for sitting together, so nobody is asked to sit; the fun is watching a friend pull up the bag.
-- **Leaving:** the rod goes away; bites used today stay with your name. Neither a rejoin nor a reload refills the shoal (saved with the camp's caps).
-
-### 2.9 How it looks and sounds
-All drawings are ours, 32 px a unit, point filtered, on whole pixels, in `palette.toml` colours. Nothing of the game's art goes into the repo.
-
-| Piece | Drawing | Motion |
+| Input | Already means | While fishing |
 |---|---|---|
-| Rod | 16×12 px, wood ramp, bent on the pull | 4 drawings at 10 Hz to cast, 3 to pull; on the steed's `riderAnchor`, as the chain gun |
-| Line | 1 px wide, stepped, 1-2 px of sag (as the Lead Rein rope) | redrawn when the bobber moves |
-| Bobber | 2×3 px, gem red over cream | 2 drawings at 4 Hz; dips 2 px on a bite |
-| Ripples | flat rings, 5, 9 and 13 px wide | 3 drawings at 6 Hz |
-| Ice hole | 14×4 px, iron ramp | still |
-| Weed / Boot / Pike / Purse | 6×5, 7×7, 14×6, 11×10 px | rises along a 5-step arc at 15 Hz, then pours for 3 drawings. No rotation |
-| Coins | the game's own | the game's own |
+| Pay (down / A) | pay, or drop a coin | unchanged; the line stays out |
+| Signal (Q / L3) | crew writs, else a rear | casts, or puts the rod away |
+| E / R3, Tab / View | reopen a draft, villager counter | unchanged |
+| Ability (up / X, Y, LB, RB), gallop (Shift / LT, RT) | the steed's own | gallop puts the rod away; an ability does not |
 
-- Colours we do not have yet: a weed green and a water white, to be read from the game's grass and splash.
-- **Reuse first:** the splash is the game's `Holder.splashMidPrefab`. The Pike may be the game's boat fish (`Boat.fishPrefab`), recoloured at runtime.
-- **Sounds, all the game's:** `Droppable.splashSound` on the cast and the pull, the coin's own launch and landing sounds, the purse's upgrade sparkle for a Sunken Purse. `PayableFishingRod._fishBiteSound` on the bite, only where it is loaded.
-- **Told apart at a glance:** weed hangs, the boot pours, the pike is long, the purse is fat and sparkles. Crewmates see it too.
+**The order in `crew::resolve`** [built, one table]. New rows in bold:
+1. **A line of yours is out: put it away.** Always first, so the second press never opens a rook or a roof.
+2. Shake off followers. 3. Raise the Roof. 4. Rook Post. 5. Hitch.
+6. **Standing still: cast.**
+7. Walk home (riding, outside, alone). 8. Nothing.
 
-### 2.10 What the game already has
+- **A swallowed press, found in the built code:** Rook Post is chosen at any perch even when the day's sends are used up, and then only logs a refusal. With Rook Post at seal 2 every wall is a perch, so an angler could never cast there. Fix: `at.perch` is false when no send is left today or the gap between sends runs. While a send is left, the rook wins; step 3 u away to fish.
+- **Walk Home:** someone who stands still outside, alone, with both writs, casts. Ride and press to walk home. That is already how people use it.
+- **The rear.** The owner rears at the press, before the host answers [built]. An angler who stands still skips the rear, full stop. No second answer is needed: the cast, the rook or the roof is the answer.
+- **L3 is the click of the movement stick**, so the press itself can nudge the stick. Movement is ignored for **0.4 s after the press**, and "standing still" means moved at most 0.5 u in the last second. Live read 2.
+- `input::own_dir_held_ms` is fed for the local monarch on every poll (`input::fed` in `mod.rs`) [built]. While a draft holds the input it does not count directions, which is what lets the line stay out [inferred].
 
-| Piece | What it is [dump] | Verdict |
-|---|---|---|
-| `PayableFishingRod` | a fixed spot. Pay 1 to start, wait, then **pay again inside a reaction time**. A win rolls `_coinYield` and hangs a fish on a board (`FishTrophies`); enough wins give a steed. Then a cooldown | It is the minigame he does not want, at one place. **Different enough.** Do not call it. An achievement called Go Fish is listed under Call of Olympus ([listing](https://www.trueachievements.com/a451305/go-fish-achievement)); that it belongs to this spot is my inference. Do not use that name |
-| `Fisher`, `Fish` | pikemen and ninjas take a fish as a job; finishing it spawns the coin on the host | Not used. Our lines never take their fish, so their income is untouched |
-| `Boat.fishPrefab` | a fish spawned around the boat on a timer | possible sprite reuse |
-| `River`, `Water` | the scenery stream (freezes) and the front water (does not check the season) | read only |
+### 2.10 Co-op and authority
+- **The host decides.** Holder, standing still, place, fish, row, dice and coins all live on the host.
+- **No new message kind:**
 
-### 2.11 Hooks
-
-| Need | State |
+| Message | Change |
 |---|---|
-| Signal key and its order table; runs solo too | exists (`crew::tick` runs with no session). New: a `standing` fact, a Fish row, the held-back rear |
-| Standing still | local: the monarch's own input is read (`input::own_dir_held_ms`). Host: it reads the others' positions |
-| Coins at a place, in bursts | exists (`economy::queue`) |
-| Splash and sounds | new calls on game objects found at runtime |
-| Rider layer | exists in `content/layer.rs` for pack steeds; new for any monarch |
-| `LINE`, `FISH_STOP` | new |
-| Bites saved by name, per day | caps exist; by name is new |
-| Card verb | new `verb = "angler"`, personal |
+| `SIGNAL` (9) | none: casts or puts away |
+| `LET` (14, owner to host: "I let go of the rein") | also puts the sender's line away. The owner sends it when its own direction or gallop ends the line, and hides its own rod at once |
+| `CREW` (8, host to all, and to a joiner) | gains `lines: [{slot, state, left, catch, fish, row}]`, `state` = out / bite / catch / quiet. `fish` is the number of rings, `row` is 0-3: which shadow to draw |
+
+- **The owner's stop is what counts.** The host's own check (more than 2 u from the cast) is only a backstop, since relayed positions lag (co-op doc §2.4).
+- **No message carries a coin count.** A hacked client can press the button; that is all.
+- If a stop and a pull cross, the host's catch counts.
+- A leaver's line ends. Their fish count stays under their name.
+
+### 2.11 Dice and reloads
+`economy::chance` seeds from the clock [built], and the sidecar is written at dawn, at a draft choice and after each game save. Quitting without a save and loading again would give back the fish **and fresh dice**, so a bad sitting could be rolled again.
+
+Fix: each pull's number comes from a hash (`sidecar::fnv64`, then `kmp_coinfall::rng::Rng`) of campaign key, reign, player name and that player's **lifetime pull count** in the reign. The count is saved with the fish. After a reload the same pulls bring the same luck. A new reign changes it.
+
+Kept in the camp's caps, by name as the Common Purse ledgers are (`crew::ledger_of`):
+- `shoal@<name>`: fish **missing** (0-9), so an unknown name means a full water. Each dawn takes off 3 (or 2) a day passed, for everyone, present or not.
+- `pulls@<name>`: the lifetime pull count.
+
+A new name does not bring new fish: the writ stays with the old name on the bench.
+
+**What is left:** the luck of a pull is fixed, the row it falls in is not. Someone could learn that pull 14 is a bag-sized number, reload, and make sure the row is long enough by then. That is a lot of reloading for at most one bag; accepted.
 
 ### 2.12 Abuse
 
 | Try | Why it fails |
 |---|---|
-| Leave the PC running | one day's 6 bites, about 7 coins; the rod stays away after that |
-| An autoclicker on the signal | a second press puts the rod away; 1 s cooldown; the same 6 bites |
-| Cancel to re-roll | nothing is rolled before the pull |
-| Rejoin or reload for new fish | bites are saved by name |
-| A hacked client claims a purse | there is no message to claim it with |
-| Eight players fishing all day | 7 each, with nobody building |
+| Leave the PC running | 9 pulls, about 16 coins, once |
+| Autoclicker on the signal | the second press puts the rod away; the same fish |
+| Cancel to re-roll | the number is fixed by the pull count |
+| Reload, or leave and come back | fish and dice are saved by name |
+| Change seats | the keys go by name, not by seat. The built rook and rein caps still go by seat |
+| Claim a catch | no message for it |
+| Four anglers hand it all to one purse | 65 coins a full day between them; purse room, the draw limit and Pauper's Dawn's island cap hold |
 
-### 2.13 Live checks before building
-1. The front water in each biome: its height, and whether it looks frozen in winter.
-2. `splashMidPrefab` spawned by us: does it stay on one machine, and does it return to the pool?
-3. A Greed hit, and a draft opening, in mid-cast.
-4. Where 20 coins land around a monarch, and how many are lost.
-5. Whether the rod layer fits every monarch and steed height.
+### 2.13 How it looks and sounds
+Ours, 32 px a unit, point filtered, whole pixels, `palette.toml` colours, none of the game's art in the repo. Drawn the way the rook and the rein's rope are today [built]: overlay sprites projected from world points. That works on every steed and every screen without the rider-layer code, which has only run on our own pack steed.
+
+| Piece | Drawing | Motion |
+|---|---|---|
+| Rod | 16×12 px, wood ramp | 4 drawings to cast, 3 to pull, 10 Hz |
+| Line | 1 px, stepped, 1-2 px of sag (the rein's rope code) | follows the bobber |
+| Bobber | 2×3 px, gem red over cream | 2 drawings at 4 Hz, dips 2 px on a bite |
+| Ripples | rings 5, 9 and 13 px wide: the fish left | 3 drawings at 6 Hz |
+| **Shadow** | small when the boot is open, long for the pike, long with a brass glint for the purse | 2 drawings at 4 Hz, circling on whole pixels |
+| Ordinary catch | 6×5 px: minnow, weed or glove, by pull number | 5-step arc at 15 Hz |
+| Boot / Pike / Purse | 7×7, 14×6, 11×10 px | same arc, then pours for 3 drawings |
+| Ice hole | 14×4 px, only if live read 1 asks for it | still |
+
+- **The shadow is the streak made visible.** Everyone near sees it, so a crew can gather round a line that has the glint.
+- Colours still to read from the game: a weed green and a water white.
+- The splash: `Holder.splashMidPrefab` [dump], used by the game where coins and arrows hit the water. Sounds: `Droppable.splashSound` on cast and pull, the coin's own sounds, and the bag's sparkle for a Sunken Purse (`PAY`'s sparkle path, with 0 coins).
+- Overlay sprites are not lit by the biome. The rook has the same limit. Check at night; if the rod glows, darken its ramp by night.
+
+### 2.14 What the game already has
+
+| Piece | What it is [dump] | Verdict |
+|---|---|---|
+| `PayableFishingRod` | a fixed spot: pay 1, wait, **pay again inside a reaction time** | the minigame he does not want. Different enough. Not called |
+| `Fisher`, `Fish` | pikemen take a fish as a job | not used; their income is untouched |
+| `River`, `Water` | the stream (freezes) and the front water | read only |
 
 ---
 
-## 3. Eight more
+## 3. The other cards
 
-Coins are per player. "A day" is the average over an 18-day island. Each was checked against the TOMLs, the unbuilt co-op writs (#150-#170), the AUGMENTS ideas (Coin Comet #33, Herald's Gallop #35, Bounty Coin #44, Golden Stag #58, Stowaway Hen #60) and pass 2's parked list.
+Coins are per player and day over an 18-day island. The percentages are sheet %, islands 1 / 3 / 5.
 
-### 3.1 **Penny Sapling** (#172) *(weird)*
-
-| | |
-|---|---|
-| id, tier, scope, Banner, seals | `penny_sapling`, Copper, personal, Sheaf, 2 |
-| Text | "Drop a coin on bare grass and it takes root. Come back when it bears." |
-| Rule | With no tree of yours standing, one coin you drop on open ground takes root after 2 s if nobody picked it up. No building, tree, payable or person within 2 u. It holds **2 coins at the first dawn, then 4, 7 and 10**, and stops. Ride through at a walk and they fall. Outside the outer wall the last step is **14**. Greed passing within 2 u at night strip it to a stump and keep the coins |
-| Cap | one tree each (seal 2: two), 10 or 14 coins a tree |
-| Why it is fun | Coins from trees, and this one you plant. Pick it early because you are broke, or leave it? Safe inside, or four more outside where the Greed walk? |
-| When it matters | A bank you can see, for the day after a raid. It does not sail with you, so you harvest before the boat |
-| Coins | 9 clear every 4 days: **2.3 a day, 16 / 10 / 8%** of income on islands 1 / 3 / 5. Always outside and never trampled: 3.3 a day, 23 / 14 / 11% |
-| Common Purse, Deep Pockets | catch the overflow of a harvest |
-| Strongbox | none |
-| Pauper's Dawn | coins on a tree are not in the purse, so it can hide 14 (28 at seal 2). Pauper's Dawn pays at most 3 dawns an island, which bounds it |
-| Granary | none; not a harvest |
-| Hooks | **exist:** the owner's drop hook (`Player.TryDropCurrency`), drops at a place, the sidecar. **New:** the world marker (§4), a check for Greed near a spot |
-| Cue | five drawings of ours, from a 5×6 px sprout to a 20×30 px tree, one brass dot per 2 coins; a stump when robbed |
-| Risks | A coin dropped to hire or to bait someone: the 2 s wait and the empty ground keep those out |
-
-### 3.2 **Magpie's Nest** (#173)
-
-| | |
-|---|---|
-| id, tier, scope, Banner, seals | `magpies_nest`, Copper, kingdom, Sheaf, 1 |
-| Text | "A magpie hoards in one tree of the woods. The longer you leave it, the richer the nest." |
-| Rule | At dawn a bird crosses the sky and settles in one standing tree, within 30 u outside the outer wall. The nest holds `4 + island` a player, **2 more each dawn, up to `8 + 2·island`**. Fell that tree and it all falls there. A new nest comes 3 dawns later |
-| Cap | one nest at a time |
-| Why it is fun | A treasure hunt with your own woodcutters. Is it worth felling that tree now, or will that close the vagrant camp behind it? |
-| When it matters | Early islands, when you are cutting anyway |
-| Coins | felled on its second dawn, four an island: 28 / 36 / 44 coins, **1.6-2.4 a day, 11 / 9 / 8%** |
-| Common Purse, Deep Pockets | catch the overflow |
-| Strongbox, Pauper's Dawn, Granary | none |
-| Twin Rings, Golden Grove | re-roll the tree's own coins, never the nest |
-| Hooks | **exist:** `tree_felled` with its place, bursts. **New:** choosing a live `WorkableTree`, the world marker |
-| Cue | a 10×5 px nest with 1 to 3 brass pixels in the crown of the tree; a 7×5 px bird, 2 drawings at 8 Hz, as the rook |
-| Risks | Waiting is not free: each extra dawn delays the next nest. If no tree is in reach, no bird comes |
-
-### 3.3 **Fallen Star** (#174)
-
-| | |
-|---|---|
-| id, tier, scope, Banner, seals | `fallen_star`, Copper, kingdom, Bounty, 1 |
-| Text | "Some nights a star falls beyond the walls. It will not be there at dawn." |
-| Rule | Every third night, never under a blood moon, a streak crosses every screen toward the side it falls on. The star lies 10-25 u past the outer wall. The first monarch within 2 u cracks it: `4 + 2·island` a player, dropped there. At dawn it fades. Greed ignore the star, but not the coins |
-| Cap | one a night, about 6 an island |
-| Why it is fun | It asks you to open the gate at night. With a crew, one rides and one watches the wall |
-| When it matters | After a raid took your coins, if you dare |
-| Coins | half of them fetched [guess]: 18 / 30 / 42 coins, **1.0-2.3 a day, 7 / 7 / 8%**. All fetched: 14 / 15 / 16% |
-| Common Purse, Deep Pockets | catch the overflow; no refill at night |
-| Strongbox | its armour makes the ride safer |
-| Pauper's Dawn | a purse full of star is not broke at dawn |
-| Granary | none |
-| Hooks | **exist:** night and blood moon facts, borders, bursts. **New:** the world marker, the streak |
-| Cue | streak: 12×3 px, flash ramp, 6 steps at 15 Hz on whole pixels. Star: 7×7 px, 3 drawings at 8 Hz, lit like the game's fire |
-| Risks | It must not fall at a portal's mouth: at least 8 u from any portal, else the other side, else no star that night |
-
-### 3.4 **The Begging King** (#175) *(weird)*
-
-| | |
-|---|---|
-| id, tier, scope, Banner, seals | `begging_king`, Copper, personal, Camp, 1 |
-| Text | "Stand among your people with an empty purse, and they will see you right." |
-| Rule | By day, inside the walls, after standing still 3 s with **5 coins or fewer** (bag, stash, and the banker's coins ÷ players): each subject who passes within 2 u tosses you a coin, once a day each. It ends when you move or hold 12 |
-| Cap | `8 + island` coins a day, on 3 days an island |
-| Why it is fun | The king with his hat out. You pick a busy spot, so the town you built decides how fast it comes |
-| When it matters | Only when broke |
-| Coins | at most 27 / 33 / 39 an island: **up to 1.5-2.2 a day, 11 / 8 / 8%**; nothing in a rich run |
-| Common Purse | the broke check counts the pool ÷ players |
-| Deep Pockets, Strongbox | the stash counts toward the 5 |
-| Pauper's Dawn | pays first, at dawn, and lifts you over 5, so both rarely pay on one day |
-| Granary | none |
-| Hooks | **exist:** purse and bank reads. **New:** subjects near a spot, a coin tossed from a unit |
-| Cue | the game's coin in an arc from each subject |
-| Risks | Hand your coins to a friend, then beg: 3 days an island bounds it. The coins are new, not the subjects' own, so nobody loses their armour |
-
-### 3.5 **Torn Map** (#176) *(co-op, weird)*
+### 3.1 **Torn Map** (#176) *(co-op, weird; first batch)*
 
 | | |
 |---|---|
 | id, tier, scope, Banner, seals | `torn_map`, Gem, kingdom, Kin + Bounty, 1, `multiplayer_only` |
-| Text | "Two marks, one on each side of the realm. You see theirs. They see yours." |
-| Rule | Every third dawn two X marks appear, one on each side of the castle, at most 40 u past the walls and clear of portals. **Half the crew sees only the left mark, half only the right.** Each mark needs a monarch standing on it who **cannot** see it. Both at once for 2 s, and both pits open. Gone at dusk |
+| Text | "Two marks under one flag. You see theirs. They see yours." |
+| Rule | Every third dawn a torn flag stands on the road, 8-40 u past one outer wall, at least 12 u from a portal. Everyone sees the flag. By it lie **two X marks, 2.5 to 4 u apart**. Half the crew sees only the first, half only the second. Each mark needs a monarch standing on it (within 0.4 u) who **cannot** see it. Both at once for 2 s, and both pits open. Gone at dusk |
 | Cap | one map at a time, about 6 an island |
-| Why it is fun | You have to talk: "left, left, stop, back a bit". It needs a screen each, which online play has and split screen never did |
-| When it matters | Any day both can ride; best when one of you is broke |
-| Coins | `8 + 2·island` for each monarch present, split between the two pits (two players on island 1: 10 in each). Two maps in three solved [guess]: 40 / 56 / 72 coins, **2.2-4.0 a day, 16 / 14 / 14%**. All solved: 24 / 20 / 21% |
-| Solo, leave, crowd | **Alone:** you see both, and reaching one and then the other within 60 s opens them for half the coins. **Leave or join:** the halves are dealt again, the marks stay. **Crowd:** any two from opposite halves |
-| Griefing | none. Nobody can take or block; another rider of the same half can stand in for an idle one |
-| Common Purse, Deep Pockets | catch the overflow |
-| Strongbox, Pauper's Dawn, Granary | none |
-| Hooks | **exist:** the crew's positions on the host, bursts at a place, the Kin Banner. **New:** the world marker, **sent only to the seats that may see it** |
-| Cue | a 9×7 px X of crossed strokes in dark wood on the road; on opening, the game's building dust and a 12×8 px pit |
-| Risks | Friends who share a screen can skip the talking, which is fine. Without voice chat, a rider can point by riding there first |
+| Why it is fun | You stand on the same stretch of road, each seeing where the other must go: "left, left, stop, back a bit". Without voice, ride onto the mark you see to show it, then swap |
+| What you see | the flag, your friend's X (never your own), the dig, two pits that burst |
+| Coins | `8 + 2·island` for each monarch within 8 u, at most 4 of them, half in each pit. Two maps in three solved [guess]: **2.2 / 3.1 / 4.0 a day, 16 / 14 / 14%**. All solved: 24 / 20 / 21% |
+| Solo, leave, crowd | **Alone:** one X, visible, for half the coins. **Leave or join:** the halves are dealt again. **Crowd:** any two from opposite halves |
+| Griefing | none. Nobody can take or block; a third rider of the same half can stand in |
+| Purses | a pit drops 12 at a time, and four players share 40 to 72 coins on the ground. Overflow goes to the stash or the pool |
+| Brute force | two riders can shuffle about until it opens. That is digging, and it costs time |
+| Hooks | **built:** crew positions on the host, borders, portals, `economy::queue`. **New:** the world marker (§4), **sent only to the seats that may see it** |
+| Cue | flag 8×14 px, X 9×7 px in dark wood, pit 12×8 px, the game's `Holder.buildingDustPrefab` |
 
-### 3.6 **Beaters** (#177) *(co-op)*
+### 3.2 **Penny Sapling** (#172) *(weird; first batch)*
 
 | | |
 |---|---|
-| id, tier, scope, Banner, seals | `beaters`, Copper, kingdom, Kin + Yew, 2, `multiplayer_only` |
+| id, tier, scope, Banner, seals | `penny_sapling`, Copper, personal, Sheaf, 1 |
+| Text | "Drop a coin on bare grass and it takes root. Come back when it bears." |
+| Rule | With no tree of yours standing, one coin you drop on open ground takes root if it lies there 2 s. No building, tree, payable or person within 2 u. It bears **2 coins at the first dawn, then 4, 7 and 10**, and stops. Walk through it and they fall. Outside the outer wall the last step is **14**. Greed passing within 2 u at night strip it to a stump |
+| Cap | one tree |
+| Why it is fun | A coin tree you planted. Pick it early because you are broke, or leave it? Safe inside, or four more outside where the Greed walk? |
+| What you see | sprout, sapling, tree, with one brass dot per 2 coins, then coins raining down |
+| Coins | 9 clear every 4 days: **2.2 a day, 16 / 10 / 8%**. Always outside and never robbed: 3.2, 23 / 14 / 11% |
+| Crew | personal: each planter has one. Anyone may ride through it and take the coins, as with any coin on the ground |
+| Pauper's Dawn | a tree can hide 14 coins from the dawn check; its 3 an island bound it |
+| How the host knows | **No client message.** The host looks for a `DroppableCurrency` that lies still and whose dropper is the holder's monarch. It removes that coin and plants. The `coins` debug command already reads `dropper` and `droppedBy` [built]; that it names the right monarch for a client's coin is [inferred] |
+| Risks | A coin meant to hire someone: the 2 s and the empty ground keep those out. Dropper and cooldown behave differently for clients' coins (`nplayer.rs`), live read 6 |
+
+### 3.3 **Beaters** (#177) *(co-op; first batch)*
+
+| | |
+|---|---|
+| id, tier, scope, Banner, seals | `beaters`, Copper, kingdom, Kin + Yew, 1, `multiplayer_only` |
 | Text | "Drive a deer between two crowns and it drops its purse and bolts." |
-| Rule | By day, a live deer with a monarch within 5 u on **each** side drops its own purse (`Deer.numCoinsDropped`, 2 [C#]) plus 1 for each of the two monarchs. It runs on alive, and archers may still shoot it as always. Each deer once |
-| Cap | 2 deer a day for each pair of monarchs, rounded up (seal 2: 3) |
-| Why it is fun | Players already herd deer to their archers [web], and a deer's threat scanner looks for players [dump]. This turns herding into a pincer for two |
-| When it matters | The first days of an island, when every coin counts |
-| Coins | 4 a deer, so 2 each. One deer a day [guess]: **2 a day, 14 / 9 / 7%**. At the cap: 4 a day, 29 / 18 / 14% |
-| Solo, leave, crowd | **Alone:** a deer pinned between you and your outer wall, within 5 u of both, drops 2. **Leave:** nothing held. **Crowd:** any two |
-| Griefing | none |
-| Common Purse, Deep Pockets | catch the overflow |
-| Strongbox, Pauper's Dawn, Granary | none |
-| Fat Game | raises the deer's purse here too. The cap holds it |
-| Hooks | **exist:** crew positions, drops at a place. **New:** a deer sweep on the host four times a second, and a note of which deer paid |
-| Cue | the coins pop from the deer; a 3×7 px "!" over it while one side is closed |
-| Risks | The game has a deer state that follows a player. Each deer pays once, so that is a style, not a farm |
+| Rule | By day, a live deer with a monarch within 5 u on **each** side drops **2 coins toward each of them**. It runs on alive, and archers may still shoot it. Each deer pays once |
+| Cap | 2 deer a day for each pair of monarchs, rounded up |
+| Why it is fun | Players already herd deer [web]. In the game's threat check a monarch is tested for `isMoving` [dump], so one can wait dead still while the other drives [inferred]. That is how beaters hunt |
+| What you see | a "!" over a deer with one side closed, then coins flying both ways |
+| Coins | one deer a day [guess]: **2 a day each, 14 / 9 / 7%**. At the cap: 4, 29 / 18 / 14% |
+| Fat Game | **does not raise it.** The four coins are a fixed number |
+| Solo, leave, crowd | **Alone:** a deer pinned between you and your outer wall, within 5 u of both, drops 2. **Crowd:** any two |
+| Hooks | **built:** positions, `economy::queue`. **New:** a deer sweep 4 times a second. `threatRange` is 4 and `alertRange` 6, `runSpeed` 2.75 [C#] |
+| Risks | Pooled deer come back as the same object: forget "paid" when a deer is switched off. The daily cap holds either way. The state that makes a deer follow a monarch (some steeds attract deer) only makes one pin easy |
 
-### 3.7 **King's Derby** (#178) *(co-op)*
+### 3.4 Next, not in the first batch
 
-| | |
-|---|---|
-| id, tier, scope, Banner, seals | `kings_derby`, Copper, kingdom, Kin, 1, `multiplayer_only` |
-| Text | "Two crowns, one gallop to the wall and back. The town pays to watch." |
-| Rule | By day, two monarchs within 4 u of the castle signal within 2 s of each other. Three beats, then go: touch the farther outer wall and come back. The stake is 1 coin for every 4 subjects inside the walls, **at least 6 and at most 14**: two thirds to the winner, the rest to the other if they finish within 30 s |
-| Cap | one race every 2 days |
-| Why it is fun | Steeds, stamina and Saddle writs become a bet between friends |
-| When it matters | A spare minute, or to settle an argument |
-| Coins | stakes of 6 / 10 / 14 [guess], nine races an island: 27 / 45 / 63 each on average, **1.5-3.5 a day, 11 / 11 / 12%** |
-| Solo, leave, crowd | **Alone:** against the clock, for half the stake. **Leave:** the other wins. **Crowd:** up to four may join; the stake does not grow |
-| Griefing | none; the loser is paid too |
-| Common Purse, Deep Pockets | catch the overflow |
-| Strongbox, Pauper's Dawn, Granary | none |
-| Hooks | **exist:** the signal, positions, borders. **New:** the paired signal (co-op doc K24), a race clock, a count of subjects inside the walls |
-| Cue | a 9×14 px pennant at the wall in each rider's colour |
-| Risks | Two very different steeds make it one-sided. The loser's third softens that |
+| Card | Rule in short | Coins a day, islands 1 / 3 / 5 | Why it waits |
+|---|---|---|---|
+| **Fallen Star** #174, Copper, kingdom, Bounty | Every third night, never under a blood moon, a star falls 10-25 u past the wall, at least 8 u from a portal. The first monarch there cracks it: `4 + 2·island` a player, at most 4 shares, in bursts of 12. Gone at dawn | half fetched [guess] 1.0 / 1.7 / 2.3 (7 / 7 / 8%); all 14 / 15 / 16% | good and cheap once the marker exists. Out of the batch only to keep the total down (§5) |
+| **Magpie's Nest** #173, Copper, kingdom, Sheaf | A bird settles in one tree near the wall. `4 + island` a player, 2 more each dawn, up to `8 + 2·island`. Fell that tree | 1.6 / 2.0 / 2.4 (11 / 9 / 8%) | needs a live tree picked and watched |
+| **King's Derby** #178, Copper, kingdom, Kin | Two signal at the castle and race to the far wall and back for 6-14 coins, a third to the loser. One every 2 days | 1.5 / 2.5 / 3.5 (11 / 11 / 12%) | needs the paired signal (co-op doc, K24), not built |
+| **The Begging King** #175, Copper, personal, Camp | Broke and standing still by day, each subject who passes tosses a coin: `8 + island` a day, 3 days an island | up to 1.5 / 1.8 / 2.2 (11 / 8 / 8%) | funny, but close to Pauper's Dawn: both pay for being broke. Needs a coin thrown from a unit |
 
-### 3.8 **What the River Took** (#179)
-
-| | |
-|---|---|
-| id, tier, scope, Banner, seals | `river_took`, Copper, personal, Saddle, 1 |
-| Text | "The river gives back what your purse spilled. Somewhere along the bank, at dawn." |
-| Rule | Coins that overflow your bag into the water are counted. At dawn they lie in one drift chest on the bank, within 30 u of the walls, until dusk. Coins knocked out by Greed do **not** count: that is the Grudge Ledger's work |
-| Cap | 12 a day, and never more than was lost |
-| Why it is fun | A walk along the water, and the river stops feeling like a tax |
-| When it matters | The morning after a rich day, above all if a raid came between |
-| Coins | **makes none.** It returns 0 to 12 a day, so it has no income share |
-| Common Purse, Deep Pockets | they catch first. Beside a big stash it is nearly dead, so offer it only to a monarch without one |
-| Strongbox, Granary | none |
-| Pauper's Dawn | coins in the chest are not in the purse; its 3 dawns an island bound it |
-| Hooks | **exist:** the fall hook (`Player.CoinFellFromBag`), on the owner's machine. **New:** telling whether a fallen coin went into the water, a count to the host, the world marker |
-| Cue | a 12×8 px chest with weed on the lid and a 2-drawing lap of water |
-| Risks | The only card here that relies on an owner's count. The host must cap it by what its own copy of that wallet lost |
+**Cut: What the River Took (#179).** It gave back overflow. Deep Pockets, Common Purse and the Sheaf Full bonus already stop overflow reaching the river. It made nothing, was dead beside a stash, and was the only card that trusted a client's count. The number is free again.
 
 ---
 
-## 4. One piece of work that unlocks five cards
-
-**The world marker.** A thing of ours at a place: `id, kind, x, stage, ends_at, seats that may see it`. The host keeps it in the sidecar, sends it to the seats allowed, and checks whether a monarch is near enough to take it. Penny Sapling, Magpie's Nest, Fallen Star, Torn Map and What the River Took are each a marker with different rules. One message (`MARK`, the next free kind), one sweep, one drawing path.
-
-Build it with the first of them. The others then cost their rule and their art.
+## 4. The world marker
+A thing of ours at a place: `{id, kind, x, stage, ends_day, seats}`. The host keeps it (a `marks` list in the camp's sidecar; an old file without it reads as none), checks who stands near, and sends `MARK` (the next free kind) with the full list **that seat may see**, on a change, every 5 s while not empty, and to a joiner. A client draws only what it was sent, so Torn Map's secret is kept on the wire too. Torn Map and Penny Sapling use it now; Fallen Star and Magpie's Nest later.
 
 ---
 
-## 5. Ranked
+## 5. First batch
 
-Fun and work run 1 to 5. The order is fun against work; co-op breaks ties.
+| | Card | In one line | Co-op |
+|---|---|---|---|
+| 1 | **Royal Angler** #171 | Press once, and a coin comes up every pull; the longer you sit, the better the chance of something strange, up to a purse of 20 | a crewmate beside you adds chances |
+| 2 | **Torn Map** #176 | Two buried pits: you see your friend's mark, your friend sees yours | needs two |
+| 3 | **Penny Sapling** #172 | Drop a coin on bare grass and grow a coin tree | anyone may pick |
+| 4 | **Beaters** #177 | Trap a deer between two crowns and it spills coins both ways | needs two |
 
-| Rank | Card | Co-op | Fun | Work | The work, named | Income, islands 1 / 3 / 5 |
-|---|---|---|---|---|---|---|
-| 1 | **Royal Angler** #171 | together, not required | 5 | 4 | cast state on the host, two messages, the rear change, a rod layer, the drawings of §2.9 | 29 / 18 / 14%; ceiling 51 / 31 / 25% |
-| 2 | **Torn Map** #176 | **yes** | 5 | 3 | world marker shown per seat, pair check | 16 / 14 / 14% |
-| 3 | **Penny Sapling** #172 | no | 5 | 3 | drop rule, growth at dawn, trampling, 6 drawings | 16 / 10 / 8% |
-| 4 | **Beaters** #177 | **yes** | 4 | 2 | a deer sweep; almost no art | 14 / 9 / 7% |
-| 5 | **Fallen Star** #174 | helps | 4 | 2 | one marker and a streak | 7 / 7 / 8% |
-| 6 | **Magpie's Nest** #173 | helps | 4 | 3 | choosing a tree, a marker, a bird | 11 / 9 / 8% |
-| 7 | **The Begging King** #175 | no | 4 | 3 | subjects near a spot, a tossed coin | up to 11 / 8 / 8% |
-| 8 | **King's Derby** #178 | **yes** | 4 | 4 | paired signal, race state, pennants | 11 / 11 / 12% |
-| 9 | **What the River Took** #179 | no | 2 | 3 | owner's count to the host, a marker | makes none |
+**All four held, typical use:** 10.1 / 11.0 / 11.9 coins a day for a player who holds them all, sheet 73 / 48 / 41%. For a crew of two (one angler, one planter) that is 103 / 71 / 62 crew %. **So the batch can double a pair's island 1 income on the model.** It takes four picks, two of them Gems, so a crew holds them all only for the end of island 1 at best. Still the first thing to check on real runs. Knobs, in order: the fish (3 a dawn to 2), the Map (every third dawn to every fourth), the Sapling's last step.
 
-### First batch
-1. **Royal Angler**, what he asked for.
-2. **Torn Map**, the co-op card of the batch. It brings the world marker.
-3. **Penny Sapling**, coins from a tree you planted. Uses the marker.
-4. **Beaters**, the cheapest co-op card here.
-5. **Fallen Star**, the night card. Uses the marker.
-
-Two need a crew, three work alone.
-
-**Next:** Magpie's Nest and The Begging King, then King's Derby once another card needs the paired signal. Leave What the River Took unless overflow turns out to annoy players without a saddlebag.
-
-**All five held at once**, at the typical figures, add about 82% to income on island 1 and 51% on island 5. That is a lot, though it takes five picks (two Gems, three Coppers) and all of them cost daylight or danger. Check it on real runs. The knobs, in order: Angler's bites, every third dawn to every fourth for the Map, the Sapling's last step.
+AUGMENTS limits sealed coin generators to 12 a day and 30 an island. Pass 2's coin cards already pass the second, and so do these.
 
 ---
 
-## 6. For the builder
-- **Numbers:** #171-#179. Check that no other branch took them first.
-- **Pool:** the batch moves the launch count and the Banner counts, so `LIVE_POOL` and the `summarize` check change with it.
-- **Writ gems:** none of these makes a gem, so the cap of 4 is untouched.
-- **Tests for §2.4,** in a pure module: every row sums to 100; the ordinary split is the same at every streak; a full day's expected coins are 7.125 at seal 1 and 8.1325 at seal 2; a seventh bite never comes.
-- **Order of overflow stays:** stash or pool, then Press, then the ground or the river.
+## 6. Build spec, first batch
+
+Build in this order; each step lands alone: **A** Royal Angler, **B** the marker with Torn Map, **C** Penny Sapling, **D** Beaters. Rebase on the Ragged Riders branch if it lands first: both touch `mod.rs`, `commands.json` and the pack counts.
+
+### 6.1 Files
+
+| File | A: Royal Angler | B, C, D |
+|---|---|---|
+| `mods/coinfall/cards/*.toml` | `royal_angler.toml`: gem, personal, sheaf, seals 2, launch, `verb = "crew"`, `kind = "royal_angler"`. The verb takes a personal solo card: only the Kin Banner demands `multiplayer_only` [built] | `torn_map.toml`, `penny_sapling.toml`, `beaters.toml`, the same verb |
+| `crates/kmp-coinfall/src/card.rs` | `CrewKind::RoyalAngler` | `TornMap`, `PennySapling`, `Beaters` |
+| `crates/kmp-coinfall/src/fishing.rs` (new, pure) | `SHOAL = 9`, `REGROW = [3, 2]`, the ladder, `opens(seals, company)`, `table(row, …)`, `roll(table, u)`, `pull_seed(key, reign, name, n)`, `regrow(missing, days, anglers)`, a `Line` with times passed in: out, bite, catch, pause, quiet | – |
+| `crates/kmp-coinfall/src/gold.rs` (new, pure) | – | who sees which mark, both-held timer, flag placement against walls and portals; growth steps; deer pinned, cap by crew size |
+| `crates/kmp-coinfall/src/crew.rs` | `SignalAt.line_out`, `.standing`; `Use::PutAway`, `Use::Cast`; the order of §2.9 | – |
+| `crates/kmp-coinfall/src/lib.rs` | the module; the pack counts | same |
+| `crates/kmp-loader/src/coinfall/fishing.rs` (new) | host: lines, ticks from the crew sweep, catch by `economy::queue`; owner: stop rule, cues | – |
+| `crates/kmp-loader/src/coinfall/gold.rs` (new) | – | host: marks, ground-coin sweep, deer sweep; everyone: cues |
+| `crates/kmp-loader/src/coinfall/crew.rs` | `on_signal`: perch only when a send is left; fill the new facts. `own_tick`: no rear for a standing angler. `Msg::Let` also drops the line. A hit ends a line. `lines` in the view | call into `gold.rs` |
+| `crates/kmp-loader/src/coinfall/net.rs` | `CrewView.lines` (and `shape()` clears its clocks); `decode` bounds slot, state, rings 0-3, row 0-3 | `MARK`: the next free kind, at most 16 marks |
+| `crates/kmp-loader/src/coinfall/mod.rs` | in `dawn`, regrow by `f.day - c.last_dawn` **before** `last_dawn` is set; tick; `reset` and `stand_down` | dawn and dusk of marks |
+| `crates/kmp-loader/src/coinfall/save.rs` | nothing: the two keys ride in `caps` | `marks` |
+| `crates/kmp-loader/data/contract.txt` | `Holder splashMidPrefab`, `Droppable splashSound` | `Deer` class and position, `Holder buildingDustPrefab`; `Droppable dropper` is there |
+| `crates/kmp-loader/data/commands.json`, the Coinfall debug commands | test only: `fish {slot, row?, missing?, u?}` forces the next number | `mark {kind, x}` |
+| `tools/art/gen_art.py`, `palette.toml` | the drawings of §2.13 | flag, X, pit, sapling steps, "!" (Hue and Cry's) |
+| Docs | a build record in this doc, STATUS, the AUGMENTS seals list | same |
+
+### 6.2 Named tests (`tools/build.ps1 test --package <crate> <name>`)
+
+`kmp-coinfall`:
+- `fishing::the_ordinary_catch_is_one_coin_at_every_row`
+- `fishing::a_row_opens_catches_and_never_changes_a_chance_or_a_value`
+- `fishing::every_table_sums_to_one`
+- `fishing::a_full_sitting_is_worth_what_the_doc_says` (16.31 at seal 1, 19.01 at seal 2, 3.16 for three pulls)
+- `fishing::company_opens_one_pull_sooner_and_the_purse_still_needs_one`
+- `fishing::the_water_rests_and_never_holds_more_than_nine`
+- `fishing::the_same_pull_gives_the_same_luck_after_a_reload`
+- `fishing::a_row_lives_five_seconds_past_the_water`
+- `fishing::a_cancelled_cast_costs_nothing`
+- `crew::the_signal_table_reads_top_to_bottom` (extended: line out first, cast above the walk home)
+- `gold::nobody_sees_the_mark_they_must_stand_on`
+- `gold::both_marks_must_be_held_together`
+- `gold::the_flag_keeps_clear_of_portals_and_walls`
+- `gold::a_sapling_bears_2_4_7_10_and_14_outside`
+- `gold::a_deer_pays_once_and_four_coins_whatever_fat_game_says`
+- counts: `pack_tests::launch_pack_validates` (cards +4, launch +4, Sheaf +2, Kin +2, personal +2, capped +1, unique +3) and `pack_tests::launch_pack_keeps_growing_for_30_islands`
+
+`kmp-loader`:
+- `net::a_line_and_a_mark_survive_the_wire`, `net::a_line_out_of_range_is_refused`
+- `fishing::a_nudge_of_the_stick_right_after_the_press_is_ignored`
+- `fishing::fish_and_pulls_go_by_name_not_by_seat`
+- `save::marks_survive_the_sidecar_and_an_old_file_has_none`
+- `effects::the_in_game_pool_never_runs_dry` (`LIVE_POOL` is 78 today, +4)
+
+### 6.3 One short live run (rig, two copies, rig saves, sound off)
+Before step A's art, one read-only pass answers reads 1, 2 and 6. After D, one run:
+1. Host grants all four. The client casts with the test press: three pulls, then rides off. Expect 3 coins in the client's purse on both machines, 6 fish left, line gone on both.
+2. `fish {u}` forces a Sunken Purse. Shot at 1:1 by day and by night. Purse +20, none lost.
+3. Force a Greed hit in mid-cast. Line and row gone.
+4. Draft opened in mid-cast: the line stays, the pull pays.
+5. Quit without saving, load, pull again in the same row: the same catch.
+6. `mark` a Torn Map: shot from each copy shows one X each, not the same one. Stand, wait 2 s, pits open.
+7. The client drops a coin on grass and walks off: a sprout on both. Advance four dawns, ride through: 10 coins.
+8. Pin a deer: 2 coins each side. The same deer again: nothing.
+
+A real pad in hand (L3) stays for Stephen, with the other pad checks in STATUS.
+
+### 6.4 Live reads
+
+| # | Question | Decides |
+|---|---|---|
+| 1 | The front water in each biome and in winter: height on screen, frozen look | bobber height, ice hole |
+| 2 | How far an L3 press moves the steed; whether `own_dir_held_ms` sees it | the 0.4 s grace |
+| 3 | `splashMidPrefab` spawned by us: one machine only? Back to its pool? | our own splash drawing instead |
+| 4 | Where 20 coins land around a monarch, how many the client picks up, whether a crewmate or subject takes them first | bursts, spread |
+| 5 | What marks a monarch in a cave, portal or boat on the host | the "no" list of §2.3 |
+| 6 | `dropper` / `droppedBy` on the host for a client's dropped coin, and whether the dropper picks it up again inside 2 s | Penny Sapling without a message |
+| 7 | Does a still monarch really not scare a deer (`Deer.IsThreat`)? The prefab's `threatRange` | 5 u in Beaters |
+| 8 | `Director.secondsPerInGameHour` | the length of a day here is [web] |
+| 9 | Overlay sprites at night beside the game's own | a darker ramp |
+| 10 | Real income a day from `director.jsonl` | every percentage here |
+
+---
 
 ## 7. Open for Stephen
 Each runs on the recommendation unless he says otherwise.
-1. **May a pull come up as weed (3 in 10)?** [Yes: it makes the pull worth watching. If every pull must pay a coin, drop to 5 bites a day.]
-2. **Gem or Copper for fishing?** [Gem, for its ceiling. As a Copper it would turn up more often, and 4 bites a day would suit it.]
+1. **The fish run out: 9 pulls (about 90 s), then 3 come back each dawn. Is that enough sitting?** [Yes. It lets one sitting run long enough for the rare catches, without making fishing the whole economy. The alternative is more fish, with a smaller bag.]
+2. **Only the player who drafts the card can fish, or the whole crew?** [Only the one who drafts it. If one pick let four players fish, it could come close to a whole crew's early income. A crewmate sitting next to them helps instead.]
+3. **Should that crewmate help the odds (rare catches open one pull sooner)?** [Yes. It gives two friends a reason to sit by the water, and it adds chances, not coins per catch.]
+
+---
+
+## 8. Critique: what changed and why
+
+| Id | Change | Why |
+|---|---|---|
+| G1 | **No empty pulls.** Weed (0 coins, 30%) and the double coin (5%) are gone; an ordinary pull is always one coin. | "When you pull the rod out of the water a coin comes out." A pull that pays nothing broke that. It was an open question; his words answer it. |
+| G2 | **6 bites a day became 9 fish that regrow 3 a dawn.** | With 6 bites only pulls 5 and 6 could land the bag: 5.9% on a perfect day, 1 in 17, and 0% for someone who makes three casts. The row hardly mattered. Now a row runs 9 pulls and five of them can land it: 22.6% a sitting. The ceiling fell from 7.1 to 5.4 coins a day (51 to 39% on island 1). |
+| G3 | Purse chance 3% to 5%. Boot and Pike unchanged. | A real hope, see G2. The old figures were recomputed and were right: 7.1 and 8.1 a day. |
+| G4 | Seal 2 opens everything **two** pulls sooner, not one. | One pull sooner is worth 8% more coins here, too little for a second Gem pick. Now +17%, and a short stop can land the bag. |
+| G5 | Two or more anglers: 2 fish a dawn each. | Four anglers at the old cap made 145% of the modelled income of a four-player crew on island 1. Now 74%. |
+| G6 | **The yardstick is a crew's, not a player's.** Crew % added. | DIFFICULTY-SIM's formula has `√(N/2)`: it is the income of the whole crew at N = 2. Pass 2 copied it as "per player". Pass 2's own table needs the same correction. |
+| G7 | **The dice are fixed per pull**, by name and pull count. | The built `economy::chance` seeds from the clock, and unsaved play is undone by a reload: free re-rolls of a bad sitting. |
+| G8 | The rod goes away first on a second press; Rook Post yields when it has no send left. | The built table would have opened a rook instead of putting the rod away, and swallowed every press at a wall with Rook Post at seal 2. |
+| G9 | No rear at all for a standing angler (was: hold it back until a second answer). | Less code and no late rear. |
+| G10 | 0.4 s of grace after the press; standing still is loose; the owner's stop rules and the host only backs it up at 2 u (was 0.5 u). | L3 is a click of the movement stick. Relayed positions lag; the co-op doc asks for 2 u or more. |
+| G11 | A draft no longer puts the rod away. | Drafts hold the monarch still anyway. Less to build, and nothing lost to a screen the player did not ask for. |
+| G12 | **No new message kinds** for fishing: `LET` and `CREW` carry it. | Both do this job for the rein and the rook. `CREW` already goes to joiners. |
+| G13 | The "tied bag on the bank" is gone; auto-recast stops at 30 coins, not 40. | 39 + 20 overflowed. 29 + 20 fits, with no extra state and no bag to hide coins in at dusk. |
+| G14 | Drawn as overlay cues, not on the rider layer. **A shadow shows the row.** | The rider layer has only run on our own steed. The old design gave no sign that staying was paying off. |
+| G15 | Company rule added. | Stephen loves co-op cards, and fishing had nothing for two. |
+| G16 | "Standing still is a price" dropped from the rules. | Not at night inside the walls. The fish are the limit. |
+| G17 | **Torn Map: both marks now lie by one flag, 2.5-4 u apart** (were on opposite sides of the castle). | Each player has their own camera. With the marks a map apart, nobody could see the mark and the friend at once, so "left, left, stop" could not happen. Reward shared by at most 4, half a pit each. |
+| G18 | **Beaters pays a fixed 2 coins a side** and has one seal. | It read the deer's own purse. With Fat Game at seal 2, its own seal 2 and three deer it paid 12 coins a day each: 86% on island 1. |
+| G19 | Penny Sapling: one tree, one seal; the host finds the coin itself. | Two trees outside made 6.5 a day, 47% on island 1, from waiting. The draft never said how the host learns of a client's coin. |
+| G20 | What the River Took cut. | Duplicate of the stash and Sheaf Full, makes nothing, trusts a client's count. |
+| G21 | Batch of four; Fallen Star moves to next. | Five at once was a lot of money and a lot to judge in one go. Two of four are co-op. |
+| G22 | Rule 5 added: a gold card never multiplies another. | G18. |
+
+**Checked and left alone:** the trigger (one press); anywhere by the water; winter; Gem; the values 3, 7 and 20; the water facts in `CoinFellFromBag`; "different enough" from `PayableFishingRod`; Common Purse's limits; no coin count from a client.
