@@ -30,7 +30,7 @@ use kmp_coinfall::ragged::{self as rules, Book, Counts};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 const SWEEP_MS: u64 = 250;
@@ -99,11 +99,13 @@ pub fn enter(key: &str, caps: &Counts) {
     if book.total() > 0 {
         info!("coinfall: Ragged Riders: {} people aboard or owed from the last save", book.total());
     }
+    TIDY.store(false, Ordering::Relaxed);
     with(|s| *s = State { key: Some(key.to_string()), book, landed: tick_ms(), ..State::default() });
 }
 
 /// Not our campaign any more. The last save's copy stays.
 pub fn forget() {
+    TIDY.store(false, Ordering::Relaxed);
     with(|s| *s = State::default());
 }
 
@@ -115,6 +117,7 @@ pub fn new_reign(old: &Counts, new: &mut Counts) {
 
 /// Each poll: who sits where, what they hold, and the land being played.
 pub fn table(c: &Camp, roster: &[(u16, usize, String)], land: i32) {
+    TIDY.store(true, Ordering::Relaxed);
     let who: Vec<(usize, u16, String)> = roster.iter().map(|r| (r.1, r.0, r.2.clone())).collect();
     let seals = c.reign.present().into_iter().filter_map(|p| Some((p, *kmp_coinfall::crew::plan(&c.reign, p).get(&CrewKind::RaggedRiders)?))).collect();
     let landed = with(|s| {
@@ -481,6 +484,9 @@ static T_BOARD: AtomicUsize = AtomicUsize::new(0);
 static T_PROMOTE: AtomicUsize = AtomicUsize::new(0);
 static T_GONE: AtomicUsize = AtomicUsize::new(0);
 static T_SAVE: AtomicUsize = AtomicUsize::new(0);
+/// Coinfall has played in this campaign since it was loaded, so some settlers may be ours. A campaign
+/// without Coinfall keeps the game's own ways.
+static TIDY: AtomicBool = AtomicBool::new(false);
 static C_SAVES: AtomicU64 = AtomicU64::new(0);
 type BoardFn = unsafe extern "C-unwind" fn(Ptr, Ptr, u8, *const c_void);
 type PromoteFn = unsafe extern "C-unwind" fn(Ptr, Ptr, Ptr, *const c_void) -> Ptr;
@@ -534,7 +540,7 @@ unsafe extern "C-unwind" fn h_gone(this: Ptr, mi: *const c_void) {
     std::mem::transmute::<usize, GoneFn>(T_GONE.load(Ordering::Acquire))(this, mi);
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if let Some(sh) = crate::shared() {
-            if with(|s| s.key.is_some()) {
+            if TIDY.load(Ordering::Relaxed) {
                 vagrants::set_settler(&sh.rt, this, false);
             }
         }

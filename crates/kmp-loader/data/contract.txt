@@ -602,6 +602,7 @@ method opt Assembly-CSharp.dll - Steed IsManualAttackReady 0
 method opt Assembly-CSharp.dll - Steed IsAbilityInProgress 0
 method opt Assembly-CSharp.dll - Player UpdateActionState 5
 method opt Assembly-CSharp.dll - Player get_actionState 0
+method opt Assembly-CSharp.dll - Player get_currentSpeed 0
 method opt Assembly-CSharp.dll - Player get_mover 0
 method opt Assembly-CSharp.dll - Mover SetSpeed 1
 class  opt Assembly-CSharp.dll - ArrowAttack

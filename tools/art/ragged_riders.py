@@ -145,9 +145,8 @@ def review(path, ramps, shots):
         x, y = map(int, at.split(","))
         shot = Image.open(f).convert("RGB")
         ox, oy = (i % 2) * 490, h + (i // 2) * 420
-        im.paste(shot.crop((x - 60, y - 45, x + 60, y + 45)).resize((480, 360), Image.NEAREST), (ox, oy + 20))
-        im.paste(shot.crop((x - 60, y - 45, x + 60, y + 45)), (ox + 358, oy + 22))
-        d.text((ox + 4, oy + 4), label + " (x4, 1:1 in the corner)", fill=(230, 230, 230))
+        im.paste(shot.crop((x - 120, y - 90, x + 120, y + 90)).resize((480, 360), Image.NEAREST), (ox, oy + 20))
+        d.text((ox + 4, oy + 4), label + " (the 960x540 shot, x2)", fill=(230, 230, 230))
     im.save(path)
 
 
