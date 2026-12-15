@@ -197,10 +197,34 @@ Seals: a number is the last seal; ∞ is standing with its fade.
 
 ### 4.1 Ragged Riders (vagrant carry)
 
+**BUILT 2026-12-15. This block wins over the older rules under it.**
+
+**One seat (Stephen, 2026-12-15: "The ragged riders should take up the slot that picking up special characters does, like the farmer or baker").** A monarch carries one hermit or a load of riders, never both.
+- *What the game does with a second passenger:* it swaps. `Player.PickUpPassenger` first puts the one aboard down (`DumpPassenger`), then seats the new one, and nothing about a hermit's price or lock looks at the seat. So a paid hermit always boards.
+- *Riders aboard, a hermit is paid:* the riders step down on the spot as vagrants (inside the borders they wait at the castle, outside they go to a camp) and the hermit boards. Nobody pays for a ride they do not get.
+- *Hermit aboard, or paid and climbing on:* a camp gives nobody. The same for a monarch in another shape (`ActionState.Transformed`), which the game lets carry nobody.
+- The host decides for every monarch. Nothing is written to the Hermit-typed, saved `PlayerIslandData.passenger`, so a save stays valid without the mod.
+
+**Who answers a hit, in this order** (`kmp_coinfall::ragged::hit`, run by the host before the game's handler):
+
+| # | When | What happens | Riders |
+|---|---|---|---|
+| 1 | Kin Full's free hit is there, coins in the purse | nothing at all | stay |
+| 2 | a hermit is in the seat | the game's own rule: the hermit gets off, no coins, no Strongbox coins spent | none aboard |
+| 3 | riders, seal 2 and up, coins in the purse | Greed drags one rider off for good; the purse stays shut | one gone |
+| 4 | empty purse, Strongbox has coins (own stash or the Common Purse's pool) | those coins are knocked out instead of the crown | one falls off |
+| 5 | else | the game's hit: coins, or the crown on an empty purse | one falls off; all when the crown goes |
+
+Riders never save the crown: with an empty purse the answer does not depend on them. The Grudge Ledger writes what left the purse, so 1-3 write nothing. A `Stealer` hit goes straight for the crown in the game and skips 2 and 3, and a petrified monarch loses no coins and no rider. A fallen rider flees to the nearest camp.
+
+**Where people are.** A vagrant is in the world or in the host's book (aboard, kept for an absent player, or owed to the castle), never in both. The game writes an island's vagrants in `IslandSaveData.Save`; the book is copied at that moment and only that copy goes to the sidecar.
+
+*The older design text follows. Not built that way: `RIDERS`/`RIDER_LOST` (one `RAGGED` message with whole counts instead), the owner's mirror of the count (the host runs the hit), `camp.RemoveBeggar` and `BeggarCamp.SpawnBeggar` (the pool's networked despawn and spawn do it), the walk-back tick (not needed).*
+
 **Pickup.**
 - The host sweeps every 0.25 s for each monarch who holds the writ.
 - A vagrant is taken when the monarch rides at a **walk, not a gallop** (the same rule as a ruin chest), within 1.5 u of a vagrant that:
-  - has a `camp`;
+  - does not already wait at the castle (built: the game's `settler` flag; a `camp` is missing for up to a minute after a load);
   - is not player-controlled (`ShouldPlayerControl` is false);
   - is not scared;
   - is not walking to a baker (`hasFoundBaker` is false);
@@ -218,8 +242,8 @@ Seals: a number is the last seal; ∞ is standing with its fade.
 **Look.**
 - New pixel-art sprites, 1-6 ragged figures piled on the steed's back behind the monarch, one frame per count, in the game's style (STYLE-BIBLE, SPRITE-STUDIO).
 - The sprite is attached to the steed the way `PlayerCargoCarrier` follows `HandleSteedChange`, so it moves to a new steed when you change mounts.
-- It is drawn on every machine from `RIDERS`. The vanilla Hermit passenger seat and `PlayerIslandData.passenger` are **not** used: that slot is typed Hermit and saved.
-- A hermit passenger and riders can be carried together.
+- It is drawn on every machine from the host's counts, at the steed's own passenger seat. `PlayerIslandData.passenger` is **not** written: that slot is typed Hermit and saved.
+- ~~A hermit passenger and riders can be carried together.~~ Overruled: one seat, see above.
 
 **Delivery.**
 - When the monarch is within 4 u of `castle_x` (already in `game.rs`), at a walk, all riders get off.
@@ -494,10 +518,35 @@ Live checks (solo rig, 2026-12-13): a felled tree gave 3 extra bursts (6 coins);
 | Card | Missing piece |
 |---|---|
 | Common Purse #142 | a pooled stash across machines: an owner→host `STASH` message, and a host-side pool that pays into each owner's purse |
-| Ragged Riders #143 (V8) | a camp-less vagrant that follows a monarch: a per-frame follow on the host, `RIDERS`/`RIDER_LOST` messages, rider sprites, and the hit rule |
-| Poorhouse #144 (V9) | counting vagrants waiting at the castle, and promoting them to peasants at dawn |
 | Kindly Crown retune | a refund on `beggar_recruited` (it stays in the later set as it was) |
-| Hand-Me-Downs | retuned (chance 0.3, bow, hammer or scythe), but `promote` (V9) is not built, so it stays out of the in-game pool |
 | Gilded Bait / Hungry Dark rewards | Greedmarks are not playable yet. Their `top_up 40` + `stash_fill` rewards wait for the Greedmark verbs; the TOMLs are unchanged |
 | HUD sack sprite | `coinfall/ui.rs` belonged to another agent this pass. `coinfall` state `stash` shows the numbers |
 | Stash routing of the Sheaf rank share (§7) | the ranks themselves are not built |
+
+### Vagrant cards (V8 and the host half of V9, 2026-12-15)
+
+Built: **Ragged Riders #143**, **Poorhouse #144** and **Hand-Me-Downs**. `LIVE_POOL` is 81.
+
+| Part | Where |
+|---|---|
+| Rules, the book of people, seat rule, hit order, Poorhouse count | `kmp-coinfall/src/ragged.rs` (pure, named tests) |
+| Gate "a monarch holds X" (`GateCond::Holds`), recruit tools | `card.rs`, `engine.rs`, `effects.rs` |
+| Vagrants in the game: find, take, put | loader `coinfall/vagrants.rs` |
+| Sweep, hooks, message, sprites, sounds | loader `coinfall/ragged.rs`; `RAGGED` is message 15 |
+| Sprites, 1-6 figures | `tools/art/ragged_riders.py` -> `crates/kmp-loader/data/ragged_riders.txt` |
+
+What the game does (read and seen live before building):
+- `Pool.Despawn(object, synced)` and `Pool.SpawnGO` on the host remove and add a vagrant on every machine.
+- A camp-less vagrant with `settler` set walks to the castle and stays there. One without it adopts the nearest camp after about 50 s.
+- The save keeps a camp-less settler, so there is no sidecar waiting count.
+- A Greed Knight's hit takes 3 coins.
+- A pooled vagrant keeps its old `camp` and `settler`: `put` sets both, and `Beggar.OnDisable` clears `settler`. Without that, delivered people walked back to their old camp.
+
+Differences from the design:
+- **Poorhouse** counts settlers and any free vagrant within 8 u of the castle. Its peasants count as recruits for Hand-Me-Downs.
+- **Hand-Me-Downs** gives the tool by a second `Character.Promote` one tick after the hire. A unit a player steers is left alone.
+- **Crown:** a monarch without a crown picks nobody up.
+- **Mode switched off while people are aboard:** they are all set down at the castle.
+- **Sounds** are the game's own passenger sounds; none were made.
+
+Still out: Kindly Crown, Camp Full, Wagon Train.

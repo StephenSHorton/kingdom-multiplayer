@@ -964,8 +964,7 @@ S1-S6 run on the recommendations; they are DECISIONS-2026-12-12 items 18-23. The
 
 **Parked, with reasons:**
 - **#166 Changeling Crowns** (card written, `set = "later"`, `playable` refuses it): it needs the oath (sworn partners, §2.7), which is not built.
-- **#143 Ragged Riders** (step 4): needs V8, which pass 2 parked. That is a host sweep that despawns and respawns vagrants, a `RIDERS` message and a rider sprite on the steed.
-- **#144 Poorhouse** (step 4): needs V9 `promote` (turn a vagrant into a peasant), which is designed and not wired, and V8 to bring the vagrants in.
+- **#143 Ragged Riders** and **#144 Poorhouse** (step 4): built 2026-12-15, see COINFALL-PASS-2 §4.1 and §12. `RAGGED` (message 15) carries the host's rider counts.
 - **Raise the Roof's +0.2 wall bonus** (`bonusHitPointsMultiplier` per wall, not reapplied) is not built. The wall bonus we have is one number for every wall (the `Wall.GetTotalMaxHitPoints` hook). This needs a write to the one wall a finished site turns into, and nothing finds that wall yet.
 - **Even Keel's coin arc** between purses: needs a message naming who gave and who got, and a coin sprite flown between two world points. Only the sparkle is shown.
 - **The day caps of Rook Post and Lead Rein** are kept by seat, so a player who takes another's seat the same day takes over its caps. The Common Purse ledgers go by name.

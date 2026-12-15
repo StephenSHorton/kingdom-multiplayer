@@ -318,7 +318,9 @@ unsafe fn sweep(rt: &Runtime) {
         all.sort_by(|a, b| (a.at[0] - at[0]).abs().total_cmp(&(b.at[0] - at[0]).abs()));
         let mut got = 0;
         all.retain(|v| {
-            if got >= room || !v.camp || !v.free || (v.at[0] - at[0]).abs() > rules::PICK_UP {
+            // Not `camp`: after a load the game hands camps out again only within the first minute
+            // (seen live). Who waits at the castle is a settler.
+            if got >= room || v.settler || !v.free || (v.at[0] - at[0]).abs() > rules::PICK_UP {
                 return true;
             }
             match vagrants::take(rt, v.obj) {
@@ -775,7 +777,7 @@ mod tests {
         let s = sheet(ART).expect("sheet");
         let drawn: Vec<usize> = s.pics.iter().map(|p| p.iter().filter(|c| c[3] > 0).count()).collect();
         assert!(drawn.windows(2).all(|w| w[0] < w[1]), "more riders, more pixels: {drawn:?}");
-        assert!(s.pivot.0 > 0 && s.pivot.0 < s.w && s.pivot.1 >= 0 && s.pivot.1 < s.h);
+        assert!(s.pivot.0 > 0 && s.pivot.0 < s.w && s.pivot.1.abs() < 12, "the seat is at the first one's feet: {:?}", s.pivot);
         assert!(sheet("size 2 1\npivot 0 0\nriders 1\na.\n").is_none(), "an unknown colour");
     }
 

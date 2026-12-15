@@ -73,11 +73,14 @@ pub unsafe fn put(rt: &Runtime, at: [f32; 3], settler: bool, home: bool) -> Resu
     }
     let v = crate::nplayer::component(rt, new, ACS, "", "Beggar", false)?;
     set_settler(rt, v, settler);
+    // One out of the pool still points at the camp it had before (seen live): a settler would walk
+    // back there.
+    let camp = if home { nearest_camp(rt, at[0]) } else { None };
+    if let Some(a) = crate::coop::field_addr(rt, v, "camp") {
+        rt.set_ref_field(v, a, camp.unwrap_or(std::ptr::null_mut()));
+    }
     if home {
-        if let Some(c) = nearest_camp(rt, at[0]) {
-            if let Some(a) = crate::coop::field_addr(rt, v, "camp") {
-                rt.set_ref_field(v, a, c);
-            }
+        if camp.is_some() {
             let mut secs = 6.0f32;
             let _ = invoke_inst(rt, v, "Scare", &mut [&mut secs as *mut f32 as *mut c_void]);
         }

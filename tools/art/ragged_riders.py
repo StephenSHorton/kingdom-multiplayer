@@ -85,6 +85,8 @@ FIGURES = [
 PLACES = [(0, 0), (-7, 0), (-3, 7), (-13, 0), (-10, 7), (-6, 14)]
 W, H = 23, 25
 SEAT = (18, 0)
+# The first one sits this far above the seat point, where a hermit shows (seen on two steeds).
+LIFT = 5
 BACK_TO_FRONT = [3, 1, 0, 4, 2, 5]
 
 
@@ -114,7 +116,7 @@ def sheet(ramps):
     pics = [picture(n, ramps) for n in range(1, 7)]
     colours = sorted({c for p in pics for c in p.values()})
     name = {c: "abcdefghijklmnopqrstuvwxyz"[i] for i, c in enumerate(colours)}
-    out = ["# Drawn by tools/art/ragged_riders.py; do not edit by hand.", f"size {W} {H}", f"pivot {SEAT[0]} {SEAT[1]}"]
+    out = ["# Drawn by tools/art/ragged_riders.py; do not edit by hand.", f"size {W} {H}", f"pivot {SEAT[0]} {SEAT[1] - LIFT}"]
     out += [f"colour {name[c]} #{c[0]:02x}{c[1]:02x}{c[2]:02x}" for c in colours]
     for n, p in enumerate(pics, 1):
         out.append(f"riders {n}")

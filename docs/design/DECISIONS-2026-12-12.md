@@ -40,3 +40,9 @@ Recommendations taken by the build; Stephen may change any of them.
 21. **S4: Leaving while one's crown is held open ends the reign for everyone** (recommendation taken, Stephen may change). Applies to Catch the Crown and Run Them Down, neither built yet.
 22. **S5: Strongbox joins the `crown_saver` group** (recommendation taken, Stephen may change). Built: `exclusive_group = "crown_saver"` in strongbox.toml.
 23. **S6: One Crown Between Us is a Greedmark-style dare taken with a Surge, not a pool writ** (recommendation taken, Stephen may change). Not built.
+
+## Vagrant cards (Stephen, 2026-12-15)
+
+24. **Ragged Riders and Poorhouse: yes, build them.** Built with Hand-Me-Downs (COINFALL-PASS-2 §12).
+25. **Riders take the passenger seat.** His words: "The ragged riders should take up the slot that picking up special characters does, like the farmer or baker". A monarch carries one hermit or a load of riders, never both. This overrides §4.1's "can be carried together". The game swaps passengers, so a paid hermit boards and the riders step down.
+26. **No switch that turns Coinfall on for an existing save.** Offered after a friend's old save showed no cards; he said no.

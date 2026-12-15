@@ -414,6 +414,17 @@ Co-op writs (COINFALL-COOP-CARDS §11).
   - The client's `stash.host_notices` climbs and its `last_hit` says "host's word"; the host's `alarms.raised` goes up.
   - This ends the campaign if a crown goes, so do it last.
 
+### Vagrant cards (Ragged Riders, Poorhouse, Hand-Me-Downs)
+
+- **Setup:** seeded host plus a client, opt in, `press {"sprint":true}` on both, then `grant {"writ":"ragged_riders","seals":1,"slot":1}`.
+- **What `coinfall` shows:** `ragged`: `aboard` per slot, `seals`, `away`, `owed`, `in_the_book`, counters, `saved` (the copy the last game save met), `drawn`.
+- **People:** `vagrants` lists them with `camp`, `settler`, `free`, and each monarch with `running` and `hermit`. `{"op":"put","x":133,"n":4,"home":true}` adds camp people, `"settler":true` adds waiting ones, `{"op":"landfall"}` brings all riders ashore as after a crossing (not a real one).
+- **Pickup and delivery:** teleport to a camp vagrant, walk over it with `move {"dx":4,"speed":1.2}`, then walk within 4 u of the castle. A drawn card hides the steed in shots: `press` sprint first.
+- **Hire:** stand next to one at the castle, `pay {"ms":80}`.
+- **Seat:** pay a hermit with `pay {"ms":3000}`. Hermits walk about, so repeat until `hermit` is true.
+- **Hits:** `spawn {"name":"GreedKnight","dx":2}` outside the walls, and teleport home after the first hit. It empties the purse and takes the crown within seconds.
+- **Reload:** `invoke {"class":"Managers","field":"game","method":"TriggerSave"}`, kill, relaunch with the sidecar as `--seed-home`.
+
 ## Mod manager (core, `manager.rs`)
 
 The **Mods** entry sits under Options in the game's own menu column (`Main Buttons/Buttons`, a clone of the Options button); the screen it opens is built from clones of the same stone button inside the menu's canvas. No real keys on the rig: drive it with ctl `manager`.

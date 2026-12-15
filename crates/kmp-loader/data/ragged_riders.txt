@@ -1,6 +1,6 @@
 # Drawn by tools/art/ragged_riders.py; do not edit by hand.
 size 23 25
-pivot 18 0
+pivot 18 -5
 colour a #390a0c
 colour b #443b31
 colour c #4e1c16

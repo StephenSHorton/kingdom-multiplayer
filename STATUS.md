@@ -4,12 +4,10 @@ Read research/RESEARCH.md and memory note kingdom-multiplayer-project first.
 
 The mod kit is named **Crownkit** (Stephen, 2026-12-12): user-facing text says Crownkit; the repo, the `kmp-` crates, the lobby tag value and the `%LOCALAPPDATA%/kingdom-multiplayer` folder keep their names. Stephen's 12-12 decisions: docs/design/DECISIONS-2026-12-12.md (the 12-11 ones: DECISIONS-2026-12-11.md).
 
-## NEXT SESSION: START HERE (stopped after 0.2.5)
-Released: 0.2.5 (tag v0.2.5), from master. Nothing is half-built and no workflow is running. The Steam folder on the dev PC still holds 0.1.3 (dll a647d4d7); run `Install.bat` from the 0.2.5 zip before playing with others. Sections further down are history; this list wins where they disagree.
+## NEXT SESSION: START HERE (after 0.2.5)
+Released: 0.2.5 (tag v0.2.5), from master. Since then, not released: the vagrant cards (Ragged Riders, Poorhouse, Hand-Me-Downs; last section of this file). The Steam folder on the dev PC still holds 0.1.3 (dll a647d4d7); run `Install.bat` from the 0.2.5 zip before playing with others. Sections further down are history; this list wins where they disagree.
 
 **Ask or tell Stephen first**
-- Go on with Ragged Riders (#143) + Poorhouse (#144)? Offered, not answered.
-- A Coinfall switch for the campaign being played, so an old save can join in? Offered after a friend's old save showed no cards, not answered.
 - DECISIONS 12-12 items 18-23 (co-op writ questions S1-S6) are recommendations taken without an answer from him; he can change any.
 - How the real sessions went. Wanted: `logs/kmp.log` from anything odd.
 
@@ -19,13 +17,15 @@ Released: 0.2.5 (tag v0.2.5), from master. Nothing is half-built and no workflow
 - Coinfall pass 2 and the co-op writs with 3 or more players: every run had at most 2.
 
 **Built, never seen working in a game**
+- Vagrant cards: a real crossing with riders aboard, riders spilling when the crown goes, a hit with Strongbox or Kin Full while carrying, 3 or more players.
 - Co-op: Even Keel, Hue and Cry's speed boost, Kin Full's free hit, the siege's Crown draft, Lead Rein's rule that tossed coins are not charged, the signal's rear on a crewmate's screen.
 - Pass 2: Pauper's Dawn, Winter Stores, Landfall Purse, the land / blood moon / spring payouts, the Granary's releases, Golden Grove's gems, Plunder Sack's and Siegebreaker's stash fills. Balance against real runs is owed.
 - The director's bank reset on a lost crown (6ddadb4): no test of its own either.
 - A content pack switched off in the Mods screen, then a relaunch; the Mods screen locked on a joined client.
 
 **Not built**
-- Parked writs: Changeling Crowns #166 (needs the oath), Ragged Riders (V8 vagrant carry), Poorhouse and Hand-Me-Downs (V9 promote), One Crown Between Us and the other crown-saving writs; the rest of the 21 co-op writs are design only (COINFALL-COOP-CARDS.md). Reasons: that doc's section 11 and COINFALL-PASS-2.md section 12.
+- A switch that turns Coinfall on for an existing save: Stephen said no (2026-12-15, DECISIONS 12-12 item 26). Do not offer it again.
+- Parked writs: Changeling Crowns #166 (needs the oath), Kindly Crown, Camp Full and Wagon Train, One Crown Between Us and the other crown-saving writs; the rest of the 21 co-op writs are design only (COINFALL-COOP-CARDS.md). Reasons: that doc's section 11 and COINFALL-PASS-2.md section 12.
 - Bastion got no new writ in pass 2 (idea: Mason's Salvage) and has no playable Crown.
 - The new steeds and the chain gun cannot be found in a normal game. Only test zips carry the helper that gives one.
 - The Mods screen has room for 10 rows; more content packs need a third column.
@@ -1271,3 +1271,21 @@ Built from COINFALL-COOP-CARDS.md on the critique's amendments (§9). The build 
 - The steam folder's version.dll is unchanged (a647d4d7), and no game was left.
 
 **Still not seen live:** Even Keel, a late `LEVIED`, Kin Full's free hit, Hue and Cry's answering speed, the rear on a crewmate's screen, and breaking a portal for the Siege's Crown.
+
+## Vagrant cards: Ragged Riders, Poorhouse, Hand-Me-Downs (2026-12-15)
+
+Rules, hit order and what the game does: COINFALL-PASS-2 §4.1 and §12. Recipe: TESTING.md "Vagrant cards". Not the `riders` mod (loading screen): code, sidecar keys, state and logs here all say "ragged".
+
+**Seen live** (prefix `ragged`, seeded host plus 1 client unless noted):
+- **run-1797359470, run-1797359829** (before building): how vagrants spawn, wait and save.
+- **run-1797360990:** a client's pickup showed on both machines; the host's 4 riders stepped down for a paid hermit. Bug found: delivered people walked back to their old camp. Fixed.
+- **run-1797361419:** client pickup and delivery (they stay at the castle), a hire for 1 coin, and seal-1 hits (3 coins and one rider each).
+- **run-1797361816:** a seal-2 hit took one rider and no coin. The client left with 2 riders and got the 2 back once on its return. A Poorhouse dawn took 2 of 8. One Hand-Me-Downs archer. A client paid a hermit and its 2 riders stepped down.
+- **run-1797362394:** a client with a hermit walked through a camp and picked up nobody; the host carried 6.
+- **run-1797362571** (reload, 1 copy): 6 aboard and 2 waiting before the save, the same after it. The test landfall brought all 6 to the castle.
+- Vagrant and rider counts were equal on both machines at every check.
+- **run-1797362702** (reload, 1 copy, the final build): a pickup in the first seconds after a load. The build before needed the vagrant's `camp`, which a load only hands out again within the first minute.
+
+**Open:**
+- On the chariot the six figures stand in its flame, which tints the top one.
+- A Greed Knight by day empties a purse in seconds and then takes the crown: leave at once in tests.
