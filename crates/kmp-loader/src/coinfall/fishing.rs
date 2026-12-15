@@ -464,11 +464,12 @@ fn scene(v: &LineView, t: u64, hand: (i32, i32), bob: (i32, i32), tip: impl Fn(&
         }
     }
     if v.state == 2 && v.catch > 0 {
-        // Out of the water in five steps onto the bank, where a rare one pours.
-        let bank = (hand.0 + 22, 4);
+        // Out of the water in five steps onto the stone edge of the bank (nothing stands there to
+        // hide it), where a rare one pours.
+        let bank = (hand.0 + 24, -9);
         let k = (t / 67).min(5) as f32 / 5.0;
         let x = bob.0 as f32 + (bank.0 - bob.0) as f32 * k;
-        let y = bob.1 as f32 + (bank.1 - bob.1) as f32 * k + 72.0 * k * (1.0 - k);
+        let y = bob.1 as f32 + (bank.1 - bob.1) as f32 * k + 100.0 * k * (1.0 - k);
         let n = match t.checked_sub(400) {
             Some(p) if v.catch >= 4 => format!("catch{}_{}", v.catch, p / 120 % 3),
             _ => format!("catch{}", v.catch),

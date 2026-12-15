@@ -1295,3 +1295,12 @@ Rules, hit order and what the game does: COINFALL-PASS-2 §4.1 and §12. Recipe:
 - With 0 coins but gems in the purse, a hit takes a gem, and the riders all stay, at every seal.
 - The seeded host monarch carries a flame that covers part of the pile on both steeds looked at.
 - A Greed Knight by day empties a purse in seconds and then takes the crown: leave at once in tests.
+
+## Royal Angler, the fishing card (2026-12-15; branch worktree-wf_59ddc3fb-6b7-1 from master c7d78dd, loader 0.2.6, build 27314101)
+
+Design and as built: COINFALL-GOLD-CARDS §2 and §9 (with the answers to the live reads). Recipe: TESTING.md "Royal Angler".
+
+- **Built:** the card (#171), its lines on the host, the drawing on every screen, the test command `fish`. The ordinary catch is one coin at every row; only rarer catches open.
+- **Changed for released cards:** a tower is a perch for Rook Post only while a rook can come. A press there no longer vanishes in "not back yet" or "no more sends today". AUGMENTS §2.5: the 12 a day and 30 an island limit covers `payout` writs.
+- **Runs:** run-1797374977 (reads), run-1797376405 (alone, then host and client), run-1797377024 (reload, rejoin, opt out; final build). 0 save-tree changes, audio peak 0.
+- **Open:** L3 on a real pad, winter and other biomes, boat and cave, boot and pike in the game, play balance. For Penny Sapling: the dropper can pick its own coin up again after 1.5 s.

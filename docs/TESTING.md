@@ -425,6 +425,16 @@ Co-op writs (COINFALL-COOP-CARDS §11).
 - **Hits:** `spawn {"name":"GreedKnight","dx":2}` outside the walls, and teleport home after the first hit. It empties the purse and takes the crown within seconds.
 - **Reload:** `invoke {"class":"Managers","field":"game","method":"TriggerSave"}`, kill, relaunch with the sidecar as `--seed-home`.
 
+### Royal Angler (fishing)
+
+- **Setup:** seeded host, opt in, put the draft away, `grant {"writ":"royal_angler"}` (a client: `"slot":1`). It works before any `join`.
+- **Cast:** stand still for a second, then `press {"signal":true,"any_focus":true}`. The same press puts the rod away.
+- **`fish`** (host, test only): per player the fish left, pulls made, the row, and `next` (the next pull's number). `{"slot":1,"row":4,"missing":2,"u":0.01}` makes the next pull a purse of 20. Under 0.05 purse, under 0.09 pike, under 0.17 boot, if the row has opened them. A forced row holds only while a line is out or within 5 s of one.
+- **What `coinfall` shows:** `crew.fishing`: `lines` (host), `last` catch, `drawn` (every part on this screen and where); `crew.view.lines` is what the host sent.
+- **Riding off:** `press {"dir":1,"ms":400}` is the owner's own direction (the monarch does not move): the rod goes at once and the host hears `LET`. `move` moves the monarch without a key: only the host's 2 u backstop sees it.
+- **Hit:** client at x -60, cast, then on the host `spawn {"name":"GreedKnight","dx":...}` 2 u from the client. Teleport home after the first hit.
+- **Shots:** days differ in light. `set_time` to 10 or 11 h and try the next day until the sky is clear.
+
 ## Mod manager (core, `manager.rs`)
 
 The **Mods** entry sits under Options in the game's own menu column (`Main Buttons/Buttons`, a clone of the Options button); the screen it opens is built from clones of the same stone button inside the menu's canvas. No real keys on the rig: drive it with ctl `manager`.

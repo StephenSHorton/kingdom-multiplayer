@@ -1,6 +1,6 @@
 # Coinfall gold cards: fishing, and other ways to make a coin
 
-Status: design only, 2026-12-15, critiqued and reworked the same day (§8 lists every change). Nothing here is built and nothing was run in a game. The first batch is specified in §6.
+Status: designed, critiqued and reworked on 2026-12-15 (§8). Stephen said go to §7 as recommended the same day. **Royal Angler (#171) is built: §9 says what was built, where it differs from §2 and §6, and answers the live reads.** The other three cards are still design.
 
 Stephen: "We should make some clever gold generating cards too. It can't be overpowered, but I imagine one where you can fish. And it's random but when you pull the rod out of the water a coin comes out. And the number of coins can vary based on how many times you've fished already consecutively (like within 5 seconds of eachother). etc etc. No mini game, and the fishing can restarrt automatically so if a player actually wants to wait for a bit they don't have to manually press it. moving cancels it etc etc"
 
@@ -468,3 +468,56 @@ Each runs on the recommendation unless he says otherwise.
 | G22 | Rule 5 added: a gold card never multiplies another. | G18. |
 
 **Checked and left alone:** the trigger (one press); anywhere by the water; winter; Gem; the values 3, 7 and 20; the water facts in `CoinFellFromBag`; "different enough" from `PayableFishingRod`; Common Purse's limits; no coin count from a client.
+
+---
+
+## 9. As built: Royal Angler, and the live reads (2026-12-15, on 0.2.6)
+
+The code wins where it disagrees with §2 and §6.
+
+### 9.1 What is where
+- **Rules** (`kmp-coinfall/src/fishing.rs`, pure): catches, chances, fish, dice, the row, one line's clock, the owner's stop rule, standing still, the recast limit.
+- **Signal table** (`crew::resolve`): the order of §2.9. `crew::rook_takes` says what a rook called now may take. 0 = the tower is no perch, and the press goes on down the table. While a send is left Rook Post is unchanged; Raise the Roof, Hitch and Walk Home keep their rows.
+- **Game side** (`kmp-loader/src/coinfall/fishing.rs`): the host's `Water` (lines, rows, positions), the owner's stop, the drawing, the test command `fish`.
+- **Wire:** no new kind. `CREW` (8) gains `lines`, `LET` (14) also ends the sender's line. 16 is still the next free kind.
+- **Saved:** `shoal@<name>` and `pulls@<name>` in the camp's caps. Nothing else of a line is saved.
+- **Art:** `tools/art/royal_angler.py` writes `crates/kmp-loader/data/royal_angler.txt`.
+
+### 9.2 Differences from the spec
+| Spec | Built | Why |
+|---|---|---|
+| §2.13 overlay sprites | sprites in the world, children of the angler's steed, with its own lit material (`Pow-Diffuse`), as Ragged Riders are drawn | the biome's light, night and mirroring come for free; no night ramp needed |
+| rings 5, 9 and 13 wide | 5, 11 and 17 | nearer rings ran together into a mesh |
+| the catch lands at the feet | it lands on the stone edge of the bank; the coins fall at the feet | between the hooves a minnow could not be seen |
+| `splashMidPrefab` | our own splash (3 drawings) and `Droppable.splashSound` | the prefab is spawned through the pool, and whether a spawn stays on one machine is unknown |
+| §2.8 extra draw credit for a catch | nothing added | the built pool ledger does it: a spill is a deposit by name and raises the draw room by as much. It is a ledger per day, so the credit ends at dawn |
+| §2.7 "the stash or the Common Purse has 20 free" | the pool where the crew has one, else the angler's own stash | with the pool on a spill goes only there |
+| no rear for an angler who stands still | also none for the press that puts a line away | |
+| a refused rook logs its reason | the press goes on; with nothing else to do the log says "no rook: not back yet, or no more sends today" | |
+| ice hole | not drawn | winter not seen |
+
+### 9.3 Live reads of §6.4
+Runs: run-1797374977 (read only, 0.2.6 as released), run-1797376405 and run-1797377024 (with the card). Greece biome, land 5, days 18-25.
+
+| # | Answer | Evidence |
+|---|---|---|
+| 1 | The bank ends at world y 0.31, steeds stand at 0.88, the water fills the screen below. Coins splash at -0.8 to -0.2 in every biome [dump]. The bobber's waterline sits at 0 and lies in visible water at every zoom seen. **Winter and the other biomes: not seen** | shots, all three runs |
+| 2 | **Unseen: no pad on the rig.** The 0.4 s grace stays. `own_dir_held_ms` follows the monarch's own direction, a stick's too [dump] | static |
+| 3 | Not tried: no test command spawns it. Our own splash instead | static |
+| 4 | 20 coins fall within 0.8 u of the monarch. One that stands still picks up 14 or 15 of them in about a second; the rest lie until it rides through them, or a worker takes them | run-1797376405, three purses |
+| 5 | Boat: `Player.isOnBoat`. Cave: `Managers.caveHelper`, `IsPositionInCave(x)`. Crown: `Player.get_hasCrown`. **Crown seen** (a monarch who lost it gets "no water here"); boat and cave could not be staged | run-1797377024, static |
+| 6 | **Yes.** A client's dropped coin shows on the host within 0.05 s with `dropper` "Player 2" and policy 1. `droppedBy` is null everywhere, so read `dropper`. The game keeps the dropper off its own coin for 1.5 s [C#], **less than Penny Sapling's 2 s**. A subject took the coin after about 1.5 s | run-1797374977 |
+| 7 | **Yes.** A monarch standing still never scared a deer, 4 s each at 6, 3.5, 2 and 1 u. Riding, Pegasus made it run at 2 to 3 u; a chariot rode through it unnoticed. `Deer.IsThreat`: not moving = no; a steed with `attractsDeer` = no. Defaults `alertRange` 6, `threatRange` 4 [C#]; the prefab's values were not read. Beaters' 5 u stands | run-1797374977 |
+| 8 | About 10 s an in-game hour, 4 minutes a day | run-1797374977 |
+| 9 | Not needed: the drawings are lit like the steed | night shots |
+| 10 | Not read | |
+
+### 9.4 Seen live, and not
+- **Alone, no session:** cast, pulls, coins, recast; a draft opened by itself in mid-cast, the line stayed and paid.
+- **Client (§6.3 1):** three pulls, purse 8 to 11 on both machines, 6 fish left, the line gone on both. Its test press hid its own rod at once and reached the host as `LET`. The 2 u backstop ended a line too, when the monarch moved with no key.
+- **Purse of 20 (2):** by day and by night, on both machines (read 4 for the coins).
+- **Greed hit in mid-cast (3):** line and row gone on both, 3 coins lost.
+- **Draft in mid-cast (4):** the line stayed, the draft's own stick did not end it, the pull paid, closing with the gallop key did not count as riding off.
+- **Reload (5):** the pull after the load had the same number as before it (0.7116, then 0.9808), and brought the same catch.
+- **Also:** a dawn gave fish back; a purse at 30 or more stopped the recast; opting out in mid-cast cleared both screens; a client that came back kept its fish and pull count; two anglers side by side.
+- **Not seen:** a real stick or L3 click; winter; other biomes; boat and cave; a boot or a pike in the game (on the sheet only); Common Purse, Rook Post or Lead Rein together with a line (unit tests only); more than two players; a line the host drops because its player left (the seat emptied and no pull followed; the moment was not caught).

@@ -107,3 +107,11 @@ The rules are in `CLAUDE.md`. This file records what was measured in the game.
 - **Layout:** whole units: 10 margin, rows 22 tall and 2 apart, up to 5 rows a column, two columns 4 apart, Back under them centred, then one description line (the selected row's) and the status line. No fade, tween or scale; the game's button animations play as in its menu.
 - Checked at 1:1 and 3x nearest (run-1797185839 `screen-a`, run-1797186180 `A1`-`A4`, run-1797186443 `B1`-`B5`, run-1797186558 `C1`/`C2`): every edge on the 2 px grid, text crisp, no smoothing; the game's own mods-mismatch popup over our screen (C2) uses the same panel look.
 
+## Royal Angler (Coinfall, `coinfall/fishing.rs`; 2026-12-15, build 27314101)
+- **Where:** seven sprites per angler, children of the steed, 32 px a unit, whole-pixel positions. One of our pixels is one world pixel at every zoom (3 screen px at the Greece camp, 1 zoomed out).
+- **Light:** `Pow-Diffuse` through `layer::dress`, like the weapon layer. The rod and the water parts darken with the scene by night and in fog; nothing glows.
+- **Depth:** the rod just before the rider; line, bobber, rings, shadow and catch at world z -2, where the game puts a coin that falls into the water, so they lie before the bank and the steed.
+- **Water:** the bank ends at world y 0.31, the bobber's waterline is at 0. The hand is 8 px ahead of and 34 px above the rider's anchor; the cast reaches 34 px further.
+- **Motion:** rod 10 Hz, splash 10 Hz, bobber and shadow 4 Hz, rings 6 Hz, the catch's arc in 5 steps at 15 Hz.
+- **Colours:** ramps `water`, `weed` and `float` read from the game (run-1797374977), the rest already in `palette.toml`.
+- Checked at 1:1 and 3x nearest by day, in fog and by night (run-1797376405, run-1797377024); sheet `art-review/royal-angler.png`.

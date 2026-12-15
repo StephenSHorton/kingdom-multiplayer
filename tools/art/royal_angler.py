@@ -369,10 +369,11 @@ def review(path, ramps, shots):
     z, pad = 7, 10
     W = 1500
     bgs = [(0x4a, 0x52, 0x46), (0x16, 0x1c, 0x28), (0x9a, 0xa0, 0x88)]
-    im = Image.new("RGB", (W, 1250 + 560 * ((len(shots) + 1) // 2)), (36, 36, 40))
+    im = Image.new("RGB", (W, 4000), (36, 36, 40))
     d = ImageDraw.Draw(im)
+    top = 24
     for r, bg in enumerate(bgs):
-        x, y, tall = pad, 24 + r * 400, 0
+        x, y, tall = pad, top, 0
         for name, px, _ in pics:
             x0, y0 = min(a for a, _ in px), min(b for _, b in px)
             w, h = max(a for a, _ in px) - x0 + 1, max(b for _, b in px) - y0 + 1
@@ -386,16 +387,17 @@ def review(path, ramps, shots):
                 d.rectangle([ox, oy, ox + zz - 1, oy + zz - 1], fill=c)
             x += (w + 2) * zz + 6
             tall = max(tall, (h + 2) * zz)
+        top = y + tall + 24
     d.text((pad, 6), "Royal Angler: every drawing x7 on a day ground, x4 at night and on a bright one", fill=(230, 230, 230))
     for i, s in enumerate(shots):
         f, at, label = s.rsplit(":", 2)
         x, y = map(int, at.split(","))
         shot = Image.open(f).convert("RGB")
-        ox, oy = (i % 2) * 750, 1250 + (i // 2) * 560
+        ox, oy = (i % 2) * 750, top + (i // 2) * 560
         im.paste(shot.crop((x - 120, y - 88, x + 120, y + 88)).resize((720, 528), Image.NEAREST), (ox, oy + 20))
         im.paste(shot.crop((x - 60, y - 44, x + 60, y + 44)), (ox + 600, oy + 20))
         d.text((ox + 4, oy + 4), label + " (x3, with the same place at 1:1 in the corner)", fill=(230, 230, 230))
-    im.save(path)
+    im.crop((0, 0, W, top + 560 * ((len(shots) + 1) // 2))).save(path)
 
 
 def main():

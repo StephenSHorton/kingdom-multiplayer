@@ -113,7 +113,7 @@ The tier is rolled **per screen**, and the crew shares one tier roll per draft, 
 - **Banner counts and thresholds count distinct writs, not seals.** A Fletcher's Due with 2 seals is one Yew writ. Otherwise a single standing writ would hold every threshold.
 - **What can be sealed.** Only numbers grow:
   - field adds and multipliers, each of which must name a cap group (below);
-  - coin generators, with amount and cap times the seals, at most 12 coins a day or night and 30 an island per monarch at the top seal;
+  - coin generators (`payout` writs: coins for nothing), with amount and cap times the seals, at most 12 coins a day or night and 30 an island per monarch at the top seal. Coin cards you play for (the `crew` verb's Royal Angler, pass 2's coin writs) are not under this limit; they are held to the income shares of [COINFALL-GOLD-CARDS.md](COINFALL-GOLD-CARDS.md) (amended 2026-12-15);
   - promote caps, at most 6 at the top seal;
   - free rerolls, at most 2 from one writ in total.
 - **What never stacks:**
@@ -697,7 +697,7 @@ The validator (shared with the ecosystem pack validator) checks:
 - seals (§2.5):
   - every add or multiply in a sealed writ names a cap group, and the writ alone stays inside it at its top seal (a standing writ at its limit);
   - a multiplier must move toward its group's bound;
-  - generators stay within 12 coins a day or night and 30 an island, and promote caps within 6, at the top seal;
+  - generators (`payout` writs) stay within 12 coins a day or night and 30 an island, and promote caps within 6, at the top seal;
   - no seals on switches, deities, screen size, blessed fields, bonus screens, gem generators, Crowns or Greedmarks;
   - standing writs: no generators, promotes or draft rules, and no exclusions, Loud tag or multiplayer-only flag;
 - per pack:
