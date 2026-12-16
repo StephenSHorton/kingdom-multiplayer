@@ -323,6 +323,9 @@ static OWN_AT: Mutex<VecDeque<(u64, f32)>> = Mutex::new(VecDeque::new());
 pub fn pressed(held: bool, line_out: bool) -> bool {
     let now = tick_ms();
     PRESSED.store(now, Ordering::Release);
+    // A new cast can reach the host before it ever said the old line is in: without this the new
+    // line would stay hidden here, and riding off would not put it away.
+    STOWED.store(false, Ordering::Release);
     line_out || (held && still(&lock(&OWN_AT), now, STILL_MS))
 }
 
@@ -813,6 +816,15 @@ mod tests {
         assert!(rules::rides_off(10, -1, true, 5000, false), "a gallop at once");
         assert!(!rules::rides_off(0, 0, true, 5000, false), "the sprint key alone (it also closes a draft) is no riding off");
         assert!(!rules::rides_off(9000, 1, true, 9000, true), "a draft has the keys");
+    }
+
+    /// Riding off, then casting again before the host's view without the line came: the view never
+    /// shows a moment without one, so the press itself must forget the old rod.
+    #[test]
+    fn a_press_after_riding_off_shows_and_minds_the_new_line() {
+        STOWED.store(true, Ordering::Release);
+        pressed(true, true);
+        assert!(!STOWED.load(Ordering::Acquire));
     }
 
     #[test]
