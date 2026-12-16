@@ -107,3 +107,20 @@ The rules are in `CLAUDE.md`. This file records what was measured in the game.
 - **Layout:** whole units: 10 margin, rows 22 tall and 2 apart, up to 5 rows a column, two columns 4 apart, Back under them centred, then one description line (the selected row's) and the status line. No fade, tween or scale; the game's button animations play as in its menu.
 - Checked at 1:1 and 3x nearest (run-1797185839 `screen-a`, run-1797186180 `A1`-`A4`, run-1797186443 `B1`-`B5`, run-1797186558 `C1`/`C2`): every edge on the 2 px grid, text crisp, no smoothing; the game's own mods-mismatch popup over our screen (C2) uses the same panel look.
 
+## Royal Angler (Coinfall, `coinfall/fishing.rs`; 2026-12-15, build 27314101)
+- **Where:** seven sprites per angler, children of the steed, 32 px a unit, whole-pixel positions. One of our pixels is one world pixel at every zoom (3 screen px at the Greece camp, 1 zoomed out).
+- **Light:** `Pow-Diffuse` through `layer::dress`, like the weapon layer. The rod and the water parts darken with the scene by night and in fog; nothing glows.
+- **Depth:** the rod just before the rider; line, bobber, rings, shadow and catch at world z -2, where the game puts a coin that falls into the water, so they lie before the bank and the steed.
+- **Water:** the bank ends at world y 0.31, the bobber's waterline is at 0. The hand is 8 px ahead of and 34 px above the rider's anchor; the cast reaches 34 px further.
+- **Motion:** rod 10 Hz, splash 10 Hz, bobber and shadow 4 Hz, rings 6 Hz, the catch's arc in 5 steps at 15 Hz.
+- **Colours:** ramps `water`, `weed` and `float` read from the game (run-1797374977), the rest already in `palette.toml`.
+- Checked at 1:1 and 3x nearest by day, in fog and by night (run-1797376405, run-1797377024); sheet `art-review/royal-angler.png`.
+
+## Gold cards in the world (Coinfall, `coinfall/gold.rs`; 2026-12-15, build 27314101)
+- **Where:** one sprite a thing, not a child of anything, 32 px a unit, on whole pixels, its foot on the line the hooves stand on (world y 0.88).
+- **Light:** the local steed's `Pow-Diffuse`, as above: darker by night, red under a red sky, mirrored in the water.
+- **Depth:** 0.1 in front of this player's own steed (each player's steed stands a little nearer than the last: 1.001 and 0.976). Behind them (first try) towers, bushes and horses hid everything. The game's grass is nearer still and covers the lowest one or two rows, so nothing is drawn lying flat: the X is two laths stuck in the turf, the pit a heap seen from the side.
+- **Sizes:** flag 14x25, X 13x10, pit 17x7, tree 3x4 to 19x18, "!" 5x10.
+- **Motion:** flag 5 Hz, the burst of a pit 5 drawings at 10 Hz, a glint over a tree's coins every 2.4 s, "!" one pixel up and down every 0.3 s.
+- **Colours:** `wood`, `brass`, `rag_rust`, `rag_cloth`, `rag_grey`, `weed`. The tree's crown uses the two darker greens; bright `weed` only on its upper edge and the sprout.
+- Checked at 1:1 and 3x nearest by day, at dusk and by night (run-1797380591; the "!" and the pit in their final place: run-1797381632); sheet `art-review/gold-cards.png`.

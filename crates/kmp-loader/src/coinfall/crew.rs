@@ -19,7 +19,7 @@
 //!   game's coin sprite, our digits, one rope pixel per monarch). Coins that arrive by rook or
 //!   Even Keel play the bag's own upgrade sparkle.
 
-use super::{economy, game, net, stash, within_cap, Camp, Live, ME, NEXT_SWEEP};
+use super::{economy, fishing, game, gold, net, stash, within_cap, Camp, Live, ME, NEXT_SWEEP};
 use crate::coop::{invoke_inst, lock};
 use crate::debug::{call_bool, local_monarch, position};
 use crate::il2cpp::{Ptr, Runtime};
@@ -111,6 +111,7 @@ struct Host {
     keel: Option<(Vec<(usize, u32)>, u32, u64)>,
     last_hit: BTreeMap<usize, u64>,
     last_refill: BTreeMap<usize, u64>,
+    water: fishing::Water,
     pool_told: BTreeMap<usize, (PoolView, u64)>,
     /// Who sits where, as of the last sweep: (peer, name).
     names: BTreeMap<usize, (u16, String)>,
@@ -196,6 +197,8 @@ pub unsafe fn reset(rt: &Runtime) {
         game::put(rt, loaded, 0);
     }
     overlay::retain(rt, OWNER, &[]);
+    fishing::clear(rt);
+    gold::clear(rt);
     stash::set_pool(false, 0, 0);
     crate::coinfall::input::steer(None, 0);
 }
@@ -373,6 +376,9 @@ pub unsafe fn from_client(rt: &Runtime, l: &mut Live, seat: usize, m: Msg) {
                 if h.reins.len() + h.home.len() != before {
                     note(h, format!("Lead Rein: slot {seat} let go"));
                 }
+                if h.water.put_away(seat, true) {
+                    note(h, format!("Royal Angler: slot {seat} rides off; the line is in"));
+                }
             }
             _ => {}
         }
@@ -462,7 +468,7 @@ fn dep_key(c: &Camp, seat: usize) -> String {
 fn draw_key(c: &Camp, seat: usize) -> String {
     format!("pool_draw@{}", ledger_of(seat, c.seats.get(&seat).map(|s| s.name.as_str())))
 }
-fn ledger_of(seat: usize, name: Option<&str>) -> String {
+pub(super) fn ledger_of(seat: usize, name: Option<&str>) -> String {
     match name.filter(|n| !super::nameless(n)) {
         Some(n) => format!("={n}"),
         None => seat.to_string(),
@@ -608,6 +614,22 @@ unsafe fn pool_tick(rt: &Runtime, c: &mut Camp, h: &mut Host, f: Option<super::g
     mine
 }
 
+/// Coins a seat may still catch when its bag spills: into the Common Purse, or its own stash.
+fn spill_room(c: &Camp, seat: usize) -> u32 {
+    if pool_on(c) {
+        pool_cap(c).saturating_sub(cap_n(c, "pool"))
+    } else if seat == ME {
+        stash::capacity().saturating_sub(stash::coins())
+    } else {
+        effects::stash_plan(&c.reign, seat).capacity.saturating_sub(stash::seat_said(seat))
+    }
+}
+
+/// Test command `fish`.
+pub fn fish(c: &mut Camp, req: &Json, seat: usize) -> Json {
+    with(|s| fishing::cmd(c, &mut s.host.water, req, seat))
+}
+
 // ------------------------------------------------------------------ host: the signal
 
 fn borders_now(rt: &Runtime) -> Option<(f32, f32)> {
@@ -650,7 +672,12 @@ unsafe fn on_signal(rt: &Runtime, c: &mut Camp, h: &mut Host, seat: usize, f: Op
     let castle = game::castle_x(rt);
     let mut at = rules::SignalAt { leader: h.reins.iter().any(|r| r.0 == seat), ..Default::default() };
     at.roof = h.roof.as_ref().is_some_and(|r| r.1.contains(&seat));
-    if let Some(seals) = held.get(&CrewKind::RookPost) {
+    at.line_out = h.water.out(seat);
+    let rook = held.get(&CrewKind::RookPost).map_or(0, |seals| {
+        let sent = day_n(c, &format!("rook@{seat}"), f);
+        rules::rook_takes(*seals, sent, c.reign.players() <= 1, h.last_send.get(&seat).map(|t| now.saturating_sub(*t)))
+    });
+    if let Some(seals) = held.get(&CrewKind::RookPost).filter(|_| rook > 0) {
         let mut perches = objects_x(rt, "Tower");
         if *seals >= 2 {
             perches.extend(objects_x(rt, "Wall"));
@@ -668,6 +695,7 @@ unsafe fn on_signal(rt: &Runtime, c: &mut Camp, h: &mut Host, seat: usize, f: Op
             (walking && behind && room && !follower(*o) && !shaken).then_some(*o)
         });
     }
+    at.standing = !follower(seat) && !h.home.contains(&seat) && h.water.standing(seat, now);
     at.alone_outside = !inside(b, x) && h.x.iter().all(|(o, ox)| *o == seat || (ox - x).abs() > ALONE * reach);
     let u = rules::resolve(at, &held);
     let said = match u {
@@ -680,19 +708,9 @@ unsafe fn on_signal(rt: &Runtime, c: &mut Camp, h: &mut Host, seat: usize, f: Op
         }
         rules::Use::Roof => raise_roof(rt, c, h, f),
         rules::Use::Rook => {
-            let seals = held.get(&CrewKind::RookPost).copied().unwrap_or(1);
-            let sent = f.map_or(0, |f| c.caps.get(&format!("rook@{seat}")).filter(|e| e.0 == super::period(CapPer::Day, &f)).map_or(0, |e| e.1));
-            let daily = if c.reign.players() > 1 { rules::ROOK_DAILY } else { rules::ROOK_SOLO_DAILY };
-            let max = rules::rook_load(seals).min(daily.saturating_sub(sent));
-            if h.last_send.get(&seat).is_some_and(|t| now.saturating_sub(*t) < rules::ROOK_GAP_MS) {
-                "Rook Post: the rook is not back yet (8 s)".into()
-            } else if max == 0 {
-                "Rook Post: no more sends today".into()
-            } else {
-                h.perched.insert(seat, (now + rules::ROOK_OPEN_MS, max));
-                h.last_send.insert(seat, now);
-                format!("Rook Post: a rook on slot {seat}'s steed, takes {max}")
-            }
+            h.perched.insert(seat, (now + rules::ROOK_OPEN_MS, rook));
+            h.last_send.insert(seat, now);
+            format!("Rook Post: a rook on slot {seat}'s steed, takes {rook}")
         }
         rules::Use::Hitch(leader) => {
             h.reins.push((leader, seat));
@@ -704,6 +722,12 @@ unsafe fn on_signal(rt: &Runtime, c: &mut Camp, h: &mut Host, seat: usize, f: Op
             }
             "Lead Rein: the steed walks itself home".into()
         }
+        rules::Use::PutAway => {
+            h.water.put_away(seat, true);
+            "Royal Angler: the line is in".into()
+        }
+        rules::Use::Cast => h.water.cast(rt, c, seat),
+        rules::Use::Nothing if held.contains_key(&CrewKind::RookPost) && rook == 0 => "nothing here (no rook: not back yet, or no more sends today)".into(),
         rules::Use::Nothing => "nothing here".into(),
     };
     *lock(&LAST_SIGNAL_USE) = Some(format!("slot {seat}: {said}"));
@@ -1055,6 +1079,9 @@ unsafe fn hits(c: &mut Camp, h: &mut Host, now: u64, f: Option<super::game::Fact
             set_pool_count(c, n);
             add_day(c, &draw_key(c, hit.seat), f, hit.armour);
         }
+        if h.water.put_away(hit.seat, false) {
+            note(h, format!("Royal Angler: slot {} was hit; the line and the row are gone", hit.seat));
+        }
         let before = h.reins.len();
         h.reins.retain(|r| r.0 != hit.seat && r.1 != hit.seat);
         if h.reins.len() != before {
@@ -1085,8 +1112,11 @@ unsafe fn host_tick(rt: &Runtime, l: &mut Live, now: u64) {
             h.leader_purse.remove(&seat);
             h.rein_due.remove(&seat);
             h.fell.remove(&seat);
+            h.water.forget_seat(seat);
+            gold::forget_seat(seat);
             h.sent_view = None;
         }
+        fishing::tick(rt, c, &mut h.water, spill_room, now >= h.next_sweep);
         if now < h.next_sweep {
             return;
         }
@@ -1094,6 +1124,7 @@ unsafe fn host_tick(rt: &Runtime, l: &mut Live, now: u64) {
         let present = c.reign.present();
         for seat in &present {
             let Some(x) = economy::monarch_of(rt, *seat, ME).and_then(|m| position(rt, m)).map(|p| p[0]) else { continue };
+            h.water.saw(*seat, x, now);
             if let Some(was) = h.x.insert(*seat, x) {
                 let d = x - was;
                 if d.abs() > 0.02 {
@@ -1110,6 +1141,7 @@ unsafe fn host_tick(rt: &Runtime, l: &mut Live, now: u64) {
         let siege = siege_sweep(rt, c, h);
         roof_sweep(rt, c, h);
         reins_tick(rt, c, h, f);
+        gold::sweep(rt, c, &h.x, f, now);
         let mine = pool_tick(rt, c, h, f, now);
         s.own.pool = mine;
         // Armour and Kin Full for every seat the host hits.
@@ -1149,8 +1181,9 @@ unsafe fn host_tick(rt: &Runtime, l: &mut Live, now: u64) {
             roof: h.roof.as_ref().map(|(x, v, _)| (*x, v.iter().map(|s| *s as u32).collect())),
             reins: h.reins.iter().map(|r| (r.0 as u32, r.1 as u32)).collect(),
             home: h.home.iter().map(|s| *s as u32).collect(),
+            lines: h.water.views(c),
         };
-        let timed = view.alarm.is_some() || !view.perched.is_empty() || !view.flights.is_empty();
+        let timed = view.alarm.is_some() || !view.perched.is_empty() || !view.flights.is_empty() || !view.lines.is_empty();
         let every = if timed { VIEW_EVERY_MS } else { SAY_AGAIN_MS };
         let send = match &h.sent_view {
             Some((v, at)) => v.shape() != view.shape() || (view != CrewView::default() && now.saturating_sub(*at) >= every),
@@ -1172,8 +1205,13 @@ unsafe fn host_tick(rt: &Runtime, l: &mut Live, now: u64) {
 unsafe fn own_tick(rt: &Runtime, l: &mut Live, me: usize, host: bool) {
     let now = tick_ms();
     let s = super::settings();
+    let line_out = with(|st| now.saturating_sub(st.own.view_at) < fishing::STALE_MS && st.own.view.lines.iter().any(|l| l.slot as usize == me));
     if let Some(src) = signal_pressed(rt, &s) {
-        rear(rt);
+        let rod = super::table(l).is_some_and(|t| rules::plan(t.r, t.me).contains_key(&CrewKind::RoyalAngler));
+        // A cast or a line coming in answers for itself; a rearing steed would shake the rod.
+        if !fishing::pressed(rod, line_out) {
+            rear(rt);
+        }
         info!("coinfall: signal ({src})");
         if host {
             let f = l.facts;
@@ -1186,6 +1224,13 @@ unsafe fn own_tick(rt: &Runtime, l: &mut Live, me: usize, host: bool) {
     }
     let monarch = local_monarch(rt);
     let my_x = monarch.and_then(|m| position(rt, m)).map(|p| p[0]);
+    if fishing::own_stop(my_x, line_out) {
+        if host {
+            with(|st| st.host.water.put_away(ME, true));
+        } else {
+            net::send(Some(kmp_net::HOST_PEER), &Msg::Let);
+        }
+    }
     let (view, view_at) = with(|st| (st.own.view.clone(), st.own.view_at));
     let age = now.saturating_sub(view_at) as u32;
     // The rook: perched on this steed in the host's word.
@@ -1308,6 +1353,9 @@ pub unsafe fn tick(rt: &Runtime, l: &mut Live) {
         host_tick(rt, l, now);
     }
     own_tick(rt, l, me, host);
+    let (lines, age) = with(|s| (s.own.view.lines.clone(), tick_ms().saturating_sub(s.own.view_at)));
+    fishing::show(rt, &lines, age, me);
+    gold::show(rt);
     cues(rt, me);
 }
 
@@ -1561,6 +1609,7 @@ pub fn state() -> Json {
                     .with("coins_taken", C_ROOK_COINS.load(Ordering::Relaxed)),
             )
             .with("pool", Json::obj().with("count", o.pool.count).with("cap", o.pool.cap).with("room", o.pool.room).with("own", o.pool.own).with("told", Json::Arr(h.pool_told.iter().map(|(k, (v, _))| Json::obj().with("slot", *k).with("count", v.count).with("cap", v.cap).with("own", v.own)).collect())))
+            .with("fishing", fishing::state(None, &h.water).with("drawn", fishing::drawn()))
             .with("view", net_view(&o.view))
             .with("x", Json::Obj(h.x.iter().map(|(k, v)| (k.to_string(), Json::from(*v))).collect()))
             .with("log", Json::Arr(h.log.iter().map(|s| Json::from(s.as_str())).collect()))
@@ -1624,5 +1673,44 @@ mod tests {
         bench_pool(&mut c, &mut h, f);
         assert!(!pool_on(&c));
         assert_eq!((cap_n(&c, "pool"), cap_n(&c, "pool_bench@ann")), (48, 12));
+    }
+
+    /// Royal Angler's own recast stops at 30 coins unless 20 more have somewhere to go: the
+    /// Common Purse where the crew has one, else the angler's own stash as it last said.
+    #[test]
+    fn a_full_bag_with_no_room_behind_it_ends_the_recast() {
+        use kmp_coinfall::fishing::recasts;
+        let mut c = super::super::new_camp("kroom", 1);
+        c.sync_seats(&at(&[(2, 1, "ann")]));
+        assert_eq!(spill_room(&c, 1), effects::stash_plan(&c.reign, 1).capacity, "no word of its stash yet");
+        assert!(recasts(29, 0, 5) && !recasts(30, 19, 5) && recasts(30, 20, 5) && !recasts(0, 99, 0));
+        let card = c.reign.index_of("shared_saddlebags").unwrap();
+        c.reign.grant(kmp_coinfall::engine::Owner::Crew, card);
+        let cap = pool_cap(&c);
+        set_pool_count(&mut c, cap - 20);
+        assert!(recasts(45, spill_room(&c, 1), 5));
+        set_pool_count(&mut c, cap - 19);
+        assert!(!recasts(45, spill_room(&c, 1), 5));
+        set_pool_count(&mut c, cap + 10);
+        assert_eq!(spill_room(&c, 1), 0, "a leaver's room went with them");
+    }
+
+    /// GOLD-CARDS 2.8: what an angler's full bag spills into the Common Purse is theirs to draw
+    /// back. The pool's own ledger does it (a spill is a deposit by name), so no second credit.
+    #[test]
+    fn a_catch_that_spills_into_the_common_purse_can_be_drawn_back() {
+        let mut c = super::super::new_camp("kdraw", 1);
+        let card = c.reign.index_of("shared_saddlebags").unwrap();
+        c.reign.grant(kmp_coinfall::engine::Owner::Crew, card);
+        c.sync_seats(&at(&[(2, 1, "ann"), (3, 2, "bo")]));
+        let f = Some(game::Facts { day: 3, ..Default::default() });
+        let room = |c: &Camp, s: usize| rules::draw_room(day_n(c, &dep_key(c, s), f), day_n(c, &draw_key(c, s), f), 1);
+        let (ann, bo) = (room(&c, 1), room(&c, 2));
+        let k = dep_key(&c, 1);
+        add_day(&mut c, &k, f, 20);
+        assert_eq!((room(&c, 1), room(&c, 2)), (ann + 20, bo), "the whole purse, and only hers");
+        let k = draw_key(&c, 1);
+        add_day(&mut c, &k, f, ann + 20);
+        assert_eq!(room(&c, 1), 0, "once");
     }
 }

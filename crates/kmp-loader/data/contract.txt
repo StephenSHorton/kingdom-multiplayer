@@ -893,3 +893,34 @@ field  opt Assembly-CSharp.dll - Player dumpPassengerSound
 field  opt Assembly-CSharp.dll - Hermit _playerPassengerTo
 method opt Assembly-CSharp.dll - Steed get_Passenger 0
 method opt Assembly-CSharp.dll - AudioEmitter Play 4
+
+# --- Coinfall Royal Angler (coinfall/fishing.rs, docs/design/COINFALL-GOLD-CARDS.md 2): where no line goes out, the coins' own splash
+field  opt Assembly-CSharp.dll - Player isOnBoat
+field  opt Assembly-CSharp.dll - Managers caveHelper
+class  opt Assembly-CSharp.dll - CaveHelper
+method opt Assembly-CSharp.dll - CaveHelper IsPositionInCave 1
+class  opt Assembly-CSharp.dll - DroppableCurrency
+field  opt Assembly-CSharp.dll - Droppable splashSound
+
+# --- Coinfall gold cards in the world (coinfall/gold.rs, docs/design/COINFALL-GOLD-CARDS.md 3, 4): Torn Map keeps its flag on the island, Penny Sapling finds a coin that lies in the open
+field  opt Assembly-CSharp.dll - Managers world
+class  opt Assembly-CSharp.dll - World
+method opt Assembly-CSharp.dll - World IsWithinBounds 3
+field  opt Assembly-CSharp.dll - Managers payables
+method opt Assembly-CSharp.dll - PayableManager OverlapsAnyExclusions 3
+class  opt Assembly-CSharp.dll - WorkableTree
+class  opt Assembly-CSharp.dll - Farmland
+class  opt Assembly-CSharp.dll - Castle
+class  opt Assembly-CSharp.dll - Enemy
+field  opt Assembly-CSharp.dll - Droppable friendlyClaimer
+field  opt Assembly-CSharp.dll - Droppable enemyClaimer
+field  opt Assembly-CSharp.dll - Droppable parentShopRef
+method opt Assembly-CSharp.dll - Droppable get_pickedUp 0
+field  opt Assembly-CSharp.dll - DroppableCurrency _currencyType
+field  opt Assembly-CSharp.dll - DroppableCurrency _moving
+field  opt Assembly-CSharp.dll - DroppableCurrency _moveTargetObject
+field  opt Assembly-CSharp.dll - Beggar coin
+# Beaters: a live deer between two monarchs, which then bolts
+class  opt Assembly-CSharp.dll - Deer
+field  opt Assembly-CSharp.dll - Deer _damageable
+method opt Assembly-CSharp.dll - Deer RunAwayFrom 1

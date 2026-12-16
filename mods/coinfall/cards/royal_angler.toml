@@ -1,0 +1,20 @@
+# Coinfall writ #171 (docs/design/COINFALL-GOLD-CARDS.md §2, Stephen's idea). Our own name and text.
+[card]
+id = "royal_angler"
+number = 171
+name = "Royal Angler"
+tier = "gem"
+scope = "personal"
+banner = "sheaf"
+text = "Cast a line wherever you stand. The longer you sit, the stranger the catch."
+set = "launch"
+seals = 2
+
+# The signal while standing still casts; moving or a second press puts the rod away. Each pull
+# brings up 1 coin, always. Pulls in a row only open rarer catches: a boot (3 coins, 8%), a pike
+# (7, 4%), a sunken purse (20, 5%). Seal 2: everything opens two pulls sooner; a crewmate within
+# 4 u: one sooner. The water holds 9 fish for each angler and 3 come back a dawn (2 each when two
+# or more monarchs hold it). Numbers in kmp_coinfall::fishing.
+[effect_1]
+verb = "crew"
+kind = "royal_angler"

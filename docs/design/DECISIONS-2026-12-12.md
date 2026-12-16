@@ -46,3 +46,7 @@ Recommendations taken by the build; Stephen may change any of them.
 24. **Ragged Riders and Poorhouse: yes, build them.** Built with Hand-Me-Downs (COINFALL-PASS-2 §12).
 25. **Riders take the passenger seat.** His words: "The ragged riders should take up the slot that picking up special characters does, like the farmer or baker". A monarch carries one hermit or a load of riders, never both. This overrides §4.1's "can be carried together". The game swaps passengers, so a paid hermit boards and the riders step down.
 26. **No switch that turns Coinfall on for an existing save.** Offered after a friend's old save showed no cards; he said no.
+
+## Gold cards (Stephen, 2026-12-15)
+
+27. **"Go" to all three questions of COINFALL-GOLD-CARDS §7, as recommended.** The fish run out (9 pulls, 3 back each dawn); a crewmate beside you opens the rare catches one pull sooner; all four cards are built as written and tuned after play. Standing rule: a longer streak only opens rarer catches, the ordinary haul never grows. Built (§9 and §10 there).

@@ -1,6 +1,6 @@
 # Coinfall gold cards: fishing, and other ways to make a coin
 
-Status: design only, 2026-12-15, critiqued and reworked the same day (§8 lists every change). Nothing here is built and nothing was run in a game. The first batch is specified in §6.
+Status: designed, critiqued and reworked on 2026-12-15 (§8). Stephen said go to §7 as recommended the same day. **All four cards are built: Royal Angler #171 (§9, with the answers to the live reads), then the world marker with Torn Map #176, Penny Sapling #172 and Beaters #177 (§10).** Not released. The numbers are as written here and wait for real play.
 
 Stephen: "We should make some clever gold generating cards too. It can't be overpowered, but I imagine one where you can fish. And it's random but when you pull the rod out of the water a coin comes out. And the number of coins can vary based on how many times you've fished already consecutively (like within 5 seconds of eachother). etc etc. No mini game, and the fishing can restarrt automatically so if a player actually wants to wait for a bit they don't have to manually press it. moving cancels it etc etc"
 
@@ -432,8 +432,8 @@ A real pad in hand (L3) stays for Stephen, with the other pad checks in STATUS.
 
 ---
 
-## 7. Open for Stephen
-Each runs on the recommendation unless he says otherwise.
+## 7. Asked and answered
+Stephen said go to all three as recommended (2026-12-15).
 1. **The fish run out: 9 pulls (about 90 s), then 3 come back each dawn. Is that enough sitting?** [Yes. It lets one sitting run long enough for the rare catches, without making fishing the whole economy. The alternative is more fish, with a smaller bag.]
 2. **A pair holding all four cards could roughly double its early income, on our guessed income model. Build all four, or tone them down first?** [Build them as written and play. It takes four picks, so it comes late on island 1 and fades after. If it is too much, fish come back slower first; the bag of 20 stays.]
 3. **Should that crewmate help the odds (rare catches open one pull sooner)?** [Yes. It gives two friends a reason to sit by the water, and it adds chances, not coins per catch.]
@@ -468,3 +468,109 @@ Each runs on the recommendation unless he says otherwise.
 | G22 | Rule 5 added: a gold card never multiplies another. | G18. |
 
 **Checked and left alone:** the trigger (one press); anywhere by the water; winter; Gem; the values 3, 7 and 20; the water facts in `CoinFellFromBag`; "different enough" from `PayableFishingRod`; Common Purse's limits; no coin count from a client.
+
+---
+
+## 9. As built: Royal Angler, and the live reads (2026-12-15, on 0.2.6)
+
+The code wins where it disagrees with §2 and §6.
+
+### 9.1 What is where
+- **Rules** (`kmp-coinfall/src/fishing.rs`, pure): catches, chances, fish, dice, the row, one line's clock, the owner's stop rule, standing still, the recast limit.
+- **Signal table** (`crew::resolve`): the order of §2.9. `crew::rook_takes` says what a rook called now may take. 0 = the tower is no perch, and the press goes on down the table. While a send is left Rook Post is unchanged; Raise the Roof, Hitch and Walk Home keep their rows.
+- **Game side** (`kmp-loader/src/coinfall/fishing.rs`): the host's `Water` (lines, rows, positions), the owner's stop, the drawing, the test command `fish`.
+- **Wire:** no new kind. `CREW` (8) gains `lines`, `LET` (14) also ends the sender's line. 16 is still the next free kind.
+- **Saved:** `shoal@<name>` and `pulls@<name>` in the camp's caps. Nothing else of a line is saved.
+- **Art:** `tools/art/royal_angler.py` writes `crates/kmp-loader/data/royal_angler.txt`.
+
+### 9.2 Differences from the spec
+| Spec | Built | Why |
+|---|---|---|
+| §2.13 overlay sprites | sprites in the world, children of the angler's steed, with its own lit material (`Pow-Diffuse`), as Ragged Riders are drawn | the biome's light, night and mirroring come for free; no night ramp needed |
+| rings 5, 9 and 13 wide | 5, 11 and 17 | nearer rings ran together into a mesh |
+| the catch lands at the feet | it lands on the stone edge of the bank; the coins fall at the feet | between the hooves a minnow could not be seen |
+| `splashMidPrefab` | our own splash (3 drawings) and `Droppable.splashSound` | the prefab is spawned through the pool, and whether a spawn stays on one machine is unknown |
+| §2.8 extra draw credit for a catch | nothing added | the built pool ledger does it: a spill is a deposit by name and raises the draw room by as much. It is a ledger per day, so the credit ends at dawn |
+| §2.7 "the stash or the Common Purse has 20 free" | the pool where the crew has one, else the angler's own stash | with the pool on a spill goes only there |
+| no rear for an angler who stands still | also none for the press that puts a line away | |
+| a refused rook logs its reason | the press goes on; with nothing else to do the log says "no rook: not back yet, or no more sends today" | |
+| ice hole | not drawn | winter not seen |
+
+### 9.3 Live reads of §6.4
+Runs: run-1797374977 (read only, 0.2.6 as released), run-1797376405, run-1797377024 and run-1797378056 (with the card). Greece biome, land 5, days 18-25.
+
+| # | Answer | Evidence |
+|---|---|---|
+| 1 | The bank ends at world y 0.31, steeds stand at 0.88, the water fills the screen below. Coins splash at -0.8 to -0.2 in every biome [dump]. The bobber's waterline sits at 0 and lies in visible water at every zoom seen. **Winter and the other biomes: not seen** | shots, all three runs |
+| 2 | **Unseen: no pad on the rig.** The 0.4 s grace stays. `own_dir_held_ms` follows the monarch's own direction, a stick's too [dump] | static |
+| 3 | Not tried: no test command spawns it. Our own splash instead | static |
+| 4 | 20 coins fall within 0.8 u of the monarch. One that stands still picks up 14 or 15 of them in about a second; the rest lie until it rides through them, or a worker takes them | run-1797376405, three purses |
+| 5 | Boat: `Player.isOnBoat`. Cave: `Managers.caveHelper`, `IsPositionInCave(x)`. Crown: `Player.get_hasCrown`. **Crown seen:** after the load Greed emptied the host's purse and knocked its crown off; it got "no water here (no crown)" until it had picked the crown up. Boat and cave could not be staged | run-1797377024, static |
+| 6 | **Yes.** A client's dropped coin shows on the host within 0.05 s with `dropper` "Player 2" and policy 1. `droppedBy` is null everywhere, so read `dropper`. The game keeps the dropper off its own coin for 1.5 s [C#], **less than Penny Sapling's 2 s**. A subject took the coin after about 1.5 s | run-1797374977 |
+| 7 | **Yes.** A monarch standing still never scared a deer, 4 s each at 6, 3.5, 2 and 1 u. Riding, Pegasus made it run at 2 to 3 u; a chariot rode through it unnoticed. `Deer.IsThreat`: not moving = no; a steed with `attractsDeer` = no. Defaults `alertRange` 6, `threatRange` 4 [C#]; the prefab's values were not read. Beaters' 5 u stands | run-1797374977 |
+| 8 | About 10 s an in-game hour, 4 minutes a day | run-1797374977 |
+| 9 | Not needed: the drawings are lit like the steed | night shots |
+| 10 | Not read | |
+
+### 9.4 Seen live, and not
+- **Alone, no session:** cast, pulls, coins, recast; a draft opened by itself in mid-cast, the line stayed and paid.
+- **Client (§6.3 1):** three pulls, purse 8 to 11 on both machines, 6 fish left, the line gone on both. Its test press hid its own rod at once and reached the host as `LET`. The 2 u backstop ended a line too, when the monarch moved with no key.
+- **Purse of 20 (2):** by day and by night, on both machines (read 4 for the coins).
+- **Greed hit in mid-cast (3):** line and row gone on both, 3 coins lost.
+- **Draft in mid-cast (4):** the line stayed, the draft's own stick did not end it, the pull paid, closing with the gallop key did not count as riding off.
+- **Reload (5):** the last game save and its sidecar were written together, after the purse. The coin pulled after that save was gone from both; the pull after the load had the same number (0.7116, then 0.9808) and brought the same coin.
+- **A client leaves in mid-cast** (run-1797378056, by day, no hit): its line and the drawing go as soon as the host sees the peer leave. No pull, no coins for the empty monarch.
+- **The host saves and quits in mid-cast:** saved and closed cleanly.
+- **Also:** a dawn gave fish back; a purse at 30 or more stopped the recast; opting out in mid-cast cleared both screens; a client that came back kept its fish and pull count; two anglers side by side.
+- **Not seen:** a real stick or L3 click; winter; other biomes; boat and cave; a boot or a pike in the game (on the sheet only); Common Purse, Rook Post or Lead Rein together with a line (unit tests only); more than two players; going from one campaign to another in the same session with a line out (it runs the same `stand_down` as opting out, which was seen).
+
+---
+
+## 10. As built: the world marker, Torn Map, Penny Sapling, Beaters (2026-12-15, on 0.2.6)
+
+The code wins where it disagrees with §3, §4 and §6.
+
+### 10.1 What is where
+- **Rules** (`kmp-coinfall/src/gold.rs`, pure): the kinds of mark, who sees and who counts on which X, the hold, the pits' coins, the map's place, the tree's growth and harvest, how a deer is pinned, the caps.
+- **Game side** (`kmp-loader/src/coinfall/gold.rs`): the host's marks, the four-times-a-second sweep, the drawing, the test command `mark`.
+- **Wire:** `MARK` is kind **16**, host to one client: `{id, kind, x, stage}` for what that seat may see, at most 16, with bounds on every number. Sent on a change, when a seat changes hands, every 5 s while not empty, and once when it empties. A list older than 15 s is not drawn. 17 is the next free kind. Nothing about coins, marks or deer comes from a client.
+- **The host is a player too:** its own screen gets its list through the same filter, and a map's X says nothing about which of the two it is.
+- **Saved:** `marks` in the camp's sidecar: what the game's last save met, as with the Ragged Riders. The sidecar is also written at dawn, and a newer list beside an older purse would lose or double a tree. Deer and their "!" are never saved.
+- **Stand-down, menu, leaving:** the sprites, the hold, the coins being watched, the deer and what was told are cleared. The marks wait with the campaign.
+- **Art:** `tools/art/gold_cards.py` writes `crates/kmp-loader/data/gold_cards.txt`.
+
+### 10.2 Differences from the spec
+| Spec | Built | Why |
+|---|---|---|
+| §4 a mark carries `ends_day` and `seats` | a map's mark carries its day, a tree's its owner and last morning; seats are worked out from who is here | anyone coming or going deals the X marks again and starts the 2 s anew |
+| §3.1 | by day only; no place (walls at the shore, portals near) means no map, and it looks again every 5 s. The pits stay until dusk, which is also how the day knows it was paid | |
+| §3.1 alone | one X in the open, half the coins. Works for a card bought together when the others leave | |
+| §3.2 rule: a coin 2 s on bare grass | also: nothing built, growing or walking within 2 u, no monarch within 1 u, not in a cave, not on a building's ground (the game's own question before it places one), and no vagrant on its way to that coin | a hire or a payment is never eaten. The game gives a coin back to its dropper after 1.5 s, so the planter has to step aside |
+| "landed" | it lies still for 2 s | on the host a client's coin never touches the ground: the game moves it (run-1797379854) |
+| whose coin | the host's: `dropper`. A client's: the net id, which lies in that client's own range | the third client and later arrive without a dropper |
+| the coin is taken out | through the game's pool on every machine, read again at that moment, and the tree is planted only once the coin is gone | no doubled coin |
+| the numbers 2 / 4 / 7 / 10 (14 outside) | what hangs on the tree, not what a dawn adds. Outside is judged when the tree is looked at, so a wall built past it makes it 10 | |
+| one tree | one tree a name; a new one on another island gives up the old one; a stump goes next morning or under a new coin. At most 13 trees in a campaign, so a map always has room | |
+| who harvests | any monarch who rides through. Standing there as it ripens does not count | |
+| §3.3 deer | each screen keeps the "!" over its own copy of the deer. "Paid" follows the deer until its body is switched off or jumps more than 6 u | |
+| the world prefab's dust | our own five drawings | as with the splash: whether a spawn stays on one machine is unknown |
+
+**Pack test:** 98 launch writs make a repeat rarer. One reign in 20 now has its first Might on island 4, not 3, so `launch_pack_keeps_growing_for_30_islands` was relaxed: it starts at island 4, and checks all ten seeds instead of one.
+
+### 10.3 Seen live, and not
+Runs: run-1797379854 (found the faults below) and run-1797380591 (fixed), host and one client; then one game alone, no session, for what had changed or never run: run-1797381632 and run-1797381766 (the same save loaded again). Greece, land 5, reign days 159 to 166, no exceptions, audio peak 0.
+
+- **Torn Map:** the game placed it itself three times (x -45, -33.5, -41.5). One X each, not the same one: the host's seen on its screen, the client's read from what it holds and draws (its camera was zoomed out, no close look). Own X for 4 s: nothing. Each on the other's X: 10 + 10 coins, two pits on both screens. The client left: one X, 5 coins. Gone by night, and the next morning.
+- **Penny Sapling:** the client's coin was gone on both machines and a sprout stood on both; the host's too. A coin on the tower's ground did not root. 1, 2, 3, 4 dawns: the steps came; 2, 4, 14 and 14 coins fell. The client left after two dawns, missed one and came back: one tree, its own, three dawns old. Greed stripped a tree at night; the stump was gone in the morning.
+- **Beaters:** "!" with one side closed, then 2 coins a side, and the deer ran. The same deer again: nothing. After two the log said none were left that day (a third deer was not tried); the next day paid again.
+- **Saved:** after a game save the sidecar held the trees and the open pit as they were at that save, and the next dawn did not change that.
+- **Alone, no session:** a coin rooted (the first one, dropped beside a subject, was kept and not planted); "!" over deer with one side closed; one X held for 2 s paid 5. The tree at two dawns was saved, the game quit and loaded again: one tree, same place, same step. The next dawn made it three, and riding through it paid 7. A full tree inside the walls paid 10.
+- **Opting out and in again:** both screens empty, then the stump again.
+- **Faults found and fixed:** things stood behind the scenery (now in front of the steeds, behind the grass), the X and the pits were hidden by the grass (redrawn upright and larger, the flag too), a client's coin never rooted (see "landed").
+- **Changed after the two-player runs, seen alone:** the "!" is 14 px lower and the pits 2 px higher; things stand 0.1 in front of the steed (was 0.03, less than the step between two players' steeds); a ride-through is at most 4 u a look (was 8); a coin that is kept from rooting is looked at once a second, not four times.
+- **Not seen:** the "!" on a client's screen; loading a save with an opened map; Torn Map and Beaters with three or more; a deer against the outer wall alone; a vagrant hired next to a planted coin; a tree across a crossing to another island; other biomes, winter; the burst of the pits and the glint in motion (stills only).
+
+### 10.4 Review (2026-12-15, run-1797382673, host and one client)
+- **Fixed:** casting within a quarter second of riding off left the new line hidden on its owner's screen, and moving no longer put it away (8 of 8 tries right in the run). The host always saw the left X, so it knew to look to the right: the two are now dealt by the map's own dice. A planter who empties a purse on the ground no longer has every coin looked round at once: two a look, the longest waiting first. After a lost crown the crew is told that the marks are gone, not left with them for 15 s.
+- **Seen:** a natural map (own X for 3 s: nothing, swapped: 10 + 10); a draft opening in mid-cast; both crowns lost at night, after which neither machine had a mark or a line left.
+- **Not seen:** a coin rooting with the two-a-look rule (unit test only; the pile lay on a building's ground or was picked up), the "!" on a client's screen (night fell).

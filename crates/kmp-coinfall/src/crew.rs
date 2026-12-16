@@ -117,6 +117,16 @@ pub const ROOK_SPEED: f32 = 14.0;
 /// By night a rook outside the walls is taken 1 time in 4.
 pub const ROOK_NIGHT_LOSS: f64 = 0.25;
 
+/// What a rook called now may take: nothing while the last one is on its way (`since` = the time
+/// since it was called) or when the day's sends are used up. With nothing to take a tower is no
+/// perch, so the press goes on down the table instead of being swallowed.
+pub fn rook_takes(seals: u32, sent: u32, solo: bool, since: Option<u64>) -> u32 {
+    if since.is_some_and(|t| t < ROOK_GAP_MS) {
+        return 0;
+    }
+    rook_load(seals).min(if solo { ROOK_SOLO_DAILY } else { ROOK_DAILY }.saturating_sub(sent))
+}
+
 /// The flight's time.
 pub fn rook_ms(from: f32, to: f32) -> u64 {
     (((to - from).abs() / ROOK_SPEED) * 1000.0).ceil() as u64 + 300
@@ -341,6 +351,10 @@ pub struct SignalAt {
     pub behind: Option<usize>,
     /// Outside the walls with no crewmate within 12 u (Lead Rein's solo walk home).
     pub alone_outside: bool,
+    /// Has a line in the water (Royal Angler).
+    pub line_out: bool,
+    /// Stands still somewhere a line can go out.
+    pub standing: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -350,6 +364,9 @@ pub enum Use {
     Rook,
     Hitch(usize),
     WalkHome,
+    /// Royal Angler: the line comes in, or goes out.
+    PutAway,
+    Cast,
     /// Nothing here: the steed rears, nothing else.
     Nothing,
 }
@@ -357,6 +374,10 @@ pub enum Use {
 /// The table, top to bottom, for the writs `held` (those acting for the signal's monarch).
 pub fn resolve(at: SignalAt, held: &BTreeMap<CrewKind, u32>) -> Use {
     let has = |k| held.contains_key(&k);
+    // First, so a second press never opens a rook or a roof.
+    if at.line_out {
+        return Use::PutAway;
+    }
     if has(CrewKind::LeadRein) && at.leader {
         return Use::ShakeOff;
     }
@@ -370,9 +391,12 @@ pub fn resolve(at: SignalAt, held: &BTreeMap<CrewKind, u32>) -> Use {
         if let Some(l) = at.behind {
             return Use::Hitch(l);
         }
-        if at.alone_outside {
-            return Use::WalkHome;
-        }
+    }
+    if has(CrewKind::RoyalAngler) && at.standing {
+        return Use::Cast;
+    }
+    if has(CrewKind::LeadRein) && at.alone_outside {
+        return Use::WalkHome;
     }
     Use::Nothing
 }
@@ -454,19 +478,34 @@ mod tests {
 
     #[test]
     fn the_signal_table_reads_top_to_bottom() {
-        let all: BTreeMap<CrewKind, u32> = [CrewKind::LeadRein, CrewKind::RaiseTheRoof, CrewKind::RookPost].into_iter().map(|k| (k, 1)).collect();
-        let at = SignalAt { leader: true, roof: true, perch: true, behind: Some(2), alone_outside: true };
+        let all: BTreeMap<CrewKind, u32> = [CrewKind::LeadRein, CrewKind::RaiseTheRoof, CrewKind::RookPost, CrewKind::RoyalAngler].into_iter().map(|k| (k, 1)).collect();
+        let at = SignalAt { leader: true, roof: true, perch: true, behind: Some(2), alone_outside: true, line_out: false, standing: true };
+        assert_eq!(resolve(SignalAt { line_out: true, ..at }, &all), Use::PutAway, "the second press is never a rook or a roof");
+        assert_eq!(resolve(SignalAt { line_out: true, ..at }, &BTreeMap::new()), Use::PutAway, "also once the writ is gone");
         assert_eq!(resolve(at, &all), Use::ShakeOff);
         assert_eq!(resolve(SignalAt { leader: false, ..at }, &all), Use::Roof);
         assert_eq!(resolve(SignalAt { leader: false, roof: false, ..at }, &all), Use::Rook);
         assert_eq!(resolve(SignalAt { leader: false, roof: false, perch: false, ..at }, &all), Use::Hitch(2));
-        assert_eq!(resolve(SignalAt { alone_outside: true, ..SignalAt::default() }, &all), Use::WalkHome);
+        assert_eq!(resolve(SignalAt { leader: false, roof: false, perch: false, behind: None, ..at }, &all), Use::Cast, "standing outside alone with both writs");
+        assert_eq!(resolve(SignalAt { alone_outside: true, ..SignalAt::default() }, &all), Use::WalkHome, "riding");
+        assert_eq!(resolve(SignalAt { standing: true, ..SignalAt::default() }, &[(CrewKind::LeadRein, 1)].into()), Use::Nothing, "no rod");
         let rook: BTreeMap<CrewKind, u32> = [(CrewKind::RookPost, 1)].into();
         assert_eq!(resolve(at, &rook), Use::Rook, "only what is held");
         assert_eq!(resolve(SignalAt::default(), &rook), Use::Nothing);
         assert_eq!(rein_target(10.0, 1), 8.5);
         assert_eq!(rein_pay(10, 12, 0), 6, "the follower keeps 6");
         assert_eq!(rein_pay(10, 50, 25), 5, "30 a day");
+    }
+
+    /// A tower is a perch only while a rook can come: otherwise the press was swallowed, and an
+    /// angler with Rook Post could never cast at a wall. While a send is left nothing changed.
+    #[test]
+    fn a_rook_that_cannot_come_gives_the_press_away() {
+        assert_eq!(rook_takes(1, 0, false, None), 10);
+        assert_eq!(rook_takes(2, 30, false, Some(ROOK_GAP_MS)), 10, "what is left of the day");
+        assert_eq!(rook_takes(2, 0, true, None), 10, "alone: 10 a day");
+        assert_eq!(rook_takes(2, ROOK_DAILY, false, None), 0);
+        assert_eq!(rook_takes(2, 0, false, Some(ROOK_GAP_MS - 1)), 0, "not back yet");
     }
 
     #[test]

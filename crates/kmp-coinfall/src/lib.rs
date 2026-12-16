@@ -21,6 +21,8 @@ pub mod card;
 pub mod crew;
 pub mod effects;
 pub mod engine;
+pub mod fishing;
+pub mod gold;
 pub mod pack;
 pub mod ragged;
 pub mod rng;
@@ -49,18 +51,18 @@ mod pack_tests {
             eprintln!("error: {e}");
         }
         assert!(pack.is_ok(), "{} errors", pack.errors.len());
-        assert_eq!(pack.cards.len(), 99);
+        assert_eq!(pack.cards.len(), 103);
         let s = summarize(&pack.cards, SetKind::Launch);
-        assert_eq!(s.total, 94);
+        assert_eq!(s.total, 98);
         assert_eq!(summarize(&pack.cards, SetKind::Later).total, 5);
         let b = |x: Banner| s.by_banner.get(&x).copied().unwrap_or(0);
         assert_eq!(
             (b(Banner::Yew), b(Banner::Sheaf), b(Banner::Bastion), b(Banner::Saddle), b(Banner::Camp), b(Banner::Bounty), b(Banner::Kin)),
-            (10, 14, 9, 21, 8, 11, 6)
+            (10, 16, 9, 21, 8, 11, 8)
         );
         assert_eq!(s.greedmarks, 12);
         assert_eq!(s.crowns, 8);
-        assert_eq!(s.personal, 29);
+        assert_eq!(s.personal, 31);
         let crowns: Vec<&str> = pack.cards.iter().filter(|c| c.tier == Tier::Crown).map(|c| c.id.as_str()).collect();
         assert_eq!(
             crowns,
@@ -87,7 +89,7 @@ mod pack_tests {
         let standing = launch.iter().filter(|c| c.seals.is_endless()).count();
         let capped = launch.iter().filter(|c| matches!(c.seals, Seals::Max(_))).count();
         // Crew writs (COINFALL-COOP-CARDS, 2026-12-13): 3 capped (seals 2), 4 unique.
-        assert_eq!((standing, capped, launch.len() - standing - capped), (23, 35, 36));
+        assert_eq!((standing, capped, launch.len() - standing - capped), (23, 36, 39));
         assert_eq!(crate::pack::standing_supply(&pack.cards, Some(SetKind::Launch)), (10, 13));
         assert!(crate::pack::standing_supply_issues(&pack.cards, Some(SetKind::Launch)).is_empty());
         assert!(crate::pack::standing_supply_issues(&pack.cards, None).is_empty());
@@ -99,7 +101,7 @@ mod pack_tests {
 
     /// Spill and Might (AUGMENTS §2.5) over a long reign with the launch pack: 30 islands at 1 and
     /// 4 players, no personal or crew screen ever needs a fallback-tier card (the standing supply
-    /// holds), no screen is empty, Might rises on every island from island 3 and every pick adds
+    /// holds), no screen is empty, Might rises on every island from island 4 and every pick adds
     /// a full printed effect's weight to `P_card` (it rises on every island too).
     #[test]
     fn launch_pack_keeps_growing_for_30_islands() {
@@ -149,7 +151,9 @@ mod pack_tests {
                 }
                 for i in 1..30 {
                     assert!(p_card[i] > p_card[i - 1], "{players}p: P_card flat at island {}", i + 1);
-                    if i >= 2 && seed == 0 {
+                    // Might is what repeats spill. With 98 launch writs one reign in 20 still meets
+                    // no repeat on island 3 (gold cards, 2026-12-15); from island 4 all do.
+                    if i >= 3 {
                         assert!(might[i] > might[i - 1], "{players}p: Might flat at island {}", i + 1);
                     }
                 }

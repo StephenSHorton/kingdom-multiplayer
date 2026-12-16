@@ -425,6 +425,27 @@ Co-op writs (COINFALL-COOP-CARDS §11).
 - **Hits:** `spawn {"name":"GreedKnight","dx":2}` outside the walls, and teleport home after the first hit. It empties the purse and takes the crown within seconds.
 - **Reload:** `invoke {"class":"Managers","field":"game","method":"TriggerSave"}`, kill, relaunch with the sidecar as `--seed-home`.
 
+### Royal Angler (fishing)
+
+- **Setup:** seeded host, opt in, put the draft away, `grant {"writ":"royal_angler"}` (a client: `"slot":1`). It works before any `join`.
+- **Cast:** stand still for a second, then `press {"signal":true,"any_focus":true}`. The same press puts the rod away.
+- **`fish`** (host, test only): per player the fish left, pulls made, the row, and `next` (the next pull's number). `{"slot":1,"row":4,"missing":2,"u":0.01}` makes the next pull a purse of 20. Under 0.05 purse, under 0.09 pike, under 0.17 boot, if the row has opened them. A forced row holds only while a line is out or within 5 s of one.
+- **What `coinfall` shows:** `crew.fishing`: `lines` (host), `last` catch, `drawn` (every part on this screen and where); `crew.view.lines` is what the host sent.
+- **Riding off:** `press {"dir":1,"ms":400}` is the owner's own direction (the monarch does not move): the rod goes at once and the host hears `LET`. `move` moves the monarch without a key: only the host's 2 u backstop sees it.
+- **Hit:** client at x -60, cast, then on the host `spawn {"name":"GreedKnight","dx":...}` 2 u from the client. Teleport home after the first hit. For every other check stay inside the walls by day (x -8): Greed's hit ends a line too, and a monarch without a crown cannot cast.
+- **Save and quit:** `call {"class":"Game","method":"ShowMenuIfInGame"}` first, then `menu {"action":"save_quit"}`; the process ends.
+- **Shots:** days differ in light. `set_time` to 10 or 11 h and try the next day until the sky is clear.
+
+### Gold cards in the world (Torn Map, Penny Sapling, Beaters)
+
+- **Setup:** seeded host and a client, opt in, `press {"sprint":true}` on both, `grant` `torn_map` and `beaters`, and `penny_sapling` (a client: `"slot":1`). On the seeded island the lawn at x -24 to -29 is open and bright; farther out is forest.
+- **What `coinfall` shows:** `gold`: `marks` (the host's whole list; empty on a client), `view` (what this player may know), `lying` (coins that may root, for how long, and what keeps them), `deer` (`paid`, `mark` = "!"), `log`, `drawn`.
+- **`mark`** (host, test only): `{"kind":"map","x":-26}` lays today's map with its X marks 1.5 u to each side, `{"kind":"tree","x":-27,"stage":4,"slot":1}` plants that player's tree (6 = a stump), `{"kind":"none"}` clears. A map comes by itself on reign days that divide by 3 (`debug.world` `reign_days`).
+- **Torn Map:** the first X belongs to the client to stand on: host to x + 1.5, client to x - 1.5, 2 s. Each on their own X must do nothing.
+- **Penny Sapling:** `drop` on the lawn, then `teleport` 3 u away. `debug.coins` on both must lose the coin as the sprout comes. Each `debug.set_time {"time":9}` after 9 h is the next morning. A teleport shorter than 4 u past a tree picks it.
+- **Beaters:** one monarch within 5 u of a deer: "!"; the other within 5 u on its far side: 2 coins a side. Two players: 2 deer a day.
+- **Greed and trees:** at night `spawn {"name":"GreedKnight","dx":4}`, teleport home, `mark` a tree at its x: a stump within a second.
+
 ## Mod manager (core, `manager.rs`)
 
 The **Mods** entry sits under Options in the game's own menu column (`Main Buttons/Buttons`, a clone of the Options button); the screen it opens is built from clones of the same stone button inside the menu's canvas. No real keys on the rig: drive it with ctl `manager`.
