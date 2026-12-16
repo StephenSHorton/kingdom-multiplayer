@@ -64,6 +64,9 @@ struct Lying {
 }
 
 const ASK_AGAIN_MS: u64 = 1000;
+/// Coins looked round at one look: a monarch may empty a whole purse on the ground, and each coin
+/// asks the game for everything that stands near it.
+const ASK_AT_ONCE: usize = 2;
 
 /// A live deer as the last look found it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -130,7 +133,8 @@ fn note(s: String) {
 pub fn enter(key: &str, reign: i32, saved: &[Mark]) {
     let k = (key.to_string(), reign);
     let marks = lock(&SNAP).as_ref().filter(|s| s.0 == k).map_or_else(|| saved.to_vec(), |s| s.1.clone());
-    with(|s| *s = State { key: Some(k), marks, ..State::default() });
+    // What the crew was told stays known: after a crown passed on, they must hear that it is gone.
+    with(|s| *s = State { key: Some(k), marks, told: std::mem::take(&mut s.told), ..State::default() });
 }
 
 /// Not our campaign any more. The last save's copy stays.
@@ -450,6 +454,9 @@ unsafe fn saplings(rt: &Runtime, c: &Camp, at: &BTreeMap<usize, f32>, present: &
             }
             now.saturating_sub(l.since) >= rules::ROOT_MS && now >= l.ask_at
         });
+        // Those asked longest ago first, so a coin that may root is never passed over for good.
+        lying.sort_by_key(|l| s.coins.get(&(l.0 as usize)).map_or(0, |c| c.ask_at));
+        lying.truncate(ASK_AT_ONCE);
         std::mem::take(&mut lying)
     });
     for (coin, seat, [x, _]) in ripe {
