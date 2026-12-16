@@ -223,7 +223,15 @@ pub fn map_spot(borders: (f32, f32), portals: &[f32], land: impl Fn(f32) -> bool
             }
         }
     }
-    (!spots.is_empty()).then(|| spots[rng.below(spots.len())])
+    if spots.is_empty() {
+        return None;
+    }
+    let mut s = spots[rng.below(spots.len())];
+    // Else the first seat would always see the left one, and know to look to the right of it.
+    if rng.below(2) == 1 {
+        s.marks.swap(0, 1);
+    }
+    Some(s)
 }
 
 /// Which half of the crew a seat is in; None alone or for a seat that is not here. Everyone who
@@ -353,6 +361,7 @@ mod tests {
         let b = (-40.0, 55.0);
         let portals = [-75.0, 90.0];
         let mut sides = [0; 2];
+        let mut left_first = 0;
         for i in 0..400 {
             let s = map_spot(b, &portals, |x| x.abs() < 200.0, seed(&["map", &i.to_string()])).expect("room on both sides");
             let out = if s.flag < 0.0 { b.0 - s.flag } else { s.flag - b.1 };
@@ -360,11 +369,13 @@ mod tests {
             assert!((MAP_NEAR..=MAP_FAR).contains(&out), "{s:?}");
             assert!(portals.iter().all(|p| (p - s.flag).abs() >= MAP_PORTAL), "{s:?}");
             assert!(s.flag > portals[0] && s.flag < portals[1], "never behind a portal: {s:?}");
-            let gap = s.marks[1] - s.marks[0];
+            let gap = (s.marks[1] - s.marks[0]).abs();
+            left_first += (s.marks[0] < s.marks[1]) as i32;
             assert!((MARK_GAP.0 - 1e-3..=MARK_GAP.1 + 1e-3).contains(&gap), "{s:?}");
             assert!(s.marks.iter().all(|m| (m - s.flag).abs() <= MARK_FLAG + 1e-3), "{s:?}");
         }
         assert!(sides[0] > 50 && sides[1] > 50, "{sides:?}");
+        assert!((150..=250).contains(&left_first), "the mark one sees does not say on which side the other is: {left_first}");
         // The same day gives the same place after a reload.
         assert_eq!(map_spot(b, &portals, |_| true, 7), map_spot(b, &portals, |_| true, 7));
         // Portals close to both walls, or no land: no flag that day.
