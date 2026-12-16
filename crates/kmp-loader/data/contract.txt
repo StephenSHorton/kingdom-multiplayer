@@ -917,7 +917,6 @@ field  opt Assembly-CSharp.dll - Droppable enemyClaimer
 field  opt Assembly-CSharp.dll - Droppable parentShopRef
 method opt Assembly-CSharp.dll - Droppable get_pickedUp 0
 field  opt Assembly-CSharp.dll - DroppableCurrency _currencyType
-field  opt Assembly-CSharp.dll - DroppableCurrency _hasHitGround
 field  opt Assembly-CSharp.dll - DroppableCurrency _moving
 field  opt Assembly-CSharp.dll - DroppableCurrency _moveTargetObject
 field  opt Assembly-CSharp.dll - Beggar coin

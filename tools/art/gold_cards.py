@@ -32,131 +32,141 @@ LETTERS = {
     "g": ("weed", 0), "G": ("weed", 1), "h": ("weed", 2),
 }
 
-# A torn strip on a crooked pole, blowing to the right: three drawings.
-FLAGS = ["""
-.V......
-.vRRR...
-.vRpRRp.
-.WRRRpRR
-.vRRpR..
-.WrRRRR.
-.vrrR.r.
-.Wr.....
-.v......
-.W......
-.v......
-.W......
-.W......
-ww......
+# A torn strip on a crooked pole, blowing to the right: three drawings of the cloth, one pole.
+CLOTHS = ["""
+.YV..........
+.vVRRR.......
+..VRRRRRR....
+..vRpRRRRRRp.
+..WRRpRRRRpRR
+..vRRRRRRpRRr
+..WrRRRRRRRr.
+..vrrRRrRRr..
+..W..rr.rRRr.
+..v......rr..
 """, """
-.V......
-.vRR....
-.vRpRRR.
-.WRRpRRR
-.vRRRpR.
-.WrRRRpR
-.vrr.Rr.
-.Wr.....
-.v......
-.W......
-.v......
-.W......
-.W......
-ww......
+.YV..........
+.vVRR........
+..VRRRRR..R..
+..vRpRRRRRRRR
+..WRRpRRRpRRR
+..vRRRRRpRRRr
+..WrRRRRRRrr.
+..vrrrRRRRRr.
+..W..rrr.rRR.
+..v.......rr.
 """, """
-.V......
-.vR.....
-.vRRRpR.
-.WRpRRRR
-.vRRpRRR
-.WrRRR..
-.vr.rRr.
-.W......
-.v......
-.W......
-.v......
-.W......
-.W......
-ww......
+.YV..........
+.vVRRRR......
+..VRRRRRRR...
+..vRpRRRRRp..
+..WRRpRRRRpR.
+..vRRRRRpRRRR
+..WrRRRRRRRRr
+..vrrRRRrrRRr
+..W..rRr..rr.
+..v...r......
 """]
+POLE = """
+..W
+..V
+.W.
+.v.
+.W.
+.V.
+.W.
+.v.
+.W.
+.W.
+.V.
+.W.
+wW.
+wwW
+"""
 
-# Two charred laths laid crosswise on the ground.
+# Two charred laths driven crosswise into the turf: the game's grass hides what lies flat.
 CROSS = """
-Ww.....Wv
-.vWw.wWv.
-..wWwvw..
-...wWw...
-..wvwWw..
-.wWw.wvW.
-ww.....ww
+WV.........VW
+.vW.......Wv.
+..WvV...VvW..
+...wWv.vWw...
+....wWvWw....
+.....WvW.....
+....WvwWv....
+...WvW.wWv...
+..wWw...wWw..
+..ww.....ww..
 """
 
-# An open hole with the turned earth round it.
+# An open hole from the side: the turned earth heaped round its dark mouth.
 PIT = """
-...dDDeDDd..
-.dDDwwwwDDd.
-dDwwkkkkwwDd
-DdwkkkkkkwdD
-ddDwwkkwwDdd
-.dDedDDdeDd.
-..dddddddd..
+....dDeDDdeDd....
+..dDDwwwwwwwDDd..
+.dDwwkkkkkkkwwDd.
+dDDDwwkkkkkwwDeDd
+dDeDDDwwwwwDDDDdd
+ddDDdDDeDDDDdDDDd
+.dddDddDDdddDddd.
 """
 
-# It bursts open: earth and dust thrown up over the hole, five drawings.
+# It bursts open: earth and dust thrown up over the heap, five drawings.
 DIG = ["""
-....dDd.....
-..dDeEeDd...
-.dDwwwwwDDd.
-dDdwkkwwdDDd
-.dDedDDdeDd.
+......dDDd.......
+....dDDeEDDd.....
+..dDDDeDDDeDDd...
+.dDeDDdDDDDDdDDd.
 """, """
-...D...e....
-.e..dEe..D..
-..dEEeEEd...
-.dDeEEEeDDd.
-.DdwwwwwwDd.
-dDwwkkkkwwDd
-ddDwwkkwwDdd
-.dDedDDdeDd.
+.....D..e..D.....
+...e...dE...e....
+....dDeEEeDd.....
+..dDDeEEEEeDDd...
+.dDDwwwwwwwDDDd..
+dDeDDwwkkkwwDeDd.
+ddDDdDDeDDDDdDDDd
+.dddDddDDdddDddd.
 """, """
-.D...e...D..
-....E..e....
-e..eEEe...D.
-..EEeEEEe...
-.eEeDDeEEe..
-.dDwwwwwwDd.
-dDwwkkkkwwDd
-DdwkkkkkkwdD
-ddDwwkkwwDdd
-.dDedDDdeDd.
+...D....e....D...
+.e....E...E....e.
+...E..eEEe...D...
+..D..eEEEEe.E....
+....eEEeDEEEe..e.
+..dDeEDDDDDEeDd..
+.dDwwkkkkkkkwwDd.
+dDDDwwkkkkkwwDeDd
+dDeDDDwwwwwDDDDdd
+ddDDdDDeDDDDdDDDd
+.dddDddDDdddDddd.
 """, """
-e...E....e..
-..e....E....
-.E..eE....e.
-e..E..eE....
-..e...D..E..
-...d..e.d...
-.dDDwwwwDDd.
-dDwwkkkkwwDd
-DdwkkkkkkwdD
-ddDwwkkwwDdd
-.dDedDDdeDd.
-..dddddddd..
+..e....E.....e...
+.....e....E....e.
+E..E....eE...E...
+...e..E....e....E
+.e..E...eE...D...
+....D..e....e..D.
+..d...D...e...d..
+....dDeDDdeDd....
+..dDDwwwwwwwDDd..
+.dDwwkkkkkkkwwDd.
+dDDDwwkkkkkwwDeDd
+dDeDDDwwwwwDDDDdd
+ddDDdDDeDDDDdDDDd
+.dddDddDDdddDddd.
 """, """
-..e.....e...
-E.....e....e
-....e.......
-............
-.e........e.
-...dDDeDDd..
-.dDDwwwwDDd.
-dDwwkkkkwwDd
-DdwkkkkkkwdD
-ddDwwkkwwDdd
-.dDedDDdeDd.
-..dddddddd..
+e.......e.......e
+....e.......E....
+..............e..
+.E.....e.........
+...........D....e
+e..D..........d..
+.....d...e.......
+....dDeDDdeDd....
+..dDDwwwwwwwDDd..
+.dDwwkkkkkkkwwDd.
+dDDDwwkkkkkwwDeDd
+dDeDDDwwwwwDDDDdd
+ddDDdDDeDDDDdDDDd
+.dddDddDDdddDddd.
 """]
-
 
 # The tree each morning after the first night. `y` is a coin; leaves g G h, trunk w W v.
 SPROUT = """
@@ -254,7 +264,7 @@ g.vWWw...
 
 
 # Somebody stands on one side of the deer: a shout, on two beats.
-DEER_TOP = 44
+DEER_TOP = 30
 SHOUT = """
 .www.
 wBYBw
@@ -291,11 +301,11 @@ def stands(text, dx=None, dy=0):
 
 def pictures():
     """[(name, {(x, y): letter})]"""
-    out = [(f"flag{i}", stands(t, 1)) for i, t in enumerate(FLAGS)]
-    # What lies on the ground lies half under the line the hooves stand on.
-    out.append(("cross", stands(CROSS, dy=-4)))
-    out.append(("pit", stands(PIT, dy=-5)))
-    out += [(f"dig{i}", stands(t, dy=-5)) for i, t in enumerate(DIG)]
+    out = [(f"flag{i}", stands(t.rstrip("\n") + POLE, 1)) for i, t in enumerate(CLOTHS)]
+    # A row into the ground; the blades of grass in front cover about two.
+    out.append(("cross", stands(CROSS, dy=-1)))
+    out.append(("pit", stands(PIT, dy=1)))
+    out += [(f"dig{i}", stands(t, dy=1)) for i, t in enumerate(DIG)]
     out.append(("tree0", stands(SPROUT)))
     out += [(f"tree{i + 1}_{k}", tree(t, k)) for i, t in enumerate(TREES) for k in range(4)]
     out.append(("stump", stands(STRIPPED)))

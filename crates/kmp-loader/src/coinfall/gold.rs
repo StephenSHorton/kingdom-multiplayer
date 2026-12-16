@@ -52,12 +52,13 @@ pub struct Mark {
     pub who: String,
 }
 
-/// A coin that may root: whose, where, since when it lies there.
+/// A coin that may root: whose, where, since when it lies there, and what keeps it from it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Lying {
     seat: usize,
-    x: f32,
+    at: [f32; 2],
     since: u64,
+    kept: Option<&'static str>,
 }
 
 /// A live deer as the last look found it.
@@ -370,11 +371,11 @@ unsafe fn dropped_by(rt: &Runtime, coin: Ptr, p: &Planter) -> bool {
     }
 }
 
-/// A coin that only lies there: landed, real, and nobody's.
+/// A coin that is only there: real, not on its way to anybody, and nobody's. Whether it has landed
+/// shows in its lying still (a client's coin never touches the ground on the host: it is moved).
 unsafe fn lies(rt: &Runtime, coin: Ptr) -> bool {
     let none = |f: &str| field_ptr(rt, coin, f).is_none();
     rt.get_field::<i32>(coin, "_currencyType") == Some(0)
-        && get_bool(rt, coin, "_hasHitGround") == Some(true)
         && get_bool(rt, coin, "_moving") == Some(false)
         && get_bool(rt, coin, "_fake") == Some(false)
         && call_bool(rt, coin, "get_pickedUp") == Some(false)
@@ -426,29 +427,32 @@ unsafe fn saplings(rt: &Runtime, c: &Camp, at: &BTreeMap<usize, f32>, present: &
         with(|s| s.coins.clear());
         return;
     }
-    let mut lying: Vec<(Ptr, usize, f32)> = Vec::new();
+    let mut lying: Vec<(Ptr, usize, [f32; 2])> = Vec::new();
     for coin in crate::rules::find_objects(rt, "DroppableCurrency") {
         if !lies(rt, coin) {
             continue;
         }
         if let (Some(p), Some(x)) = (planters.iter().find(|p| dropped_by(rt, coin, p)), position(rt, coin)) {
-            lying.push((coin, p.seat, x[0]));
+            lying.push((coin, p.seat, [x[0], x[1]]));
         }
     }
-    let ripe: Vec<(Ptr, usize, f32)> = with(|s| {
+    let ripe: Vec<(Ptr, usize, [f32; 2])> = with(|s| {
         s.coins.retain(|k, _| lying.iter().any(|l| l.0 as usize == *k));
         lying.retain(|(coin, seat, x)| {
-            let l = s.coins.entry(*coin as usize).or_insert(Lying { seat: *seat, x: *x, since: now });
-            if l.seat != *seat || (l.x - x).abs() > 0.05 {
-                *l = Lying { seat: *seat, x: *x, since: now };
+            let new = Lying { seat: *seat, at: *x, since: now, kept: None };
+            let l = s.coins.entry(*coin as usize).or_insert(new);
+            if l.seat != *seat || (l.at[0] - x[0]).abs() > 0.05 || (l.at[1] - x[1]).abs() > 0.05 {
+                *l = new;
             }
             now.saturating_sub(l.since) >= rules::ROOT_MS
         });
         std::mem::take(&mut lying)
     });
-    for (coin, seat, x) in ripe {
+    for (coin, seat, [x, _]) in ripe {
         let Some(p) = planters.iter().find(|p| p.seat == seat) else { continue };
-        if taken(rt, x, coin, at).is_some() || !lies(rt, coin) {
+        let kept = taken(rt, x, coin, at);
+        if kept.is_some() || !lies(rt, coin) {
+            with(|s| s.coins.get_mut(&(coin as usize)).map(|l| l.kept = kept));
             continue;
         }
         with(|s| s.coins.remove(&(coin as usize)));
@@ -520,13 +524,18 @@ fn look_at_deer(s: &mut State, seen: &[(usize, f32)]) {
 
 /// Beaters: deer between two monarchs, by day.
 unsafe fn beaters(rt: &Runtime, c: &mut Camp, at: &BTreeMap<usize, f32>, present: &[usize], f: &game::Facts, borders: Option<(f32, f32)>) {
-    if f.night || table::anyone(&c.reign, CrewKind::Beaters).is_none() {
-        with(|s| s.deer.values_mut().for_each(|d| d.mark = None));
+    if table::anyone(&c.reign, CrewKind::Beaters).is_none() {
+        with(|s| s.deer.clear());
         return;
     }
     let alive = |d: &Ptr| field_ptr(rt, *d, "_damageable").is_some_and(|h| call_bool(rt, h, "get_isDead") == Some(false));
     let deer: Vec<(Ptr, [f32; 3])> = crate::rules::find_objects(rt, "Deer").into_iter().filter(alive).filter_map(|d| Some((d, position(rt, d)?))).collect();
     with(|s| look_at_deer(s, &deer.iter().map(|(p, x)| (*p as usize, x[0])).collect::<Vec<_>>()));
+    // Watched at night too: which of them paid must still be known in the morning.
+    if f.night {
+        with(|s| s.deer.values_mut().for_each(|d| d.mark = None));
+        return;
+    }
     let cap = rules::deer_per_day(present.len());
     let mut left = {
         // Asking for none only turns the day.
@@ -661,8 +670,9 @@ struct Drawn {
 }
 static DRAWN: Mutex<Option<Drawn>> = Mutex::new(None);
 
-/// How far behind the steeds (which stand at one depth) our things stand.
-const BEHIND: f32 = 0.02;
+/// How far in front of the steeds (which stand at one depth) our things stand: a mark nobody can
+/// see behind a horse is no mark. The game's grass is nearer still.
+const IN_FRONT: f32 = 0.03;
 
 unsafe fn take_down(rt: &Runtime, o: Thing) {
     let go = target(rt, o.go);
@@ -709,7 +719,7 @@ unsafe fn raise(rt: &Runtime, v: &MarkView, now: u64) -> Result<Thing, String> {
     invoke_inst(rt, own, "SetParent", &mut [std::ptr::null_mut(), &mut keep as *mut u8 as *mut c_void])?;
     let mut one = [1.0f32; 3];
     let _ = invoke_inst(rt, own, "set_localScale", &mut [one.as_mut_ptr() as *mut c_void]);
-    Ok(Thing { go: handle(rt, go), sr: handle(rt, sr), look: (v.kind, v.stage), since: now, shown: None, ground: [at[1], at[2] + BEHIND], deer: 0, deer_at: 0 })
+    Ok(Thing { go: handle(rt, go), sr: handle(rt, sr), look: (v.kind, v.stage), since: now, shown: None, ground: [at[1], at[2] - IN_FRONT], deer: 0, deer_at: 0 })
 }
 
 impl Drawn {
@@ -759,6 +769,10 @@ pub unsafe fn show(rt: &Runtime) {
     if d.pics.is_empty() {
         let Some((pics, _)) = sheet(ART) else { return };
         d.pics = pics;
+    }
+    // A world is loading: nothing to stand beside yet.
+    if !want.is_empty() && local_monarch(rt).and_then(|m| field_ptr(rt, m, "_steed")).is_none() {
+        return;
     }
     let mut things = std::mem::take(&mut d.things);
     for v in &want {
@@ -835,7 +849,7 @@ pub fn state() -> Json {
     with(|s| {
         Json::obj()
             .with("marks", Json::Arr(s.marks.iter().map(|m| Json::obj().with("id", m.id).with("kind", m.kind.name()).with("land", m.land).with("x", m.x).with("stage", m.stage).with("day", m.day).with("who", m.who.clone())).collect()))
-            .with("lying", Json::Arr(s.coins.values().map(|l| Json::obj().with("slot", l.seat).with("x", l.x).with("ms", tick_ms().saturating_sub(l.since) as u32)).collect()))
+            .with("lying", Json::Arr(s.coins.values().map(|l| Json::obj().with("slot", l.seat).with("x", l.at[0]).with("ms", tick_ms().saturating_sub(l.since) as u32).with("kept", l.kept)).collect()))
             .with("deer", Json::Arr(s.deer.values().map(|d| Json::obj().with("x", d.x).with("paid", d.paid).with("mark", d.mark.map(f64::from))).collect()))
             .with("view", Json::Arr(s.view.iter().map(view_json).collect()))
             .with("log", Json::Arr(s.log.iter().map(|l| Json::from(l.as_str())).collect()))

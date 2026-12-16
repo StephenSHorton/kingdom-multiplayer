@@ -101,7 +101,7 @@ mod pack_tests {
 
     /// Spill and Might (AUGMENTS §2.5) over a long reign with the launch pack: 30 islands at 1 and
     /// 4 players, no personal or crew screen ever needs a fallback-tier card (the standing supply
-    /// holds), no screen is empty, Might rises on every island from island 3 and every pick adds
+    /// holds), no screen is empty, Might rises on every island from island 4 and every pick adds
     /// a full printed effect's weight to `P_card` (it rises on every island too).
     #[test]
     fn launch_pack_keeps_growing_for_30_islands() {
@@ -151,7 +151,9 @@ mod pack_tests {
                 }
                 for i in 1..30 {
                     assert!(p_card[i] > p_card[i - 1], "{players}p: P_card flat at island {}", i + 1);
-                    if i >= 2 && seed == 0 {
+                    // Might is what repeats spill. With 98 launch writs one reign in 20 still meets
+                    // no repeat on island 3 (gold cards, 2026-12-15); from island 4 all do.
+                    if i >= 3 {
                         assert!(might[i] > might[i - 1], "{players}p: Might flat at island {}", i + 1);
                     }
                 }

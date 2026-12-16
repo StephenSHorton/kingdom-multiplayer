@@ -145,7 +145,7 @@ pub fn grow(stage: u32, days: u32) -> Option<u32> {
 /// and a jump across the map is none either.
 pub fn rode_through(was: f32, now: f32, x: f32) -> bool {
     const TOUCH: f32 = 0.4;
-    const JUMP: f32 = 8.0;
+    const JUMP: f32 = 4.0;
     let d = (now - was).abs();
     (0.02..JUMP).contains(&d) && was.min(now) - TOUCH <= x && x <= was.max(now) + TOUCH
 }
