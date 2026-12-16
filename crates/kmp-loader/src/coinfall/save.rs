@@ -179,7 +179,7 @@ fn mark_json(m: &Mark) -> Json {
 
 /// None for a mark this build does not know, or one that is not whole: it is left out.
 fn mark_from(j: &Json) -> Option<Mark> {
-    let kind = Kind::parse(j.str("kind")?)?;
+    let kind = Kind::parse(j.str("kind")?).filter(|k| *k != Kind::Deer)?;
     let x = j.num("x").filter(|x| x.is_finite() && x.abs() < 1e5)?;
     let n = |k: &str| j.num(k).filter(|n| (0.0..=u32::MAX as f64).contains(n)).map(|n| n as u32);
     Some(Mark { id: n("id")?, kind, land: j.num("land")? as i32, x: x as f32, stage: n("stage").filter(|s| *s <= kind.top_stage())?, day: n("day")?, who: j.str("who").unwrap_or("").to_string() })

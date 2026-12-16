@@ -14,7 +14,7 @@
 //!   (`tools/art/gold_cards.py`), with the steed's lit material: the biome's light comes for free.
 
 use super::fishing::{handle, sheet, target, Pic, PPU};
-use super::{economy, game, net, Camp, ME};
+use super::{economy, game, net, within_cap, Camp, ME};
 use crate::content::{field_ptr, get_obj};
 use crate::coop::{get_bool, invoke_inst, lock, singleton};
 use crate::debug::{call_bool, local_monarch, position};
@@ -22,7 +22,7 @@ use crate::il2cpp::{Ptr, Runtime};
 use crate::json::Json;
 use crate::layer::{get, set_bool};
 use crate::win::tick_ms;
-use kmp_coinfall::card::CrewKind;
+use kmp_coinfall::card::{CapPer, CrewKind};
 use kmp_coinfall::crew as table;
 use kmp_coinfall::gold::{self as rules, Hold, Kind};
 use net::{MarkView, Msg};
@@ -60,6 +60,24 @@ struct Lying {
     since: u64,
 }
 
+/// A live deer as the last look found it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Deer {
+    /// Its mark's id, above any saved mark's.
+    id: u32,
+    x: f32,
+    paid: bool,
+    /// Where its "!" was last told to be.
+    mark: Option<f32>,
+}
+
+/// Saved marks count up from 1.
+const DEER_IDS: u32 = 1 << 20;
+/// No deer gets this far between two looks: it is another one in the same pooled body.
+const DEER_JUMP: f32 = 6.0;
+/// The "!" is told again when its deer is this far on; each screen keeps it over the deer itself.
+const DEER_MOVED: f32 = 1.5;
+
 #[derive(Default)]
 struct State {
     /// The campaign and reign whose marks these are; None on a client and outside a campaign.
@@ -70,6 +88,9 @@ struct State {
     next_place: u64,
     /// By the coin's object. Coins are pooled: another place or owner starts again.
     coins: BTreeMap<usize, Lying>,
+    /// By object. A deer that is switched off (shot, gone) is forgotten, its body is used again.
+    deer: BTreeMap<usize, Deer>,
+    next_deer: u32,
     /// Where each monarch was at the last look.
     was: BTreeMap<usize, f32>,
     told: BTreeMap<usize, (Vec<MarkView>, u64)>,
@@ -135,6 +156,7 @@ pub unsafe fn clear(rt: &Runtime) {
         s.hold = Hold::default();
         s.present.clear();
         s.coins.clear();
+        s.deer.clear();
         s.was.clear();
         s.told.clear();
         s.view.clear();
@@ -267,6 +289,7 @@ pub unsafe fn sweep(rt: &Runtime, c: &mut Camp, at: &BTreeMap<usize, f32>, f: Op
     torn_map(rt, c, at, &present, &f, now);
     trees(rt, c, at, &f, borders);
     saplings(rt, c, at, &present, &f, now);
+    beaters(rt, c, at, &present, &f, borders);
     with(|s| s.was.clone_from(at));
     say(c, f.land, borders, &present, now);
 }
@@ -482,14 +505,87 @@ unsafe fn torn_map(rt: &Runtime, c: &Camp, at: &BTreeMap<usize, f32>, present: &
     note(format!("Torn Map: dug up by slots {near:?}: {pits:?}"));
 }
 
+/// What the last look left of the deer: those gone are forgotten, those new are new.
+fn look_at_deer(s: &mut State, seen: &[(usize, f32)]) {
+    s.deer.retain(|k, d| seen.iter().any(|(p, x)| p == k && (x - d.x).abs() < DEER_JUMP));
+    for (p, x) in seen {
+        let id = DEER_IDS + s.next_deer % DEER_IDS;
+        let d = s.deer.entry(*p).or_insert_with(|| {
+            s.next_deer += 1;
+            Deer { id, x: *x, paid: false, mark: None }
+        });
+        d.x = *x;
+    }
+}
+
+/// Beaters: deer between two monarchs, by day.
+unsafe fn beaters(rt: &Runtime, c: &mut Camp, at: &BTreeMap<usize, f32>, present: &[usize], f: &game::Facts, borders: Option<(f32, f32)>) {
+    if f.night || table::anyone(&c.reign, CrewKind::Beaters).is_none() {
+        with(|s| s.deer.values_mut().for_each(|d| d.mark = None));
+        return;
+    }
+    let alive = |d: &Ptr| field_ptr(rt, *d, "_damageable").is_some_and(|h| call_bool(rt, h, "get_isDead") == Some(false));
+    let deer: Vec<(Ptr, [f32; 3])> = crate::rules::find_objects(rt, "Deer").into_iter().filter(alive).filter_map(|d| Some((d, position(rt, d)?))).collect();
+    with(|s| look_at_deer(s, &deer.iter().map(|(p, x)| (*p as usize, x[0])).collect::<Vec<_>>()));
+    let cap = rules::deer_per_day(present.len());
+    let mut left = {
+        // Asking for none only turns the day.
+        within_cap(&mut c.caps, "beaters", Some((cap, CapPer::Day)), f, 0);
+        cap.saturating_sub(c.caps.get("beaters").map_or(0, |e| e.1))
+    };
+    let people: Vec<f32> = at.values().copied().collect();
+    for (d, pos) in deer {
+        let key = d as usize;
+        if with(|s| s.deer.get(&key).is_none_or(|x| x.paid)) {
+            continue;
+        }
+        let pin = if left == 0 { rules::Pin::Free } else { rules::pin(pos[0], &people, table::reach(&c.reign), present.len() < 2, borders) };
+        with(|s| {
+            let Some(x) = s.deer.get_mut(&key) else { return };
+            match &pin {
+                rules::Pin::Free => x.mark = None,
+                rules::Pin::Half => {
+                    if x.mark.is_none_or(|m| (m - pos[0]).abs() > DEER_MOVED) {
+                        x.mark = Some(pos[0]);
+                    }
+                }
+                rules::Pin::Shut(_) => {
+                    x.mark = None;
+                    x.paid = true;
+                }
+            }
+        });
+        let rules::Pin::Shut(piles) = pin else { continue };
+        if within_cap(&mut c.caps, "beaters", Some((cap, CapPer::Day)), f, 1) == 0 {
+            continue;
+        }
+        left -= 1;
+        for x in &piles {
+            economy::queue(false, rules::DEER_EACH, [*x, pos[1], pos[2]], 0);
+        }
+        // It bolts from whoever is nearest.
+        let close = at.iter().min_by(|a, b| (a.1 - pos[0]).abs().total_cmp(&(b.1 - pos[0]).abs())).and_then(|(s, _)| economy::monarch_of(rt, *s, ME)).and_then(|m| get_obj(rt, m, "get_gameObject"));
+        if let Some(go) = close {
+            if let Err(e) = invoke_inst(rt, d, "RunAwayFrom", &mut [go]) {
+                note(format!("Beaters: the deer would not run: {e}"));
+            }
+        }
+        note(format!("Beaters: a deer at x {:.1} dropped {} coins a side on {} side(s); {left} more today", pos[0], rules::DEER_EACH, piles.len()));
+    }
+}
+
+fn deer_views(s: &State) -> impl Iterator<Item = MarkView> + '_ {
+    s.deer.values().filter_map(|d| d.mark.map(|x| MarkView { id: d.id, kind: Kind::Deer, x, stage: 0 }))
+}
+
 /// Everyone hears their own list: on a change, when they come, and now and then.
 fn say(c: &Camp, land: i32, borders: Option<(f32, f32)>, present: &[usize], now: u64) {
     let due: Vec<(usize, u16, Vec<MarkView>)> = with(|s| {
-        s.view = views_for(&s.marks, land, borders, present, ME);
-        s.view_at = now;
+        let views = |seat: usize| views_for(&s.marks, land, borders, present, seat).into_iter().chain(deer_views(s)).take(rules::MAX_MARKS).collect::<Vec<_>>();
+        let mine = views(ME);
         let mut due = Vec::new();
         for (seat, st) in &c.seats {
-            let v = views_for(&s.marks, land, borders, present, *seat);
+            let v = views(*seat);
             let told = match s.told.get(seat) {
                 Some((was, at)) => *was == v && (v.is_empty() || now.saturating_sub(*at) < SAY_AGAIN_MS),
                 None => v.is_empty(),
@@ -498,6 +594,8 @@ fn say(c: &Camp, land: i32, borders: Option<(f32, f32)>, present: &[usize], now:
                 due.push((*seat, st.peer, v));
             }
         }
+        s.view = mine;
+        s.view_at = now;
         due
     });
     for (seat, peer, v) in due {
@@ -527,6 +625,8 @@ fn picture(kind: Kind, stage: u32, t: u64) -> String {
         Kind::Cross => "cross".into(),
         Kind::Pit if t < 500 => format!("dig{}", t / 100),
         Kind::Pit => "pit".into(),
+        // Two beats, like a shout.
+        Kind::Deer => format!("deer{}", t / 300 % 2),
         // A glint runs over its coins now and then.
         Kind::Tree => match stage {
             0 => "tree0".into(),
@@ -544,7 +644,13 @@ struct Thing {
     shown: Option<(String, f32)>,
     /// The ground here: height and depth.
     ground: [f32; 2],
+    /// The deer it follows on this screen, and when to look for a nearer one.
+    deer: usize,
+    deer_at: u64,
 }
+
+/// What a host calls a deer at `x` is the deer nearest to it here.
+const SAME_DEER: f32 = 4.0;
 
 #[derive(Default)]
 struct Drawn {
@@ -563,9 +669,27 @@ unsafe fn take_down(rt: &Runtime, o: Thing) {
     if crate::overlay::alive(rt, go) {
         crate::overlay::destroy(rt, go);
     }
-    for h in [o.go, o.sr] {
-        (rt.api.il2cpp_gchandle_free)(h as _);
+    for h in [o.go, o.sr, o.deer] {
+        if h != 0 {
+            (rt.api.il2cpp_gchandle_free)(h as _);
+        }
     }
+}
+
+/// Where this screen's own copy of a deer is. Looked for now and then, read every tick.
+unsafe fn follow(rt: &Runtime, o: &mut Thing, x: f32, now: u64) -> Option<f32> {
+    if now >= o.deer_at {
+        o.deer_at = now + 500;
+        if o.deer != 0 {
+            (rt.api.il2cpp_gchandle_free)(o.deer as _);
+            o.deer = 0;
+        }
+        let near = crate::rules::find_objects(rt, "Deer").into_iter().filter_map(|d| Some((d, (position(rt, d)?[0] - x).abs()))).filter(|d| d.1 < SAME_DEER).min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((d, _)) = near {
+            o.deer = handle(rt, d);
+        }
+    }
+    (o.deer != 0).then(|| target(rt, o.deer)).filter(|d| crate::overlay::alive(rt, *d)).and_then(|d| position(rt, d)).map(|p| p[0])
 }
 
 /// A sprite of ours in the world, lit and layered like the local monarch's steed.
@@ -585,7 +709,7 @@ unsafe fn raise(rt: &Runtime, v: &MarkView, now: u64) -> Result<Thing, String> {
     invoke_inst(rt, own, "SetParent", &mut [std::ptr::null_mut(), &mut keep as *mut u8 as *mut c_void])?;
     let mut one = [1.0f32; 3];
     let _ = invoke_inst(rt, own, "set_localScale", &mut [one.as_mut_ptr() as *mut c_void]);
-    Ok(Thing { go: handle(rt, go), sr: handle(rt, sr), look: (v.kind, v.stage), since: now, shown: None, ground: [at[1], at[2] + BEHIND] })
+    Ok(Thing { go: handle(rt, go), sr: handle(rt, sr), look: (v.kind, v.stage), since: now, shown: None, ground: [at[1], at[2] + BEHIND], deer: 0, deer_at: 0 })
 }
 
 impl Drawn {
@@ -604,7 +728,8 @@ impl Drawn {
             o.look = (v.kind, v.stage);
             o.since = now;
         }
-        let want = (picture(v.kind, v.stage, now - o.since), v.x);
+        let x = if v.kind == Kind::Deer { follow(rt, o, v.x, now).unwrap_or(v.x) } else { v.x };
+        let want = (picture(v.kind, v.stage, now - o.since), x);
         if o.shown.as_ref() == Some(&want) {
             return Ok(());
         }
@@ -711,6 +836,7 @@ pub fn state() -> Json {
         Json::obj()
             .with("marks", Json::Arr(s.marks.iter().map(|m| Json::obj().with("id", m.id).with("kind", m.kind.name()).with("land", m.land).with("x", m.x).with("stage", m.stage).with("day", m.day).with("who", m.who.clone())).collect()))
             .with("lying", Json::Arr(s.coins.values().map(|l| Json::obj().with("slot", l.seat).with("x", l.x).with("ms", tick_ms().saturating_sub(l.since) as u32)).collect()))
+            .with("deer", Json::Arr(s.deer.values().map(|d| Json::obj().with("x", d.x).with("paid", d.paid).with("mark", d.mark.map(f64::from))).collect()))
             .with("view", Json::Arr(s.view.iter().map(view_json).collect()))
             .with("log", Json::Arr(s.log.iter().map(|l| Json::from(l.as_str())).collect()))
     })
@@ -801,6 +927,25 @@ mod tests {
         lay_map(&mut s, rules::Spot { flag: 60.0, marks: [58.0, 61.0] }, 3, 31);
         assert_eq!(s.marks.len(), rules::MAX_MARKS);
         assert!(stands(&s.marks, "=p0", 3) && stands(&s.marks, "=p39", 3));
+    }
+
+    /// Deer come from a pool: a body switched off, or somewhere else at once, is another deer.
+    #[test]
+    fn a_pooled_deer_starts_anew() {
+        let mut s = State::default();
+        look_at_deer(&mut s, &[(7, 10.0), (8, 30.0)]);
+        let first = s.deer[&7].id;
+        s.deer.get_mut(&7).unwrap().paid = true;
+        look_at_deer(&mut s, &[(7, 10.7), (8, 30.0)]);
+        assert!(s.deer[&7].paid && s.deer[&7].x == 10.7, "it ran");
+        look_at_deer(&mut s, &[(8, 30.0)]);
+        look_at_deer(&mut s, &[(7, 11.0), (8, 30.0)]);
+        assert!(!s.deer[&7].paid && s.deer[&7].id != first, "switched off and on");
+        s.deer.get_mut(&8).unwrap().paid = true;
+        look_at_deer(&mut s, &[(8, -60.0)]);
+        assert!(!s.deer[&8].paid, "another place at once");
+        s.deer.get_mut(&8).unwrap().mark = Some(-60.0);
+        assert_eq!(deer_views(&s).map(|v| (v.kind, v.x)).collect::<Vec<_>>(), [(Kind::Deer, -60.0)]);
     }
 
     #[test]

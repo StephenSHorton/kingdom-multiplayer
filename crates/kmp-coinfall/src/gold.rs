@@ -7,6 +7,7 @@
 //!   who cannot see it, both at once.
 //! - **Penny Sapling** #172: a dropped coin that roots and bears more each dawn. The numbers are
 //!   what hangs on the tree, not what a dawn adds.
+//! - **Beaters** #177: a deer between two monarchs drops a fixed purse, once.
 
 use crate::rng::Rng;
 
@@ -20,10 +21,12 @@ pub enum Kind {
     Pit,
     /// A penny tree. Its stage is the dawns it has seen (0 to 4), [`RIPE_OUT`] or [`STUMP`].
     Tree,
+    /// Over a deer with one side closed. Never saved.
+    Deer,
 }
 
 impl Kind {
-    pub const ALL: [(Kind, &'static str); 4] = [(Kind::Flag, "flag"), (Kind::Cross, "cross"), (Kind::Pit, "pit"), (Kind::Tree, "tree")];
+    pub const ALL: [(Kind, &'static str); 5] = [(Kind::Flag, "flag"), (Kind::Cross, "cross"), (Kind::Pit, "pit"), (Kind::Tree, "tree"), (Kind::Deer, "deer")];
     pub fn name(self) -> &'static str {
         Kind::ALL.iter().find(|k| k.0 == self).map_or("", |k| k.1)
     }
@@ -37,7 +40,7 @@ impl Kind {
     pub fn top_stage(self) -> u32 {
         match self {
             Kind::Cross | Kind::Pit => 1,
-            Kind::Flag => 0,
+            Kind::Flag | Kind::Deer => 0,
             Kind::Tree => STUMP,
         }
     }
@@ -45,6 +48,49 @@ impl Kind {
 
 /// The most marks there ever are, saved or sent.
 pub const MAX_MARKS: usize = 16;
+
+// ------------------------------------------------------------------ Beaters
+
+/// Coins a deer drops on each side: a fixed number (Fat Game is about kills).
+pub const DEER_EACH: u32 = 2;
+/// A monarch this close closes a side (× the crew's reach).
+pub const DEER_NEAR: f32 = 5.0;
+
+/// Deer a day: two for each pair of monarchs, rounded up.
+pub fn deer_per_day(monarchs: usize) -> u32 {
+    2 * monarchs.div_ceil(2).max(1) as u32
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pin {
+    Free,
+    /// One side closed.
+    Half,
+    /// Both: where the coins land, one pile toward each monarch.
+    Shut(Vec<f32>),
+}
+
+/// How a deer at `deer` stands between the monarchs at `at`. `alone`: one player, whose outer
+/// wall closes the side away from them; one pile then.
+pub fn pin(deer: f32, at: &[f32], reach: f32, alone: bool, borders: Option<(f32, f32)>) -> Pin {
+    let r = DEER_NEAR * reach;
+    // The nearest monarch on a side; one right on it counts for neither.
+    let side = |s: f32| at.iter().map(|m| (m - deer) * s).filter(|d| *d > 0.1 && *d <= r).fold(None, |a: Option<f32>, d| Some(a.map_or(d, |a| a.min(d))));
+    let pile = |s: f32, d: f32| deer + s * (d / 2.0).min(1.5);
+    match (side(-1.0), side(1.0)) {
+        (None, None) => Pin::Free,
+        (Some(a), Some(b)) => Pin::Shut(vec![pile(-1.0, a), pile(1.0, b)]),
+        (a, b) => {
+            let (s, d) = if let Some(a) = a { (-1.0, a) } else { (1.0, b.unwrap_or(0.0)) };
+            let wall = |(l, r2): (f32, f32)| [l, r2].iter().any(|w| (w - deer) * -s > 0.0 && (w - deer).abs() <= r);
+            if alone && borders.is_some_and(wall) {
+                Pin::Shut(vec![pile(s, d)])
+            } else {
+                Pin::Half
+            }
+        }
+    }
+}
 
 // ------------------------------------------------------------------ Penny Sapling
 
@@ -250,6 +296,23 @@ mod tests {
         assert!(!sees(&[0, 1], 5, 0) && !counts_on(&[0, 1], 5, 0) && !sees(&[0], 5, 0));
         // Someone left: dealt again, and still one half each.
         assert_eq!((half(&[0, 1, 2], 2), half(&[0, 2], 2), half(&[2], 2)), (Some(0), Some(1), None));
+    }
+
+    /// The purse is a constant, so no factor on kills touches it; "once" is the loader's, by deer.
+    #[test]
+    fn a_deer_pays_once_and_four_coins_whatever_fat_game_says() {
+        let Pin::Shut(piles) = pin(20.0, &[16.0, 22.0, 40.0], 1.0, false, None) else { panic!() };
+        assert_eq!(piles, [18.5, 21.0], "one toward each");
+        assert_eq!(piles.len() as u32 * DEER_EACH, 4);
+        // Two on one side are one side.
+        assert_eq!(pin(20.0, &[16.0, 17.0], 1.0, false, Some((0.0, 24.0))), Pin::Half, "a wall is nobody");
+        assert_eq!(pin(20.0, &[14.5, 25.5], 1.0, false, None), Pin::Free);
+        assert!(matches!(pin(20.0, &[14.5, 25.5], 1.25, false, None), Pin::Shut(_)), "Kin Raised");
+        // Alone: toward the outer wall, half as much.
+        assert_eq!(pin(20.0, &[17.0], 1.0, true, Some((-30.0, 24.0))), Pin::Shut(vec![18.5]));
+        assert_eq!(pin(20.0, &[23.0], 1.0, true, Some((-30.0, 24.0))), Pin::Half, "wall on the same side");
+        assert_eq!(pin(26.0, &[29.0], 1.0, true, Some((-30.0, 24.0))), Pin::Shut(vec![27.5]), "driven home from outside");
+        assert_eq!([1, 2, 3, 4, 12].map(deer_per_day), [2, 2, 4, 4, 12]);
     }
 
     #[test]

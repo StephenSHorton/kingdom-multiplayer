@@ -655,7 +655,7 @@ mod tests {
         let one = |id: &str, kind: &str, x: &str, stage: &str| format!("{{\"id\":{id},\"kind\":\"{kind}\",\"x\":{x},\"stage\":{stage}}}");
         let good = one("3", "cross", "-61.5", "0");
         assert_eq!(with(&format!("[{good}]")), Some(Msg::Mark(vec![MarkView { id: 3, kind: Kind::Cross, x: -61.5, stage: 0 }])));
-        for bad in [one("-3", "cross", "1", "0"), one("3", "star", "1", "0"), one("3", "flag", "1e9", "0"), one("3", "flag", "null", "0"), one("3", "flag", "1", "1"), one("3", "cross", "1", "0.5"), format!("{good},{good}"), "3".into()] {
+        for bad in [one("-3", "cross", "1", "0"), one("3", "star", "1", "0"), one("3", "flag", "1e9", "0"), one("3", "flag", "null", "0"), one("3", "flag", "1", "1"), one("3", "cross", "1", "0.5"), one("3", "deer", "1", "1"), one("3", "tree", "1", "7"), format!("{good},{good}"), "3".into()] {
             assert_eq!(with(&format!("[{bad}]")), None, "{bad}");
         }
         assert_eq!(with("null"), None);

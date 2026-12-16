@@ -7,6 +7,7 @@ colour R #8e4f4b
 colour V #a37956
 colour W #5c4032
 colour Y #f4bd4e
+colour b #765035
 colour d #706253
 colour e #bea67e
 colour g #5d684a
@@ -443,3 +444,25 @@ pic stump 9 7 -4 0
 ..vWW....
 g.vWWw...
 .wwWWww.G
+pic deer0 5 10 -2 44
+.www.
+wBYBw
+wBYBw
+wBYBw
+wbyBw
+.wyw.
+.www.
+wBYBw
+wbyBw
+.www.
+pic deer1 5 10 -2 45
+.www.
+wBYBw
+wBYBw
+wBYBw
+wbyBw
+.wyw.
+.www.
+wBYBw
+wbyBw
+.www.

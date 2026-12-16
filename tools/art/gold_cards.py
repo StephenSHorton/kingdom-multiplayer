@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """What the gold cards put in the world (COINFALL-GOLD-CARDS section 3): Torn Map's flag, marks and
-pits, Penny Sapling's tree from sprout to stump.
+pits, Penny Sapling's tree from sprout to stump, the "!" over Beaters' deer.
 
 Original art, drawn here as small text tiles at the game's world pixel size (32 pixels per unit)
 and coloured from palette.toml. Writes the text sheet the loader builds in (the format of
@@ -253,6 +253,22 @@ g.vWWw...
 """
 
 
+# Somebody stands on one side of the deer: a shout, on two beats.
+DEER_TOP = 44
+SHOUT = """
+.www.
+wBYBw
+wBYBw
+wBYBw
+wbyBw
+.wyw.
+.www.
+wBYBw
+wbyBw
+.www.
+"""
+
+
 def tree(text, glint):
     """Dark coins with a light edge; `glint` 0 to 2 lights a third of them, 3 none."""
     px = stands(text)
@@ -283,6 +299,8 @@ def pictures():
     out.append(("tree0", stands(SPROUT)))
     out += [(f"tree{i + 1}_{k}", tree(t, k)) for i, t in enumerate(TREES) for k in range(4)]
     out.append(("stump", stands(STRIPPED)))
+    # Over a deer's head.
+    out += [(f"deer{i}", stands(SHOUT, dy=DEER_TOP + i)) for i in range(2)]
     return out
 
 

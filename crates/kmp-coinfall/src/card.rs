@@ -57,6 +57,7 @@ named_enum!(
         RoyalAngler = "royal_angler",
         TornMap = "torn_map",
         PennySapling = "penny_sapling",
+        Beaters = "beaters",
     }
 );
 named_enum!(Tag { Night = "night", Loud = "loud", Crew = "crew", Meta = "meta", Quest = "quest" });

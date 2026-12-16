@@ -1,0 +1,18 @@
+# Coinfall writ #177 (docs/design/COINFALL-GOLD-CARDS.md §3.3). Our own name and text.
+[card]
+id = "beaters"
+number = 177
+name = "Beaters"
+tier = "copper"
+scope = "kingdom"
+banner = ["kin", "yew"]
+text = "Drive a deer between two crowns and it drops its purse and bolts."
+set = "launch"
+multiplayer_only = true
+
+# By day, a live deer with a monarch within 5 u on each side drops 2 coins toward each of them, once,
+# and runs on. 2 deer a day for each pair of monarchs, rounded up. Fat Game does not raise it. Alone,
+# the outer wall closes the other side and 2 coins fall.
+[effect_1]
+verb = "crew"
+kind = "beaters"

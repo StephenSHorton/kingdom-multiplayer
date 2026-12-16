@@ -921,3 +921,7 @@ field  opt Assembly-CSharp.dll - DroppableCurrency _hasHitGround
 field  opt Assembly-CSharp.dll - DroppableCurrency _moving
 field  opt Assembly-CSharp.dll - DroppableCurrency _moveTargetObject
 field  opt Assembly-CSharp.dll - Beggar coin
+# Beaters: a live deer between two monarchs, which then bolts
+class  opt Assembly-CSharp.dll - Deer
+field  opt Assembly-CSharp.dll - Deer _damageable
+method opt Assembly-CSharp.dll - Deer RunAwayFrom 1
