@@ -55,6 +55,7 @@ named_enum!(
         RaggedRiders = "ragged_riders",
         Poorhouse = "poorhouse",
         RoyalAngler = "royal_angler",
+        TornMap = "torn_map",
     }
 );
 named_enum!(Tag { Night = "night", Loud = "loud", Crew = "crew", Meta = "meta", Quest = "quest" });

@@ -559,6 +559,7 @@ unsafe extern "C-unwind" fn h_gone(this: Ptr, mi: *const c_void) {
 /// `IslandSaveData.Save(campaign, land, challenge)`: the game writes down who is in the world.
 unsafe extern "C-unwind" fn h_save(campaign: i32, land: i32, challenge: i32, mi: *const c_void) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
+        super::gold::saving();
         let snap = with(|s| {
             let key = s.key.clone()?;
             let mut v = Counts::new();

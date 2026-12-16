@@ -22,6 +22,7 @@ pub mod crew;
 pub mod effects;
 pub mod engine;
 pub mod fishing;
+pub mod gold;
 pub mod pack;
 pub mod ragged;
 pub mod rng;
@@ -50,14 +51,14 @@ mod pack_tests {
             eprintln!("error: {e}");
         }
         assert!(pack.is_ok(), "{} errors", pack.errors.len());
-        assert_eq!(pack.cards.len(), 100);
+        assert_eq!(pack.cards.len(), 101);
         let s = summarize(&pack.cards, SetKind::Launch);
-        assert_eq!(s.total, 95);
+        assert_eq!(s.total, 96);
         assert_eq!(summarize(&pack.cards, SetKind::Later).total, 5);
         let b = |x: Banner| s.by_banner.get(&x).copied().unwrap_or(0);
         assert_eq!(
             (b(Banner::Yew), b(Banner::Sheaf), b(Banner::Bastion), b(Banner::Saddle), b(Banner::Camp), b(Banner::Bounty), b(Banner::Kin)),
-            (10, 15, 9, 21, 8, 11, 6)
+            (10, 15, 9, 21, 8, 11, 7)
         );
         assert_eq!(s.greedmarks, 12);
         assert_eq!(s.crowns, 8);
@@ -88,7 +89,7 @@ mod pack_tests {
         let standing = launch.iter().filter(|c| c.seals.is_endless()).count();
         let capped = launch.iter().filter(|c| matches!(c.seals, Seals::Max(_))).count();
         // Crew writs (COINFALL-COOP-CARDS, 2026-12-13): 3 capped (seals 2), 4 unique.
-        assert_eq!((standing, capped, launch.len() - standing - capped), (23, 36, 36));
+        assert_eq!((standing, capped, launch.len() - standing - capped), (23, 36, 37));
         assert_eq!(crate::pack::standing_supply(&pack.cards, Some(SetKind::Launch)), (10, 13));
         assert!(crate::pack::standing_supply_issues(&pack.cards, Some(SetKind::Launch)).is_empty());
         assert!(crate::pack::standing_supply_issues(&pack.cards, None).is_empty());

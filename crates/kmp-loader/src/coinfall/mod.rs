@@ -36,6 +36,7 @@ mod economy;
 mod fields;
 mod fishing;
 mod game;
+mod gold;
 mod input;
 mod net;
 mod ragged;
@@ -227,6 +228,9 @@ pub struct Camp {
     /// Whose turn to break a tied vote comes next: the first player at this seat or after it.
     turn: usize,
     vote: Option<Vote>,
+    /// Things of ours in the world, as the game's last save met them. The live ones are `gold`'s
+    /// own: the sidecar is also written between saves.
+    marks: Vec<gold::Mark>,
 }
 
 /// What one ACT did.
@@ -658,6 +662,7 @@ fn new_camp(key: &str, reign_no: i32) -> Camp {
         bench: vec![],
         turn: 0,
         vote: None,
+        marks: vec![],
     }
 }
 
@@ -677,7 +682,7 @@ fn flush_after_save(why: &str) {
     with_live(|l| {
         if let Some(c) = l.camp.as_mut() {
             // Riders set down when Coinfall was switched off are in this save: not in the sidecar too.
-            let moved = ragged::persist(&c.key, &mut c.caps);
+            let moved = ragged::persist(&c.key, &mut c.caps) | gold::persist(&c.key, c.reign_no, &mut c.marks);
             if moved || (on && c.opted_in) {
                 flush(c, why);
             }
@@ -1387,6 +1392,7 @@ unsafe fn on_host(rt: &Runtime, l: &mut Live, body: &[u8]) {
             game::put(rt, c.coins, c.gems);
         }
         Some(Msg::Ragged(v)) => ragged::from_host(v),
+        Some(Msg::Mark(v)) => gold::from_host(v),
         Some(m @ (Msg::PayShown(_) | Msg::Pool(_) | Msg::Crew(_) | Msg::Hit { .. } | Msg::Levy { .. })) => crew::from_host(rt, m),
         _ => nonsense(l, "the host", body),
     }
@@ -1568,6 +1574,7 @@ fn enter(l: &mut Live, key: &str, f: &game::Facts) {
         Err(e) => error!("coinfall: campaign {key}: sidecar unreadable: {e}; staying off for this campaign"),
     }
     ragged::enter(key, &c.caps);
+    gold::enter(key, c.reign_no, &c.marks);
     l.camp = Some(c);
     l.facts = None;
     l.closed = false;
@@ -1580,6 +1587,7 @@ fn enter(l: &mut Live, key: &str, f: &game::Facts) {
 unsafe fn poll_client(rt: &Runtime, l: &mut Live) {
     if l.camp.take().is_some() {
         ragged::forget();
+        gold::forget();
         stand_down(rt, l, "joining another player's game");
     }
     // The director plans on the host only.
@@ -1680,6 +1688,7 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
         *lock(&TIE) = None;
         l.camp = None;
         ragged::forget();
+        gold::forget();
         return stand_down(rt, l, "not in a campaign");
     };
     if game::foreign_session(rt) {
@@ -1690,6 +1699,7 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
         *lock(&TIE) = None;
         l.camp = None;
         ragged::forget();
+        gold::forget();
         return stand_down(rt, l, "no campaign identity");
     };
     let Some(f) = game::facts(rt, cs) else { return };
@@ -1710,6 +1720,7 @@ unsafe fn poll(rt: &Runtime, l: &mut Live) {
         let old = std::mem::take(&mut c.caps);
         *c = Camp { opted_in: true, ..new_camp(&ident.key, f.reign) };
         ragged::new_reign(&old, &mut c.caps);
+        gold::enter(&c.key, c.reign_no, &c.marks);
         l.screen = 0;
     }
     let roster = net::roster();
@@ -1908,6 +1919,7 @@ impl crate::mods::Mod for CoinfallMod {
             Command { name: "grant", main_thread: true, handler: cmd_grant, help: "{writ, seals?, slot?}: adds seals of a writ to the monarch in slot (default: this one) or the kingdom" },
             Command { name: "press", main_thread: false, handler: cmd_press, help: "{dir?: -1|0|1, pay?, sprint?, ms?, reopen?, signal?, any_focus?}: test only: keys held where Player.Update hands the monarch its input, while a draft is open or the steed is led (Lead Rein: a held direction takes the reins back); reopen = the reopen key/button reads as held for 150 ms through the same edge and focus/play/Mods screen checks as a real press; signal = the crew signal key reads as pressed once through the same checks (cooldown, draft, Mods screen, play), the steed rears and the host resolves it (any_focus: all but the focus check)" },
             Command { name: "fish", main_thread: true, handler: cmd_fish, help: "{slot?, row?, missing?, u?}: the water (Royal Angler): lines out, and per player the fish left, pulls made, pulls in a row and the next pull's number; test only, on the host: sets a player's row, missing fish, or the number of its next pull (u, 0 to 1: under 0.05 is the lost purse)" },
+            Command { name: "mark", main_thread: true, handler: cmd_mark, help: "{kind?: map|none, x?}: the things Coinfall cards put in the world (Torn Map's flag, marks and pits): the host's list, and what this player may know; test only, on the host: map lays today's map with its flag at x (default 10 u right of this monarch), none takes everything away" },
             Command { name: "vagrants", main_thread: true, handler: vagrants::cmd, help: "{op?: put|take|landfall, x? | dx?, n?, settler?, home?}: every vagrant with its camp and settler flags; test only, on the host: put spawns n at x (settler = waits at the castle, home = runs to the nearest camp), take despawns the n nearest to x, landfall brings every rider aboard ashore as after a crossing" },
         ] {
             ctl::register(c);
@@ -2027,6 +2039,7 @@ fn cmd_state(req: &Json) -> Json {
     j.set("stash", stash::state());
     j.set("crew", crew::state());
     j.set("ragged", ragged::state());
+    j.set("gold", gold::state());
     j.set("signal", Json::obj().with("key", reopen::key_name(crew::key_of(&s))).with("pad", crew::pad_of(&s).name()));
     j.set("granary", with_live(|l| l.camp.as_ref().and_then(|c| c.caps.get(GRANARY).map(|e| e.1))));
     if req.bool("fields") == Some(true) {
@@ -2138,6 +2151,14 @@ fn cmd_fish(req: &Json) -> Json {
         let c = l.camp.as_mut().ok_or(HOST_ONLY)?;
         let seat = seat_arg(req, &c.reign)?;
         Ok(crew::fish(c, req, seat))
+    })
+}
+
+fn cmd_mark(req: &Json) -> Json {
+    on_active(|rt, l| {
+        l.camp.as_ref().ok_or(HOST_ONLY)?;
+        let f = l.facts.ok_or("no clock yet")?;
+        unsafe { gold::cmd(rt, &f, req) }
     })
 }
 

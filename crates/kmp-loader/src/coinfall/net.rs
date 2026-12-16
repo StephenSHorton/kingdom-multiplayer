@@ -22,6 +22,7 @@
 //! | 13 | LEVIED | client -> host | what was really taken for a LEVY |
 //! | 14 | LET | client -> host | the player's own direction took the steed back: a led follower lets go of the rein, an angler's line comes in |
 //! | 15 | RAGGED | host -> every client | riders behind each slot (Ragged Riders), the whole count each time: on a change, when someone comes or goes, and every 5 s |
+//! | 16 | MARK | host -> one client | the things in the world that player may see (`gold.rs`), the whole list each time: on a change, when they come, and every 5 s while there are any. A mark that is kept from them is not in it |
 //!
 //! Body: `version u8 | kind u8 | JSON`. A body of another version, a cut or oversized one, or one
 //! whose JSON lacks what it needs decodes to None and is ignored as a whole. Who sent a message is
@@ -31,6 +32,7 @@ use super::save;
 use crate::json::Json;
 use kmp_coinfall::effects::Now;
 use kmp_coinfall::engine::{Cost, Owner, Reign};
+use kmp_coinfall::gold::{Kind, MAX_MARKS};
 use kmp_coinfall::snapshot::{ScreenSnap, Snapshot};
 use std::collections::BTreeMap;
 
@@ -176,6 +178,15 @@ impl CrewView {
     }
 }
 
+/// One thing in the world as one player may know it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MarkView {
+    pub id: u32,
+    pub kind: Kind,
+    pub x: f32,
+    pub stage: u32,
+}
+
 /// The Common Purse as one player's machine needs it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PoolView {
@@ -208,6 +219,7 @@ pub enum Msg {
     Let,
     /// Riders behind each slot that has any (Ragged Riders), as they are now.
     Ragged(Vec<(u32, u32)>),
+    Mark(Vec<MarkView>),
 }
 
 fn num(j: &Json, k: &str) -> Option<u32> {
@@ -297,6 +309,7 @@ pub fn encode(m: &Msg) -> Vec<u8> {
         Msg::Levied { n, taken } => (13, Json::obj().with("n", *n).with("taken", *taken)),
         Msg::Let => (14, Json::obj()),
         Msg::Ragged(v) => (15, Json::obj().with("aboard", Json::Arr(v.iter().map(|x| seats(&[x.0, x.1])).collect()))),
+        Msg::Mark(v) => (16, Json::obj().with("marks", Json::Arr(v.iter().map(|m| Json::obj().with("id", m.id).with("kind", m.kind.name()).with("x", m.x).with("stage", m.stage)).collect()))),
     };
     let mut v = vec![VERSION, kind];
     v.extend_from_slice(j.dump().as_bytes());
@@ -395,6 +408,29 @@ fn ragged_from(j: &Json) -> Option<Vec<(u32, u32)>> {
     Some(v)
 }
 
+/// At most [`MAX_MARKS`], each of them once.
+fn marks_from(j: &Json) -> Option<Vec<MarkView>> {
+    let Some(Json::Arr(a)) = j.get("marks") else { return None };
+    if a.len() > MAX_MARKS {
+        return None;
+    }
+    let mut v: Vec<MarkView> = Vec::new();
+    for m in a {
+        let kind = Kind::parse(m.str("kind")?)?;
+        let m = MarkView {
+            id: num(m, "id")?,
+            kind,
+            x: m.num("x").filter(|x| x.is_finite() && x.abs() < 1e5)? as f32,
+            stage: num(m, "stage").filter(|s| *s <= kind.top_stage())?,
+        };
+        if v.iter().any(|o| o.id == m.id) {
+            return None;
+        }
+        v.push(m);
+    }
+    Some(v)
+}
+
 /// A snapshot whose every owner is a seat of this session, with sane sizes.
 fn snap(j: &Json) -> Option<Snapshot> {
     let s = save::snapshot_from(j.get("reign")?)?;
@@ -411,7 +447,7 @@ fn snap(j: &Json) -> Option<Snapshot> {
 
 pub fn decode(b: &[u8]) -> Option<Msg> {
     let (&[v, kind], text) = (b.first_chunk::<2>()?, b.get(2..)?);
-    if v != VERSION || text.len() > if matches!(kind, 1 | 2 | 8) { MAX_BODY } else { MAX_ACT } {
+    if v != VERSION || text.len() > if matches!(kind, 1 | 2 | 8 | 16) { MAX_BODY } else { MAX_ACT } {
         return None;
     }
     let j = Json::parse(std::str::from_utf8(text).ok()?).ok()?;
@@ -457,6 +493,7 @@ pub fn decode(b: &[u8]) -> Option<Msg> {
         13 => Msg::Levied { n: num(&j, "n")?, taken: num(&j, "taken")? },
         14 => Msg::Let,
         15 => Msg::Ragged(ragged_from(&j)?),
+        16 => Msg::Mark(marks_from(&j)?),
         _ => return None,
     })
 }
@@ -483,6 +520,10 @@ mod tests {
 
     fn line(slot: u32, state: u32) -> LineView {
         LineView { slot, state, left: 1234, catch: if state == 2 { 6 } else { 0 }, fish: 3, row: 1 }
+    }
+
+    fn marks(n: u32) -> Vec<MarkView> {
+        (0..n).map(|i| MarkView { id: u32::MAX - i, kind: Kind::ALL[i as usize % Kind::ALL.len()].0, x: -123.456_78 - i as f32, stage: 0 }).collect()
     }
 
     fn msgs() -> Vec<Msg> {
@@ -523,6 +564,8 @@ mod tests {
             Msg::Let,
             Msg::Ragged(vec![(0, 2), (11, 6)]),
             Msg::Ragged(vec![]),
+            Msg::Mark(marks(3)),
+            Msg::Mark(vec![]),
         ]
     }
 
@@ -562,7 +605,11 @@ mod tests {
     }
 
     #[test]
-    fn a_line_survives_the_wire() {
+    fn a_line_and_a_mark_survive_the_wire() {
+        let full = Msg::Mark(marks(MAX_MARKS as u32));
+        assert!(encode(&full).len() > MAX_ACT, "a full list is more than a small message");
+        assert_eq!(decode(&encode(&full)), Some(full));
+        assert_eq!(decode(&encode(&Msg::Mark(marks(MAX_MARKS as u32 + 1)))), None, "too many");
         let v = CrewView { lines: (0..12).map(|s| line(s, s % 4)).collect(), ..CrewView::default() };
         assert_eq!(decode(&encode(&Msg::Crew(v.clone()))), Some(Msg::Crew(v.clone())));
         // A clock that runs on is nothing new for the eye; a bite is.
@@ -600,6 +647,18 @@ mod tests {
         assert_eq!(with(&format!("[{}]", vec![good; 65].join(","))), None, "too many");
         // No client message speaks of a line, a catch or a fish: the signal and letting go are empty.
         assert_eq!((encode(&Msg::Signal).len(), encode(&Msg::Let).len()), (4, 4));
+    }
+
+    #[test]
+    fn a_mark_out_of_range_is_refused() {
+        let with = |m: &str| decode(&[&[VERSION, 16], format!("{{\"marks\":{m}}}").as_bytes()].concat());
+        let one = |id: &str, kind: &str, x: &str, stage: &str| format!("{{\"id\":{id},\"kind\":\"{kind}\",\"x\":{x},\"stage\":{stage}}}");
+        let good = one("3", "cross", "-61.5", "0");
+        assert_eq!(with(&format!("[{good}]")), Some(Msg::Mark(vec![MarkView { id: 3, kind: Kind::Cross, x: -61.5, stage: 0 }])));
+        for bad in [one("-3", "cross", "1", "0"), one("3", "star", "1", "0"), one("3", "flag", "1e9", "0"), one("3", "flag", "null", "0"), one("3", "flag", "1", "1"), one("3", "cross", "1", "0.5"), format!("{good},{good}"), "3".into()] {
+            assert_eq!(with(&format!("[{bad}]")), None, "{bad}");
+        }
+        assert_eq!(with("null"), None);
     }
 
     #[test]

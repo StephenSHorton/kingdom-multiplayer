@@ -1,9 +1,11 @@
 //! The campaign's Coinfall state as sidecar JSON (AUGMENTS §5.5): the reign's snapshot plus the
 //! draft calendar. 64-bit values go as hex text, because a JSON number holds 53 bits.
 
+use super::gold::Mark;
 use super::{Bench, Camp};
 use crate::json::Json;
 use kmp_coinfall::card::{Condition, Event, Who};
+use kmp_coinfall::gold::{Kind, MAX_MARKS};
 use kmp_coinfall::snapshot::*;
 
 fn strs(v: &[String]) -> Json {
@@ -167,7 +169,20 @@ pub fn camp_json(c: &Camp) -> Json {
         .with("caps", Json::Obj(c.caps.iter().map(|(k, (p, n))| (k.clone(), Json::obj().with("in", p.clone()).with("paid", *n))).collect()))
         .with("turn", c.turn)
         .with("away", bench.iter().filter(|b| !b.save.is_empty()).map(|b| Json::obj().with("name", b.name.clone()).with("answers", super::net::answers_json(&b.answers)).with("draft", save_json(&b.save))).collect::<Vec<_>>())
+        .with("marks", c.marks.iter().map(mark_json).collect::<Vec<_>>())
         .with("draft", snapshot_json(&reign.snapshot()))
+}
+
+fn mark_json(m: &Mark) -> Json {
+    Json::obj().with("id", m.id).with("kind", m.kind.name()).with("land", m.land).with("x", m.x).with("stage", m.stage).with("day", m.day)
+}
+
+/// None for a mark this build does not know, or one that is not whole: it is left out.
+fn mark_from(j: &Json) -> Option<Mark> {
+    let kind = Kind::parse(j.str("kind")?)?;
+    let x = j.num("x").filter(|x| x.is_finite() && x.abs() < 1e5)?;
+    let n = |k: &str| j.num(k).filter(|n| (0.0..=u32::MAX as f64).contains(n)).map(|n| n as u32);
+    Some(Mark { id: n("id")?, kind, land: j.num("land")? as i32, x: x as f32, stage: n("stage").filter(|s| *s <= kind.top_stage())?, day: n("day")? })
 }
 
 /// Fills `c` (a fresh campaign state) from its sidecar. False when the file holds no draft state
@@ -187,8 +202,46 @@ pub fn camp_from(j: &Json, c: &mut Camp) -> bool {
     c.blood_moon = flag(j, "blood_moon");
     c.portal_fell = flag(j, "portal_fell");
     c.owed = texts(j, "owed");
+    c.marks = Vec::new();
+    for m in list(j, "marks").iter().filter_map(mark_from).take(MAX_MARKS) {
+        if c.marks.iter().all(|o| o.id != m.id) {
+            c.marks.push(m);
+        }
+    }
     if let Some(Json::Obj(kv)) = j.get("caps") {
         c.caps = kv.iter().map(|(k, v)| (k.clone(), (v.str("in").unwrap_or("").to_string(), int(v, "paid")))).collect();
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_survive_the_sidecar_and_an_old_file_has_none() {
+        let mark = |id: u32, kind: Kind, stage: u32| Mark { id, kind, land: 3, x: -61.25, stage, day: 12 };
+        let mut c = super::super::new_camp("kmarks", 2);
+        c.opted_in = true;
+        c.marks = vec![mark(1, Kind::Flag, 0), mark(2, Kind::Cross, 0), mark(5, Kind::Cross, 1), mark(6, Kind::Pit, 1)];
+        let text = camp_json(&c).dump();
+        let read = |t: &str| {
+            let mut b = super::super::new_camp("kmarks", 0);
+            assert!(camp_from(&Json::parse(t).unwrap(), &mut b));
+            b.marks
+        };
+        assert_eq!(read(&text), c.marks);
+        // A file from before the marks, and one with marks of a later build or cut ones.
+        c.marks.clear();
+        let none = camp_json(&c).dump();
+        assert!(none.contains("\"marks\":[]") && read(&none.replace("\"marks\":[],", "")).is_empty());
+        for bad in [
+            "{\"id\":1,\"kind\":\"star\",\"land\":1,\"x\":2,\"stage\":0,\"day\":1}",
+            "{\"id\":1,\"kind\":\"flag\",\"land\":1,\"x\":2,\"stage\":7,\"day\":1}",
+            "{\"id\":1,\"kind\":\"flag\"}",
+            "4",
+        ] {
+            assert!(read(&none.replace("\"marks\":[]", &format!("\"marks\":[{bad}]"))).is_empty(), "{bad}");
+        }
+    }
 }

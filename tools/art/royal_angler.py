@@ -364,8 +364,12 @@ def fall(tip, end):
 
 
 def review(path, ramps, shots):
+    draw_review(path, "Royal Angler", [p[:2] for p in pictures()], lambda ch: colour(ramps, ch), shots)
+
+
+def draw_review(path, title, pics, colour_of, shots):
+    """Every drawing on three grounds, then crops of rig shots (`file:x,y:label`) at x3 and 1:1."""
     from PIL import Image, ImageDraw
-    pics = pictures()
     z, pad = 7, 10
     W = 1500
     bgs = [(0x4a, 0x52, 0x46), (0x16, 0x1c, 0x28), (0x9a, 0xa0, 0x88)]
@@ -374,7 +378,7 @@ def review(path, ramps, shots):
     top = 24
     for r, bg in enumerate(bgs):
         x, y, tall = pad, top, 0
-        for name, px, _ in pics:
+        for name, px in pics:
             x0, y0 = min(a for a, _ in px), min(b for _, b in px)
             w, h = max(a for a, _ in px) - x0 + 1, max(b for _, b in px) - y0 + 1
             zz = z if r == 0 else 4
@@ -382,13 +386,13 @@ def review(path, ramps, shots):
                 x, y, tall = pad, y + tall + 14, 0
             d.rectangle([x, y, x + (w + 2) * zz, y + (h + 2) * zz], fill=bg)
             for (a, b), ch in px.items():
-                c = colour(ramps, ch)
+                c = colour_of(ch)
                 ox, oy = x + (a - x0 + 1) * zz, y + (h - (b - y0)) * zz
                 d.rectangle([ox, oy, ox + zz - 1, oy + zz - 1], fill=c)
             x += (w + 2) * zz + 6
             tall = max(tall, (h + 2) * zz)
         top = y + tall + 24
-    d.text((pad, 6), "Royal Angler: every drawing x7 on a day ground, x4 at night and on a bright one", fill=(230, 230, 230))
+    d.text((pad, 6), title + ": every drawing x7 on a day ground, x4 at night and on a bright one", fill=(230, 230, 230))
     for i, s in enumerate(shots):
         f, at, label = s.rsplit(":", 2)
         x, y = map(int, at.split(","))

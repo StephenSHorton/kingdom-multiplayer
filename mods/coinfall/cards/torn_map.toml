@@ -1,0 +1,18 @@
+# Coinfall writ #176 (docs/design/COINFALL-GOLD-CARDS.md §3.1). Our own name and text.
+[card]
+id = "torn_map"
+number = 176
+name = "Torn Map"
+tier = "gem"
+scope = "kingdom"
+banner = ["kin", "bounty"]
+text = "Two marks under one flag. You see theirs. They see yours."
+set = "launch"
+multiplayer_only = true
+
+# Every third day a flag 8 to 40 u past one outer wall, two marks by it, 2.5 to 4 u apart. Each must
+# be stood on by a monarch who is not shown it, both at once for 2 s: 8 + 2 x island coins for each
+# monarch near (at most 4), half in each pit. Gone at dusk. One mark in the open when alone.
+[effect_1]
+verb = "crew"
+kind = "torn_map"

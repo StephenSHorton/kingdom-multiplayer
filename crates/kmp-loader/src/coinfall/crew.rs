@@ -19,7 +19,7 @@
 //!   game's coin sprite, our digits, one rope pixel per monarch). Coins that arrive by rook or
 //!   Even Keel play the bag's own upgrade sparkle.
 
-use super::{economy, fishing, game, net, stash, within_cap, Camp, Live, ME, NEXT_SWEEP};
+use super::{economy, fishing, game, gold, net, stash, within_cap, Camp, Live, ME, NEXT_SWEEP};
 use crate::coop::{invoke_inst, lock};
 use crate::debug::{call_bool, local_monarch, position};
 use crate::il2cpp::{Ptr, Runtime};
@@ -198,6 +198,7 @@ pub unsafe fn reset(rt: &Runtime) {
     }
     overlay::retain(rt, OWNER, &[]);
     fishing::clear(rt);
+    gold::clear(rt);
     stash::set_pool(false, 0, 0);
     crate::coinfall::input::steer(None, 0);
 }
@@ -1112,6 +1113,7 @@ unsafe fn host_tick(rt: &Runtime, l: &mut Live, now: u64) {
             h.rein_due.remove(&seat);
             h.fell.remove(&seat);
             h.water.forget_seat(seat);
+            gold::forget_seat(seat);
             h.sent_view = None;
         }
         fishing::tick(rt, c, &mut h.water, spill_room, now >= h.next_sweep);
@@ -1139,6 +1141,7 @@ unsafe fn host_tick(rt: &Runtime, l: &mut Live, now: u64) {
         let siege = siege_sweep(rt, c, h);
         roof_sweep(rt, c, h);
         reins_tick(rt, c, h, f);
+        gold::sweep(rt, c, &h.x, f, now);
         let mine = pool_tick(rt, c, h, f, now);
         s.own.pool = mine;
         // Armour and Kin Full for every seat the host hits.
@@ -1352,6 +1355,7 @@ pub unsafe fn tick(rt: &Runtime, l: &mut Live) {
     own_tick(rt, l, me, host);
     let (lines, age) = with(|s| (s.own.view.lines.clone(), tick_ms().saturating_sub(s.own.view_at)));
     fishing::show(rt, &lines, age, me);
+    gold::show(rt);
     cues(rt, me);
 }
 

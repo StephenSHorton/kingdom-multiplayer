@@ -901,3 +901,8 @@ class  opt Assembly-CSharp.dll - CaveHelper
 method opt Assembly-CSharp.dll - CaveHelper IsPositionInCave 1
 class  opt Assembly-CSharp.dll - DroppableCurrency
 field  opt Assembly-CSharp.dll - Droppable splashSound
+
+# --- Coinfall gold cards in the world (coinfall/gold.rs, docs/design/COINFALL-GOLD-CARDS.md 3, 4): Torn Map keeps its flag on the island
+field  opt Assembly-CSharp.dll - Managers world
+class  opt Assembly-CSharp.dll - World
+method opt Assembly-CSharp.dll - World IsWithinBounds 3

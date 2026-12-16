@@ -136,10 +136,13 @@ unsafe fn dry(rt: &Runtime, m: Ptr, x: f32) -> Option<&'static str> {
     if call_bool(rt, m, "get_hasCrown") == Some(false) {
         return Some("no crown");
     }
+    in_cave(rt, x).then_some("in a cave")
+}
+
+pub(super) unsafe fn in_cave(rt: &Runtime, mut x: f32) -> bool {
     let cave = crate::coop::singleton(rt, "Managers").and_then(|g| field_ptr(rt, g, "caveHelper"));
-    let mut x = x;
     let inside = cave.and_then(|h| invoke_inst(rt, h, "IsPositionInCave", &mut [&mut x as *mut f32 as *mut c_void]).ok()).and_then(|b| rt.unbox::<u8>(b));
-    (inside.unwrap_or(0) != 0).then_some("in a cave")
+    inside.unwrap_or(0) != 0
 }
 
 /// The game stands still (the solo menu): so do the lines.
@@ -343,19 +346,20 @@ pub fn own_stop(x: Option<f32>, line_out: bool) -> bool {
 /// Drawn by `tools/art/royal_angler.py`.
 const ART: &str = include_str!("../../data/royal_angler.txt");
 
-struct Pic {
-    w: i32,
-    h: i32,
+pub(super) struct Pic {
+    pub w: i32,
+    pub h: i32,
     /// The picture's bottom left corner from its own point.
-    at: (i32, i32),
+    pub at: (i32, i32),
     tip: (i32, i32),
-    px: Vec<[u8; 4]>,
+    pub px: Vec<[u8; 4]>,
 }
 
 /// The line's colour: the rod's grey tip.
 const LINE: char = 'M';
 
-fn sheet(text: &str) -> Option<(BTreeMap<String, Pic>, [u8; 4])> {
+/// A sheet of `tools/art`: its pictures by name, and its colours by letter.
+pub(super) fn sheet(text: &str) -> Option<(BTreeMap<String, Pic>, BTreeMap<char, [u8; 4]>)> {
     let mut colours = BTreeMap::new();
     let mut pics: BTreeMap<String, Pic> = BTreeMap::new();
     let mut cur = String::new();
@@ -383,8 +387,7 @@ fn sheet(text: &str) -> Option<(BTreeMap<String, Pic>, [u8; 4])> {
             }
         }
     }
-    let line = *colours.get(&LINE)?;
-    pics.values().all(|p| p.px.len() as i32 == p.w * p.h).then_some((pics, line))
+    pics.values().all(|p| p.px.len() as i32 == p.w * p.h).then_some((pics, colours))
 }
 
 /// The seven things a line shows, back to front.
@@ -540,15 +543,15 @@ const REACH: i32 = 34;
 const WATER_Y: f32 = 0.0;
 /// A coin that falls into the water is drawn at this depth by the game, in front of the bank.
 const WATER_Z: f32 = -2.0;
-const PPU: f32 = 32.0;
+pub(super) const PPU: f32 = 32.0;
 /// A view older than this is a lost link, not a line.
 pub const STALE_MS: u64 = 4000;
 
-unsafe fn handle(rt: &Runtime, o: Ptr) -> usize {
+pub(super) unsafe fn handle(rt: &Runtime, o: Ptr) -> usize {
     (rt.api.il2cpp_gchandle_new)(o, false) as usize
 }
 
-unsafe fn target(rt: &Runtime, h: usize) -> Ptr {
+pub(super) unsafe fn target(rt: &Runtime, h: usize) -> Ptr {
     (rt.api.il2cpp_gchandle_get_target)(h as _)
 }
 
@@ -675,9 +678,9 @@ pub unsafe fn show(rt: &Runtime, lines: &[LineView], age: u64, me: usize) {
     }
     let d = g.get_or_insert_with(Drawn::default);
     if d.pics.is_empty() {
-        let Some((pics, line)) = sheet(ART) else { return };
+        let Some((pics, colours)) = sheet(ART) else { return };
         d.pics = pics;
-        d.line = line;
+        d.line = colours.get(&LINE).copied().unwrap_or_default();
     }
     let seen = crate::players::players().seen(rt);
     let mut rigs = std::mem::take(&mut d.rigs);
@@ -910,7 +913,8 @@ mod tests {
     /// Every drawing a line can ask for is in the sheet, at every moment of every state.
     #[test]
     fn every_moment_of_a_line_has_its_drawing() {
-        let (pics, line) = sheet(ART).expect("sheet");
+        let (pics, colours) = sheet(ART).expect("sheet");
+        let line = colours[&LINE];
         for state in 0..=3 {
             for (catch, n) in (0..=rules::LOOKS).flat_map(|c| (0..4).map(move |n| (c, n))) {
                 for t in (0..12_000).step_by(37) {
