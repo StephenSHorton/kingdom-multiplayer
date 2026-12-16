@@ -416,6 +416,26 @@ unsafe fn taken(rt: &Runtime, x: f32, coin: Ptr, at: &BTreeMap<usize, f32>) -> O
     crate::rules::find_objects(rt, "Beggar").into_iter().any(|b| field_ptr(rt, b, "coin").is_some_and(|c| c == coin)).then_some("a vagrant's coin")
 }
 
+/// A coin on the ground, the seat that dropped it, and where it is.
+type Coin = (Ptr, usize, [f32; 2]);
+
+/// The coins to look round now: still for [`rules::ROOT_MS`], those asked longest ago first, so one
+/// that may root is never passed over for good.
+fn ripe(coins: &mut BTreeMap<usize, Lying>, mut lying: Vec<Coin>, now: u64) -> Vec<Coin> {
+    coins.retain(|k, _| lying.iter().any(|l| l.0 as usize == *k));
+    lying.retain(|(coin, seat, x)| {
+        let new = Lying { seat: *seat, at: *x, since: now, kept: None, ask_at: 0 };
+        let l = coins.entry(*coin as usize).or_insert(new);
+        if l.seat != *seat || (l.at[0] - x[0]).abs() > 0.05 || (l.at[1] - x[1]).abs() > 0.05 {
+            *l = new;
+        }
+        now.saturating_sub(l.since) >= rules::ROOT_MS && now >= l.ask_at
+    });
+    lying.sort_by_key(|l| coins.get(&(l.0 as usize)).map_or(0, |c| c.ask_at));
+    lying.truncate(ASK_AT_ONCE);
+    lying
+}
+
 /// Penny Sapling: coins of holders with no tree here, lying still in the open.
 unsafe fn saplings(rt: &Runtime, c: &Camp, at: &BTreeMap<usize, f32>, present: &[usize], f: &game::Facts, now: u64) {
     let mut planters: Vec<Planter> = Vec::new();
@@ -435,7 +455,7 @@ unsafe fn saplings(rt: &Runtime, c: &Camp, at: &BTreeMap<usize, f32>, present: &
         with(|s| s.coins.clear());
         return;
     }
-    let mut lying: Vec<(Ptr, usize, [f32; 2])> = Vec::new();
+    let mut lying: Vec<Coin> = Vec::new();
     for coin in crate::rules::find_objects(rt, "DroppableCurrency") {
         if !lies(rt, coin) {
             continue;
@@ -444,21 +464,7 @@ unsafe fn saplings(rt: &Runtime, c: &Camp, at: &BTreeMap<usize, f32>, present: &
             lying.push((coin, p.seat, [x[0], x[1]]));
         }
     }
-    let ripe: Vec<(Ptr, usize, [f32; 2])> = with(|s| {
-        s.coins.retain(|k, _| lying.iter().any(|l| l.0 as usize == *k));
-        lying.retain(|(coin, seat, x)| {
-            let new = Lying { seat: *seat, at: *x, since: now, kept: None, ask_at: 0 };
-            let l = s.coins.entry(*coin as usize).or_insert(new);
-            if l.seat != *seat || (l.at[0] - x[0]).abs() > 0.05 || (l.at[1] - x[1]).abs() > 0.05 {
-                *l = new;
-            }
-            now.saturating_sub(l.since) >= rules::ROOT_MS && now >= l.ask_at
-        });
-        // Those asked longest ago first, so a coin that may root is never passed over for good.
-        lying.sort_by_key(|l| s.coins.get(&(l.0 as usize)).map_or(0, |c| c.ask_at));
-        lying.truncate(ASK_AT_ONCE);
-        std::mem::take(&mut lying)
-    });
+    let ripe = with(|s| ripe(&mut s.coins, lying, now));
     for (coin, seat, [x, _]) in ripe {
         let Some(p) = planters.iter().find(|p| p.seat == seat) else { continue };
         let kept = taken(rt, x, coin, at);
@@ -957,6 +963,30 @@ mod tests {
         lay_map(&mut s, rules::Spot { flag: 60.0, marks: [58.0, 61.0] }, 3, 31);
         assert_eq!(s.marks.len(), rules::MAX_MARKS);
         assert!(stands(&s.marks, "=p0", 3) && stands(&s.marks, "=p39", 3));
+    }
+
+    /// A whole purse on the ground: each coin has its turn, two a look, once it lay still.
+    #[test]
+    fn every_coin_on_the_ground_gets_its_turn() {
+        let pile: Vec<Coin> = (1..=7).map(|i| (i as Ptr, 1, [i as f32, 0.9])).collect();
+        let mut coins = BTreeMap::new();
+        assert!(ripe(&mut coins, pile.clone(), 1000).is_empty() && ripe(&mut coins, pile.clone(), 2999).is_empty());
+        let mut asked = std::collections::BTreeSet::new();
+        for look in 0..4 {
+            let now = 3000 + look * 250;
+            let r = ripe(&mut coins, pile.clone(), now);
+            assert!(!r.is_empty() && r.len() <= ASK_AT_ONCE);
+            for c in r {
+                asked.insert(c.0 as usize);
+                coins.get_mut(&(c.0 as usize)).unwrap().ask_at = now + ASK_AGAIN_MS;
+            }
+        }
+        assert_eq!(asked.len(), 7);
+        // One that moved starts again; one that is gone is forgotten.
+        let mut moved = pile[..2].to_vec();
+        moved[0].2[0] += 1.0;
+        assert_eq!(ripe(&mut coins, moved, 9000).iter().map(|c| c.0 as usize).collect::<Vec<_>>(), [2]);
+        assert_eq!(coins.len(), 2);
     }
 
     /// Deer come from a pool: a body switched off, or somewhere else at once, is another deer.
