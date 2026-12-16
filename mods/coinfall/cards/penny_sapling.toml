@@ -1,0 +1,17 @@
+# Coinfall writ #172 (docs/design/COINFALL-GOLD-CARDS.md §3.2). Our own name and text.
+[card]
+id = "penny_sapling"
+number = 172
+name = "Penny Sapling"
+tier = "copper"
+scope = "personal"
+banner = "sheaf"
+text = "Drop a coin on bare grass and it takes root. Come back when it bears."
+set = "launch"
+
+# With no tree of yours standing, a coin you dropped roots after 2 s on open ground. It bears 2 coins
+# after the first dawn, then 4, 7 and 10 (14 outside the outer wall). Riding through it takes them
+# all and the tree with them. Greed passing within 2 u at night strip it to a stump.
+[effect_1]
+verb = "crew"
+kind = "penny_sapling"

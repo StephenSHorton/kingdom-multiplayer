@@ -174,7 +174,7 @@ pub fn camp_json(c: &Camp) -> Json {
 }
 
 fn mark_json(m: &Mark) -> Json {
-    Json::obj().with("id", m.id).with("kind", m.kind.name()).with("land", m.land).with("x", m.x).with("stage", m.stage).with("day", m.day)
+    Json::obj().with("id", m.id).with("kind", m.kind.name()).with("land", m.land).with("x", m.x).with("stage", m.stage).with("day", m.day).with("who", m.who.clone())
 }
 
 /// None for a mark this build does not know, or one that is not whole: it is left out.
@@ -182,7 +182,7 @@ fn mark_from(j: &Json) -> Option<Mark> {
     let kind = Kind::parse(j.str("kind")?)?;
     let x = j.num("x").filter(|x| x.is_finite() && x.abs() < 1e5)?;
     let n = |k: &str| j.num(k).filter(|n| (0.0..=u32::MAX as f64).contains(n)).map(|n| n as u32);
-    Some(Mark { id: n("id")?, kind, land: j.num("land")? as i32, x: x as f32, stage: n("stage").filter(|s| *s <= kind.top_stage())?, day: n("day")? })
+    Some(Mark { id: n("id")?, kind, land: j.num("land")? as i32, x: x as f32, stage: n("stage").filter(|s| *s <= kind.top_stage())?, day: n("day")?, who: j.str("who").unwrap_or("").to_string() })
 }
 
 /// Fills `c` (a fresh campaign state) from its sidecar. False when the file holds no draft state
@@ -220,10 +220,10 @@ mod tests {
 
     #[test]
     fn marks_survive_the_sidecar_and_an_old_file_has_none() {
-        let mark = |id: u32, kind: Kind, stage: u32| Mark { id, kind, land: 3, x: -61.25, stage, day: 12 };
+        let mark = |id: u32, kind: Kind, stage: u32| Mark { id, kind, land: 3, x: -61.25, stage, day: 12, who: if kind == Kind::Tree { "=ann".into() } else { String::new() } };
         let mut c = super::super::new_camp("kmarks", 2);
         c.opted_in = true;
-        c.marks = vec![mark(1, Kind::Flag, 0), mark(2, Kind::Cross, 0), mark(5, Kind::Cross, 1), mark(6, Kind::Pit, 1)];
+        c.marks = vec![mark(1, Kind::Flag, 0), mark(2, Kind::Cross, 0), mark(5, Kind::Cross, 1), mark(6, Kind::Pit, 1), mark(7, Kind::Tree, 4)];
         let text = camp_json(&c).dump();
         let read = |t: &str| {
             let mut b = super::super::new_camp("kmarks", 0);

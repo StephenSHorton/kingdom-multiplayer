@@ -902,7 +902,22 @@ method opt Assembly-CSharp.dll - CaveHelper IsPositionInCave 1
 class  opt Assembly-CSharp.dll - DroppableCurrency
 field  opt Assembly-CSharp.dll - Droppable splashSound
 
-# --- Coinfall gold cards in the world (coinfall/gold.rs, docs/design/COINFALL-GOLD-CARDS.md 3, 4): Torn Map keeps its flag on the island
+# --- Coinfall gold cards in the world (coinfall/gold.rs, docs/design/COINFALL-GOLD-CARDS.md 3, 4): Torn Map keeps its flag on the island, Penny Sapling finds a coin that lies in the open
 field  opt Assembly-CSharp.dll - Managers world
 class  opt Assembly-CSharp.dll - World
 method opt Assembly-CSharp.dll - World IsWithinBounds 3
+field  opt Assembly-CSharp.dll - Managers payables
+method opt Assembly-CSharp.dll - PayableManager OverlapsAnyExclusions 3
+class  opt Assembly-CSharp.dll - WorkableTree
+class  opt Assembly-CSharp.dll - Farmland
+class  opt Assembly-CSharp.dll - Castle
+class  opt Assembly-CSharp.dll - Enemy
+field  opt Assembly-CSharp.dll - Droppable friendlyClaimer
+field  opt Assembly-CSharp.dll - Droppable enemyClaimer
+field  opt Assembly-CSharp.dll - Droppable parentShopRef
+method opt Assembly-CSharp.dll - Droppable get_pickedUp 0
+field  opt Assembly-CSharp.dll - DroppableCurrency _currencyType
+field  opt Assembly-CSharp.dll - DroppableCurrency _hasHitGround
+field  opt Assembly-CSharp.dll - DroppableCurrency _moving
+field  opt Assembly-CSharp.dll - DroppableCurrency _moveTargetObject
+field  opt Assembly-CSharp.dll - Beggar coin

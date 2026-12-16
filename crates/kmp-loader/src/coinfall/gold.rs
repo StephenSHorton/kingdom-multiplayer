@@ -2,7 +2,8 @@
 //! (§3; numbers and rules in `kmp_coinfall::gold`).
 //!
 //! - **Host:** keeps every mark. [`sweep`] (with the crew's, four times a second) places and opens
-//!   Torn Map's. No client message names a mark or a coin.
+//!   Torn Map's, and finds the coins that root (Penny Sapling) by whose monarch dropped them. No
+//!   client message names a mark or a coin.
 //! - **Who sees what:** [`views_for`] is the only way out of the host's list: for `MARK`, for the
 //!   host's own screen and for what a client can read with ctl. A mark somebody must stand on is
 //!   not in their list, so neither the wire nor the other machine holds the secret.
@@ -15,8 +16,8 @@
 use super::fishing::{handle, sheet, target, Pic, PPU};
 use super::{economy, game, net, Camp, ME};
 use crate::content::{field_ptr, get_obj};
-use crate::coop::{invoke_inst, lock, singleton};
-use crate::debug::{local_monarch, position};
+use crate::coop::{get_bool, invoke_inst, lock, singleton};
+use crate::debug::{call_bool, local_monarch, position};
 use crate::il2cpp::{Ptr, Runtime};
 use crate::json::Json;
 use crate::layer::{get, set_bool};
@@ -45,8 +46,18 @@ pub struct Mark {
     pub land: i32,
     pub x: f32,
     pub stage: u32,
-    /// The day it is for (a map's).
+    /// The day it is for (a map's), or the last morning it has seen (a tree's).
     pub day: u32,
+    /// Whose tree: the name, as the benches and ledgers know players (`crew::ledger_of`).
+    pub who: String,
+}
+
+/// A coin that may root: whose, where, since when it lies there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Lying {
+    seat: usize,
+    x: f32,
+    since: u64,
 }
 
 #[derive(Default)]
@@ -57,6 +68,10 @@ struct State {
     hold: Hold,
     present: Vec<usize>,
     next_place: u64,
+    /// By the coin's object. Coins are pooled: another place or owner starts again.
+    coins: BTreeMap<usize, Lying>,
+    /// Where each monarch was at the last look.
+    was: BTreeMap<usize, f32>,
     told: BTreeMap<usize, (Vec<MarkView>, u64)>,
     /// What this screen draws, and since when it is known.
     view: Vec<MarkView>,
@@ -119,6 +134,8 @@ pub unsafe fn clear(rt: &Runtime) {
     with(|s| {
         s.hold = Hold::default();
         s.present.clear();
+        s.coins.clear();
+        s.was.clear();
         s.told.clear();
         s.view.clear();
         s.next_place = 0;
@@ -134,31 +151,66 @@ pub unsafe fn clear(rt: &Runtime) {
 pub fn forget_seat(seat: usize) {
     with(|s| {
         s.told.remove(&seat);
+        s.was.remove(&seat);
+        s.coins.retain(|_, l| l.seat != seat);
     });
 }
 
+fn outside(borders: Option<(f32, f32)>, x: f32) -> bool {
+    borders.is_some_and(|(a, b)| x < a || x > b)
+}
+
 /// What one seat may know of the marks on this land.
-fn views_for(marks: &[Mark], land: i32, present: &[usize], seat: usize) -> Vec<MarkView> {
+fn views_for(marks: &[Mark], land: i32, borders: Option<(f32, f32)>, present: &[usize], seat: usize) -> Vec<MarkView> {
     marks
         .iter()
         .filter(|m| m.land == land && (m.kind != Kind::Cross || rules::sees(present, seat, m.stage as usize)))
         // Which of the two it is, is nobody's business.
-        .map(|m| MarkView { id: m.id, kind: m.kind, x: m.x, stage: if m.kind.of_a_map() { 0 } else { m.stage } })
+        .map(|m| MarkView { id: m.id, kind: m.kind, x: m.x, stage: if m.kind == Kind::Tree { rules::tree_look(m.stage, outside(borders, m.x)) } else { 0 } })
         .take(rules::MAX_MARKS)
         .collect()
 }
 
-fn add(s: &mut State, kind: Kind, land: i32, x: f32, stage: u32, day: u32) {
+fn add(s: &mut State, kind: Kind, land: i32, x: f32, stage: u32, day: u32, who: &str) {
     let id = s.marks.iter().map(|m| m.id).max().unwrap_or(0) + 1;
-    s.marks.push(Mark { id, kind, land, x, stage, day });
+    s.marks.push(Mark { id, kind, land, x, stage, day, who: who.to_string() });
+}
+
+/// One tree a name: the new one takes the place of a stump, or of a tree left on another land.
+/// With no room, the longest standing tree of somebody who is away makes some.
+fn plant(s: &mut State, who: &str, here: &[String], land: i32, x: f32, stage: u32, day: u32) {
+    s.marks.retain(|m| m.kind != Kind::Tree || m.who != who);
+    if s.marks.iter().filter(|m| m.kind == Kind::Tree).count() >= rules::MAX_TREES {
+        if let Some(i) = s.marks.iter().position(|m| m.kind == Kind::Tree && !here.contains(&m.who)) {
+            s.marks.remove(i);
+        }
+    }
+    add(s, Kind::Tree, land, x, stage, day, who);
+}
+
+fn stands(marks: &[Mark], who: &str, land: i32) -> bool {
+    marks.iter().any(|m| m.kind == Kind::Tree && m.who == who && m.land == land && m.stage != rules::STUMP)
+}
+
+/// Every tree sees the mornings up to `morning`, also those passed on another land or while
+/// Coinfall stood down.
+fn mornings(marks: &mut Vec<Mark>, morning: u32) {
+    marks.retain_mut(|m| {
+        if m.kind != Kind::Tree || m.day >= morning {
+            return true;
+        }
+        let days = morning - m.day;
+        m.day = morning;
+        rules::grow(m.stage, days).map(|s| m.stage = s).is_some()
+    });
 }
 
 fn lay_map(s: &mut State, spot: rules::Spot, land: i32, day: u32) {
     s.marks.retain(|m| !m.kind.of_a_map());
     s.hold = Hold::default();
-    add(s, Kind::Flag, land, spot.flag, 0, day);
+    add(s, Kind::Flag, land, spot.flag, 0, day, "");
     for (k, x) in spot.marks.into_iter().enumerate() {
-        add(s, Kind::Cross, land, x, k as u32, day);
+        add(s, Kind::Cross, land, x, k as u32, day, "");
     }
 }
 
@@ -211,8 +263,185 @@ pub unsafe fn sweep(rt: &Runtime, c: &mut Camp, at: &BTreeMap<usize, f32>, f: Op
         // A map is for one day on one land.
         s.marks.retain(|m| !m.kind.of_a_map() || (m.land == f.land && m.day == f.day && !f.night));
     });
+    let borders = game::borders(rt);
     torn_map(rt, c, at, &present, &f, now);
-    say(c, f.land, &present, now);
+    trees(rt, c, at, &f, borders);
+    saplings(rt, c, at, &present, &f, now);
+    with(|s| s.was.clone_from(at));
+    say(c, f.land, borders, &present, now);
+}
+
+fn name_of(c: &Camp, seat: usize) -> String {
+    super::crew::ledger_of(seat, c.seats.get(&seat).map(|s| s.name.as_str()))
+}
+
+/// The last morning there was on this clock. The camp's own can be ahead of it (the sidecar is
+/// written at dawn, the game's save may be older), the day can be (it changes at midnight).
+fn morning(c: &Camp, f: &game::Facts) -> u32 {
+    c.last_dawn.min(f.day)
+}
+
+/// What stands: mornings, Greed at night, and monarchs who ride through.
+unsafe fn trees(rt: &Runtime, c: &Camp, at: &BTreeMap<usize, f32>, f: &game::Facts, borders: Option<(f32, f32)>) {
+    let here = with(|s| {
+        mornings(&mut s.marks, morning(c, f));
+        s.marks.iter().any(|m| m.kind == Kind::Tree && m.land == f.land && m.stage != rules::STUMP)
+    });
+    if !here {
+        return;
+    }
+    if f.night {
+        let greed: Vec<f32> = crate::rules::find_objects(rt, "Enemy").into_iter().filter(|e| call_bool(rt, *e, "get_IsDespawning") != Some(true)).filter_map(|e| position(rt, e)).map(|p| p[0]).collect();
+        let stripped = with(|s| {
+            let mut v = Vec::new();
+            for m in s.marks.iter_mut().filter(|m| m.kind == Kind::Tree && m.land == f.land && m.stage != rules::STUMP) {
+                if greed.iter().any(|g| (g - m.x).abs() <= rules::STRIP) {
+                    m.stage = rules::STUMP;
+                    v.push(m.x);
+                }
+            }
+            v
+        });
+        for x in stripped {
+            note(format!("Penny Sapling: Greed stripped the tree at x {x:.1}"));
+        }
+    }
+    // The tree is gone first, then its coins fall.
+    let picked: Vec<(usize, f32, u32)> = with(|s| {
+        let mut v = Vec::new();
+        for (seat, x) in at {
+            let Some(was) = s.was.get(seat).copied() else { continue };
+            s.marks.retain(|m| {
+                let n = if m.kind == Kind::Tree && m.land == f.land { rules::bears(m.stage, outside(borders, m.x)) } else { 0 };
+                let take = n > 0 && rules::rode_through(was, *x, m.x);
+                if take {
+                    v.push((*seat, m.x, n));
+                }
+                !take
+            });
+        }
+        v
+    });
+    for (seat, x, n) in picked {
+        let feet = level(rt, seat).unwrap_or([x, 1.0, 0.0]);
+        economy::queue(false, n, [x, feet[1], feet[2]], 0);
+        note(format!("Penny Sapling: slot {seat} rode through the tree at x {x:.1}: {n} coins"));
+    }
+}
+
+/// A holder with no tree here: whose coins may root.
+struct Planter {
+    seat: usize,
+    who: String,
+    go: Ptr,
+    /// The net ids of what their own game spawns (None: the host's player).
+    ids: Option<(i16, i16)>,
+}
+
+/// Whether they dropped this coin. A client's coin reaches the host as that client's own spawn,
+/// without the dropper; its net id says whose it is.
+unsafe fn dropped_by(rt: &Runtime, coin: Ptr, p: &Planter) -> bool {
+    match p.ids {
+        Some((a, b)) => crate::nplayer::net_id_of(rt, coin).is_some_and(|id| (a..=b).contains(&id)),
+        None => field_ptr(rt, coin, "dropper") == Some(p.go) && crate::nplayer::net_id_of(rt, coin).is_none_or(|id| id < 15000),
+    }
+}
+
+/// A coin that only lies there: landed, real, and nobody's.
+unsafe fn lies(rt: &Runtime, coin: Ptr) -> bool {
+    let none = |f: &str| field_ptr(rt, coin, f).is_none();
+    rt.get_field::<i32>(coin, "_currencyType") == Some(0)
+        && get_bool(rt, coin, "_hasHitGround") == Some(true)
+        && get_bool(rt, coin, "_moving") == Some(false)
+        && get_bool(rt, coin, "_fake") == Some(false)
+        && call_bool(rt, coin, "get_pickedUp") == Some(false)
+        && ["friendlyClaimer", "enemyClaimer", "parentShopRef", "_moveTargetObject"].into_iter().all(none)
+}
+
+/// Bare grass: what keeps a coin from rooting at `x`, None when nothing does.
+unsafe fn taken(rt: &Runtime, x: f32, coin: Ptr, at: &BTreeMap<usize, f32>) -> Option<&'static str> {
+    if at.values().any(|m| (m - x).abs() < rules::ROOT_MONARCH) {
+        return Some("a monarch");
+    }
+    if !ground(rt, x) {
+        return Some("no ground");
+    }
+    // The game's own question before it sets a building down (a castle is wider than its middle).
+    let payables = singleton(rt, "Managers").and_then(|m| field_ptr(rt, m, "payables"));
+    let (mut a, mut d, mut trees) = (x, rules::ROOT_CLEAR, 0u8);
+    let built = payables.and_then(|p| invoke_inst(rt, p, "OverlapsAnyExclusions", &mut [&mut a as *mut f32 as *mut c_void, &mut d as *mut f32 as *mut c_void, &mut trees as *mut u8 as *mut c_void]).ok()).and_then(|b| rt.unbox::<u8>(b));
+    if built == Some(1) {
+        return Some("a building's ground");
+    }
+    let mounts: Vec<Ptr> = at.keys().filter_map(|s| economy::monarch_of(rt, *s, ME)).filter_map(|m| field_ptr(rt, m, "_steed")).collect();
+    for class in ["Payable", "WorkableTree", "Wall", "Tower", "Castle", "Portal", "Farmland", "Character", "Beggar", "Enemy"] {
+        let close = |o: &Ptr| !mounts.contains(o) && position(rt, *o).is_some_and(|p| (p[0] - x).abs() <= rules::ROOT_CLEAR);
+        if crate::rules::find_objects(rt, class).iter().any(close) {
+            return Some(class);
+        }
+    }
+    // A vagrant from farther off has set out for it.
+    crate::rules::find_objects(rt, "Beggar").into_iter().any(|b| field_ptr(rt, b, "coin").is_some_and(|c| c == coin)).then_some("a vagrant's coin")
+}
+
+/// Penny Sapling: coins of holders with no tree here, lying still in the open.
+unsafe fn saplings(rt: &Runtime, c: &Camp, at: &BTreeMap<usize, f32>, present: &[usize], f: &game::Facts, now: u64) {
+    let mut planters: Vec<Planter> = Vec::new();
+    for seat in present {
+        let who = name_of(c, *seat);
+        if !table::plan(&c.reign, *seat).contains_key(&CrewKind::PennySapling) || with(|s| stands(&s.marks, &who, f.land)) {
+            continue;
+        }
+        if let Some(go) = economy::monarch_of(rt, *seat, ME).and_then(|m| get_obj(rt, m, "get_gameObject")) {
+            let ids = crate::nplayer::client_window(*seat).filter(|_| *seat != ME);
+            if *seat == ME || ids.is_some() {
+                planters.push(Planter { seat: *seat, who, go, ids });
+            }
+        }
+    }
+    if planters.is_empty() {
+        with(|s| s.coins.clear());
+        return;
+    }
+    let mut lying: Vec<(Ptr, usize, f32)> = Vec::new();
+    for coin in crate::rules::find_objects(rt, "DroppableCurrency") {
+        if !lies(rt, coin) {
+            continue;
+        }
+        if let (Some(p), Some(x)) = (planters.iter().find(|p| dropped_by(rt, coin, p)), position(rt, coin)) {
+            lying.push((coin, p.seat, x[0]));
+        }
+    }
+    let ripe: Vec<(Ptr, usize, f32)> = with(|s| {
+        s.coins.retain(|k, _| lying.iter().any(|l| l.0 as usize == *k));
+        lying.retain(|(coin, seat, x)| {
+            let l = s.coins.entry(*coin as usize).or_insert(Lying { seat: *seat, x: *x, since: now });
+            if l.seat != *seat || (l.x - x).abs() > 0.05 {
+                *l = Lying { seat: *seat, x: *x, since: now };
+            }
+            now.saturating_sub(l.since) >= rules::ROOT_MS
+        });
+        std::mem::take(&mut lying)
+    });
+    for (coin, seat, x) in ripe {
+        let Some(p) = planters.iter().find(|p| p.seat == seat) else { continue };
+        if taken(rt, x, coin, at).is_some() || !lies(rt, coin) {
+            continue;
+        }
+        with(|s| s.coins.remove(&(coin as usize)));
+        // Out of the world on every machine. Only a coin that is gone becomes a tree.
+        let own = get_obj(rt, coin, "get_gameObject");
+        let gone = super::vagrants::take(rt, coin).is_ok() && own.is_none_or(|g| !crate::overlay::alive(rt, g) || call_bool(rt, g, "get_activeInHierarchy") == Some(false));
+        if !gone {
+            note(format!("Penny Sapling: the coin at x {x:.1} would not go into the ground"));
+            continue;
+        }
+        let here: Vec<String> = present.iter().map(|p| name_of(c, *p)).collect();
+        with(|s| plant(s, &p.who, &here, f.land, x, 0, morning(c, f)));
+        note(format!("Penny Sapling: slot {seat}'s coin took root at x {x:.1}"));
+        // One tree each: their other coins stay coins. The next look sees who may still plant.
+        return;
+    }
 }
 
 unsafe fn torn_map(rt: &Runtime, c: &Camp, at: &BTreeMap<usize, f32>, present: &[usize], f: &game::Facts, now: u64) {
@@ -254,13 +483,13 @@ unsafe fn torn_map(rt: &Runtime, c: &Camp, at: &BTreeMap<usize, f32>, present: &
 }
 
 /// Everyone hears their own list: on a change, when they come, and now and then.
-fn say(c: &Camp, land: i32, present: &[usize], now: u64) {
+fn say(c: &Camp, land: i32, borders: Option<(f32, f32)>, present: &[usize], now: u64) {
     let due: Vec<(usize, u16, Vec<MarkView>)> = with(|s| {
-        s.view = views_for(&s.marks, land, present, ME);
+        s.view = views_for(&s.marks, land, borders, present, ME);
         s.view_at = now;
         let mut due = Vec::new();
         for (seat, st) in &c.seats {
-            let v = views_for(&s.marks, land, present, *seat);
+            let v = views_for(&s.marks, land, borders, present, *seat);
             let told = match s.told.get(seat) {
                 Some((was, at)) => *was == v && (v.is_empty() || now.saturating_sub(*at) < SAY_AGAIN_MS),
                 None => v.is_empty(),
@@ -292,12 +521,18 @@ pub fn from_host(v: Vec<MarkView>) {
 const ART: &str = include_str!("../../data/gold_cards.txt");
 
 /// What a mark looks like `t` ms after this screen first saw it as it is now.
-fn picture(kind: Kind, _stage: u32, t: u64) -> String {
+fn picture(kind: Kind, stage: u32, t: u64) -> String {
     match kind {
         Kind::Flag => format!("flag{}", [0, 1, 2, 1][(t / 200 % 4) as usize]),
         Kind::Cross => "cross".into(),
         Kind::Pit if t < 500 => format!("dig{}", t / 100),
         Kind::Pit => "pit".into(),
+        // A glint runs over its coins now and then.
+        Kind::Tree => match stage {
+            0 => "tree0".into(),
+            rules::STUMP => "stump".into(),
+            s => format!("tree{s}_{}", (t / 150 % 16).min(3)),
+        },
     }
 }
 
@@ -438,8 +673,9 @@ fn complain(d: &mut Drawn, e: String) {
 // ------------------------------------------------------------------ ctl
 
 /// `mark {kind?, x?}`: test only, on the host. `map` lays today's map with its flag at `x`
-/// (default: 10 u right of this monarch), `none` takes every mark away.
-pub unsafe fn cmd(rt: &Runtime, f: &game::Facts, req: &Json) -> Result<Json, String> {
+/// (default: 10 u right of this monarch), `tree` plants one for a player, `none` takes every
+/// mark away.
+pub unsafe fn cmd(rt: &Runtime, c: &Camp, f: &game::Facts, seat: usize, req: &Json) -> Result<Json, String> {
     let here = local_monarch(rt).and_then(|m| position(rt, m)).map_or(0.0, |p| p[0]);
     let x = req.num("x").map_or(here + 10.0, |x| x.clamp(-2000.0, 2000.0) as f32);
     match req.str("kind") {
@@ -450,8 +686,16 @@ pub unsafe fn cmd(rt: &Runtime, f: &game::Facts, req: &Json) -> Result<Json, Str
             }
             with(|s| lay_map(s, rules::Spot { flag: x, marks: [x - 1.5, x + 1.5] }, f.land, f.day));
         }
+        Some("tree") => {
+            let stage = req.num("stage").unwrap_or(0.0).max(0.0) as u32;
+            if stage > rules::GROWN && stage != rules::STUMP {
+                return Err("a tree's stage is 0 to 4, or 6 for a stump".into());
+            }
+            let here: Vec<String> = c.reign.present().into_iter().map(|p| name_of(c, p)).collect();
+            with(|s| plant(s, &name_of(c, seat), &here, f.land, x, stage, morning(c, f)));
+        }
         Some("none") => with(|s| s.marks.clear()),
-        Some(k) => return Err(format!("no mark kind {k} (map, none)")),
+        Some(k) => return Err(format!("no mark kind {k} (map, tree, none)")),
     }
     Ok(state())
 }
@@ -465,7 +709,8 @@ pub fn state() -> Json {
     let shown = lock(&DRAWN).as_ref().map(|d| Json::obj().with("things", Json::Arr(d.things.iter().map(|(id, o)| Json::from(format!("{id}: {:?} on {:?}", o.shown, o.ground))).collect())).with("error", d.error.clone()));
     with(|s| {
         Json::obj()
-            .with("marks", Json::Arr(s.marks.iter().map(|m| Json::obj().with("id", m.id).with("kind", m.kind.name()).with("land", m.land).with("x", m.x).with("stage", m.stage).with("day", m.day)).collect()))
+            .with("marks", Json::Arr(s.marks.iter().map(|m| Json::obj().with("id", m.id).with("kind", m.kind.name()).with("land", m.land).with("x", m.x).with("stage", m.stage).with("day", m.day).with("who", m.who.clone())).collect()))
+            .with("lying", Json::Arr(s.coins.values().map(|l| Json::obj().with("slot", l.seat).with("x", l.x).with("ms", tick_ms().saturating_sub(l.since) as u32)).collect()))
             .with("view", Json::Arr(s.view.iter().map(view_json).collect()))
             .with("log", Json::Arr(s.log.iter().map(|l| Json::from(l.as_str())).collect()))
     })
@@ -487,15 +732,15 @@ mod tests {
     fn every_seat_gets_the_flag_and_one_cross() {
         let mut s = map();
         let shown = |v: &[MarkView]| v.iter().filter(|m| m.kind == Kind::Cross).map(|m| m.x).collect::<Vec<_>>();
-        let (host, client) = (views_for(&s.marks, 2, &[0, 1], ME), views_for(&s.marks, 2, &[0, 1], 1));
+        let (host, client) = (views_for(&s.marks, 2, None, &[0, 1], ME), views_for(&s.marks, 2, None, &[0, 1], 1));
         assert_eq!((shown(&host), shown(&client)), (vec![58.0], vec![61.0]));
         assert!([&host, &client].iter().all(|v| v.len() == 2 && v[0].kind == Kind::Flag && v.iter().all(|m| m.stage == 0)));
-        assert_eq!(shown(&views_for(&s.marks, 2, &[0], ME)), vec![58.0], "alone: one, in the open");
-        assert!(views_for(&s.marks, 3, &[0, 1], ME).is_empty(), "another land's");
+        assert_eq!(shown(&views_for(&s.marks, 2, None, &[0], ME)), vec![58.0], "alone: one, in the open");
+        assert!(views_for(&s.marks, 3, None, &[0, 1], ME).is_empty(), "another land's");
         // Dug up: two pits for everyone, nothing left to stand on.
         assert_eq!(dig(&mut s, 2, [10, 10]), vec![(58.0, 10), (61.0, 10)]);
         assert_eq!(crosses(&s.marks, 2), None);
-        assert_eq!(views_for(&s.marks, 2, &[0, 1], 1).iter().filter(|m| m.kind == Kind::Pit).count(), 2);
+        assert_eq!(views_for(&s.marks, 2, None, &[0, 1], 1).iter().filter(|m| m.kind == Kind::Pit).count(), 2);
         let mut alone = map();
         assert_eq!(dig(&mut alone, 2, [5, 0]), vec![(58.0, 5)]);
         assert_eq!(alone.marks.len(), 2, "the flag and one pit");
@@ -522,6 +767,40 @@ mod tests {
         assert!(!persist("kgold", 2, &mut saved) && !persist("kother", 1, &mut saved));
         forget();
         *lock(&SNAP) = None;
+    }
+
+    /// One tree a name, through leaving, coming back and another land; never two, never lost.
+    #[test]
+    fn a_tree_belongs_to_a_name_and_there_is_one() {
+        let mut s = State::default();
+        let here = ["=ann".to_string(), "0".to_string()];
+        plant(&mut s, "=ann", &here, 2, 10.0, 0, 5);
+        assert!(stands(&s.marks, "=ann", 2) && !stands(&s.marks, "0", 2) && !stands(&s.marks, "=ann", 3));
+        mornings(&mut s.marks, 5);
+        assert_eq!(s.marks[0].stage, 0, "no morning yet");
+        // Three mornings at once (away, or Coinfall stood down), told twice.
+        mornings(&mut s.marks, 8);
+        mornings(&mut s.marks, 8);
+        mornings(&mut s.marks, 7);
+        assert_eq!((s.marks[0].stage, s.marks[0].day), (3, 8));
+        mornings(&mut s.marks, 30);
+        assert_eq!(views_for(&s.marks, 2, Some((-5.0, 5.0)), &[0], ME)[0].stage, rules::RIPE_OUT);
+        assert_eq!(views_for(&s.marks, 2, Some((-5.0, 15.0)), &[0], ME)[0].stage, rules::GROWN);
+        // On another land: the old one is given up.
+        plant(&mut s, "=ann", &here, 3, 4.0, 0, 30);
+        assert_eq!(s.marks.iter().map(|m| (m.land, m.who.as_str())).collect::<Vec<_>>(), [(3, "=ann")]);
+        // A stump goes with the next morning.
+        s.marks[0].stage = rules::STUMP;
+        assert!(!stands(&s.marks, "=ann", 3));
+        mornings(&mut s.marks, 31);
+        assert!(s.marks.is_empty());
+        // Many who came and went: there is still room for a map, and those here keep theirs.
+        for i in 0..40 {
+            plant(&mut s, &format!("=p{i}"), &["=p0".to_string()], 3, i as f32, 0, 31);
+        }
+        lay_map(&mut s, rules::Spot { flag: 60.0, marks: [58.0, 61.0] }, 3, 31);
+        assert_eq!(s.marks.len(), rules::MAX_MARKS);
+        assert!(stands(&s.marks, "=p0", 3) && stands(&s.marks, "=p39", 3));
     }
 
     #[test]

@@ -5,6 +5,8 @@
 //!   [`sees`]'s word, for the host's own screen too.
 //! - **Torn Map** #176: a flag past one wall, two marks by it; each must be stood on by a monarch
 //!   who cannot see it, both at once.
+//! - **Penny Sapling** #172: a dropped coin that roots and bears more each dawn. The numbers are
+//!   what hangs on the tree, not what a dawn adds.
 
 use crate::rng::Rng;
 
@@ -16,10 +18,12 @@ pub enum Kind {
     Cross,
     /// An opened mark.
     Pit,
+    /// A penny tree. Its stage is the dawns it has seen (0 to 4), [`RIPE_OUT`] or [`STUMP`].
+    Tree,
 }
 
 impl Kind {
-    pub const ALL: [(Kind, &'static str); 3] = [(Kind::Flag, "flag"), (Kind::Cross, "cross"), (Kind::Pit, "pit")];
+    pub const ALL: [(Kind, &'static str); 4] = [(Kind::Flag, "flag"), (Kind::Cross, "cross"), (Kind::Pit, "pit"), (Kind::Tree, "tree")];
     pub fn name(self) -> &'static str {
         Kind::ALL.iter().find(|k| k.0 == self).map_or("", |k| k.1)
     }
@@ -34,12 +38,71 @@ impl Kind {
         match self {
             Kind::Cross | Kind::Pit => 1,
             Kind::Flag => 0,
+            Kind::Tree => STUMP,
         }
     }
 }
 
 /// The most marks there ever are, saved or sent.
 pub const MAX_MARKS: usize = 16;
+
+// ------------------------------------------------------------------ Penny Sapling
+
+/// Coins on the tree after so many dawns. Four dawns is all it grows.
+const BEARS: [u32; 5] = [0, 2, 4, 7, 10];
+/// The last step outside the outer wall.
+const BEARS_OUT: u32 = 14;
+pub const GROWN: u32 = 4;
+/// How a grown tree outside the wall is told to the screens; the host keeps [`GROWN`].
+pub const RIPE_OUT: u32 = 5;
+pub const STUMP: u32 = 6;
+/// A coin lies this long before it roots.
+pub const ROOT_MS: u64 = 2000;
+/// Bare grass: nothing built, growing or walking this close to it.
+pub const ROOT_CLEAR: f32 = 2.0;
+/// Monarchs, its planter too, may stand this close. Nearer, the game gives the coin back (its
+/// planter's after 1.5 s).
+pub const ROOT_MONARCH: f32 = 1.0;
+/// Greed this close strip a tree at night.
+pub const STRIP: f32 = 2.0;
+/// A map's three marks always find room beside the trees.
+pub const MAX_TREES: usize = MAX_MARKS - 3;
+
+/// What falls when somebody rides through it now.
+pub fn bears(stage: u32, outside: bool) -> u32 {
+    match stage {
+        STUMP => 0,
+        s if s >= GROWN && outside => BEARS_OUT,
+        s => BEARS[s.min(GROWN) as usize],
+    }
+}
+
+/// The stage every screen is told.
+pub fn tree_look(stage: u32, outside: bool) -> u32 {
+    if stage == GROWN && outside {
+        RIPE_OUT
+    } else {
+        stage
+    }
+}
+
+/// `days` new mornings: the tree grows, a stump is gone (None).
+pub fn grow(stage: u32, days: u32) -> Option<u32> {
+    match (stage, days) {
+        (s, 0) => Some(s),
+        (STUMP, _) => None,
+        (s, d) => Some(s.saturating_add(d).min(GROWN)),
+    }
+}
+
+/// Whether a monarch rode through `x` between two looks. Standing there since before is no ride,
+/// and a jump across the map is none either.
+pub fn rode_through(was: f32, now: f32, x: f32) -> bool {
+    const TOUCH: f32 = 0.4;
+    const JUMP: f32 = 8.0;
+    let d = (now - was).abs();
+    (0.02..JUMP).contains(&d) && was.min(now) - TOUCH <= x && x <= was.max(now) + TOUCH
+}
 
 // ------------------------------------------------------------------ Torn Map
 
@@ -187,6 +250,20 @@ mod tests {
         assert!(!sees(&[0, 1], 5, 0) && !counts_on(&[0, 1], 5, 0) && !sees(&[0], 5, 0));
         // Someone left: dealt again, and still one half each.
         assert_eq!((half(&[0, 1, 2], 2), half(&[0, 2], 2), half(&[2], 2)), (Some(0), Some(1), None));
+    }
+
+    #[test]
+    fn a_sapling_bears_2_4_7_10_and_14_outside() {
+        let on = |out: bool| (0..8).map(|d| bears(grow(0, d).unwrap(), out)).collect::<Vec<_>>();
+        assert_eq!(on(false), [0, 2, 4, 7, 10, 10, 10, 10]);
+        assert_eq!(on(true), [0, 2, 4, 7, 14, 14, 14, 14], "only the last step");
+        // A dawn at a time or all at once after a journey.
+        assert_eq!((0..9).fold(0, |s, _| grow(s, 1).unwrap()), grow(0, 9).unwrap());
+        assert_eq!((grow(STUMP, 0), grow(STUMP, 1), bears(STUMP, true)), (Some(STUMP), None, 0));
+        assert_eq!((tree_look(GROWN, true), tree_look(GROWN, false), tree_look(3, true), tree_look(STUMP, true)), (RIPE_OUT, GROWN, 3, STUMP));
+        // Through it at any pace, from either side; not by standing there as it ripens.
+        assert!(rode_through(9.0, 11.0, 10.0) && rode_through(11.0, 9.0, 10.0) && rode_through(9.7, 9.75, 10.0));
+        assert!(!rode_through(10.0, 10.0, 10.0) && !rode_through(8.0, 9.0, 10.0) && !rode_through(-50.0, 50.0, 10.0));
     }
 
     #[test]

@@ -2432,6 +2432,12 @@ pub fn id_window(slot: u8, cap: u16) -> (i16, i16) {
     (start as i16, (start + w - 1) as i16)
 }
 
+/// Host: the ids of everything `slot`'s client spawns itself (its dropped coins).
+pub(crate) fn client_window(slot: usize) -> Option<(i16, i16)> {
+    let slot = u8::try_from(slot).ok().filter(|s| *s > 0)?;
+    lock(&NET).as_ref().map(|n| id_window(slot, n.np.cap_or_default()))
+}
+
 /// The id counters, each with the dictionary its ids live in.
 const ID_COUNTERS: [(&str, &str); 2] = [("NextDynamicID", "DynamicObjects"), ("NextSemiStaticID", "SemiStaticObjects")];
 /// Client: the last in-window value seen of each counter (0: none yet).
