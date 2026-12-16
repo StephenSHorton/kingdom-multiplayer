@@ -5,7 +5,7 @@ Read research/RESEARCH.md and memory note kingdom-multiplayer-project first.
 The mod kit is named **Crownkit** (Stephen, 2026-12-12): user-facing text says Crownkit; the repo, the `kmp-` crates, the lobby tag value and the `%LOCALAPPDATA%/kingdom-multiplayer` folder keep their names. Stephen's 12-12 decisions: docs/design/DECISIONS-2026-12-12.md (the 12-11 ones: DECISIONS-2026-12-11.md).
 
 ## NEXT SESSION: START HERE (after 0.2.6)
-Released: 0.2.6 (tag v0.2.6), from master, with the vagrant cards (last section of this file). Next up: the gold writs, designed in `docs/design/COINFALL-GOLD-CARDS.md` (build spec §6, questions for Stephen §7); not built. The Steam folder on the dev PC still holds 0.1.3 (dll a647d4d7); run `Install.bat` from the 0.2.6 zip before playing with others. Sections further down are history; this list wins where they disagree.
+Released: 0.2.6 (tag v0.2.6), from master, with the vagrant cards (last section of this file). The four gold cards (Royal Angler, Torn Map, Penny Sapling, Beaters) are built on branch `worktree-wf_59ddc3fb-6b7-1`, not merged or released (`docs/design/COINFALL-GOLD-CARDS.md` §9, §10; last two sections of this file). The Steam folder on the dev PC still holds 0.1.3 (dll a647d4d7); run `Install.bat` from the 0.2.6 zip before playing with others. Sections further down are history; this list wins where they disagree.
 
 **Ask or tell Stephen first**
 - DECISIONS 12-12 items 18-23 (co-op writ questions S1-S6) are recommendations taken without an answer from him; he can change any.
@@ -17,6 +17,7 @@ Released: 0.2.6 (tag v0.2.6), from master, with the vagrant cards (last section 
 - Coinfall pass 2 and the co-op writs with 3 or more players: every run had at most 2.
 
 **Built, never seen working in a game**
+- Gold cards: loading a save that has a penny tree or an opened map, three or more players, a deer against the wall alone, a tree left on another island, winter and other biomes, a boot or pike on the line. The "!" and the pits moved a few pixels after the last look.
 - Vagrant cards: a real crossing with riders aboard, riders spilling when the crown goes, a hit with Strongbox or Kin Full while carrying, a seat taken over by another player, an absent player's riders across a host reload, Coinfall switched off while carrying, Poorhouse offered by a real draft, the passenger sounds (the rig is silent), 3 or more players.
 - Co-op: Even Keel, Hue and Cry's speed boost, Kin Full's free hit, the siege's Crown draft, Lead Rein's rule that tossed coins are not charged, the signal's rear on a crewmate's screen.
 - Pass 2: Pauper's Dawn, Winter Stores, Landfall Purse, the land / blood moon / spring payouts, the Granary's releases, Golden Grove's gems, Plunder Sack's and Siegebreaker's stash fills. Balance against real runs is owed.
@@ -26,6 +27,7 @@ Released: 0.2.6 (tag v0.2.6), from master, with the vagrant cards (last section 
 **Not built**
 - A switch that turns Coinfall on for an existing save: Stephen said no (2026-12-15, DECISIONS 12-12 item 26). Do not offer it again.
 - Parked writs: Changeling Crowns #166 (needs the oath), Kindly Crown, Camp Full and Wagon Train, One Crown Between Us and the other crown-saving writs; the rest of the 21 co-op writs are design only (COINFALL-COOP-CARDS.md). Reasons: that doc's section 11 and COINFALL-PASS-2.md section 12.
+- Gold cards of the second batch: Fallen Star #174, Magpie's Nest #173, King's Derby #178, the Begging King #175 (COINFALL-GOLD-CARDS §3.4).
 - Bastion got no new writ in pass 2 (idea: Mason's Salvage) and has no playable Crown.
 - The new steeds and the chain gun cannot be found in a normal game. Only test zips carry the helper that gives one.
 - The Mods screen has room for 10 rows; more content packs need a third column.
@@ -1304,3 +1306,12 @@ Design and as built: COINFALL-GOLD-CARDS §2 and §9 (with the answers to the li
 - **Changed for released cards:** a tower is a perch for Rook Post only while a rook can come. A press there no longer vanishes in "not back yet" or "no more sends today". AUGMENTS §2.5: the 12 a day and 30 an island limit covers `payout` writs.
 - **Runs:** run-1797374977 (reads), run-1797376405 (alone, then host and client), run-1797377024 (reload, rejoin, opt out; final build), run-1797378056 (a client leaves, the host quits in mid-cast). 0 save-tree changes, audio peak 0.
 - **Open:** L3 on a real pad, winter and other biomes, boat and cave, boot and pike in the game, play balance. For Penny Sapling: the dropper can pick its own coin up again after 1.5 s.
+
+## Torn Map, Penny Sapling, Beaters (2026-12-15; branch worktree-wf_59ddc3fb-6b7-1, loader 0.2.6, build 27314101)
+
+Design and as built: COINFALL-GOLD-CARDS §3, §4 and §10. Recipe: TESTING.md "Gold cards in the world".
+
+- **Built:** the world marker (`MARK`, net kind 16; 17 is free), #176, #172, #177, the test command `mark`. 103 cards, 98 in the launch set, 85 live in the game.
+- **Runs:** run-1797379854, run-1797380591 (host and one client). 0 exceptions, audio peak 0, no game process left, the Steam dll untouched.
+- **After the last run:** the "!" 14 px lower, the pits 2 px higher, ride-through limit 4 u, deer watched at night. Not looked at in the game again.
+- **Open:** what was not seen is in §10.3 (first of all: loading a save that has a tree).

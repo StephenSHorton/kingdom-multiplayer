@@ -1,6 +1,6 @@
 # Coinfall gold cards: fishing, and other ways to make a coin
 
-Status: designed, critiqued and reworked on 2026-12-15 (§8). Stephen said go to §7 as recommended the same day. **Royal Angler (#171) is built: §9 says what was built, where it differs from §2 and §6, and answers the live reads.** The other three cards are still design.
+Status: designed, critiqued and reworked on 2026-12-15 (§8). Stephen said go to §7 as recommended the same day. **All four cards are built: Royal Angler #171 (§9, with the answers to the live reads), then the world marker with Torn Map #176, Penny Sapling #172 and Beaters #177 (§10).** Not released. The numbers are as written here and wait for real play.
 
 Stephen: "We should make some clever gold generating cards too. It can't be overpowered, but I imagine one where you can fish. And it's random but when you pull the rod out of the water a coin comes out. And the number of coins can vary based on how many times you've fished already consecutively (like within 5 seconds of eachother). etc etc. No mini game, and the fishing can restarrt automatically so if a player actually wants to wait for a bit they don't have to manually press it. moving cancels it etc etc"
 
@@ -432,8 +432,8 @@ A real pad in hand (L3) stays for Stephen, with the other pad checks in STATUS.
 
 ---
 
-## 7. Open for Stephen
-Each runs on the recommendation unless he says otherwise.
+## 7. Asked and answered
+Stephen said go to all three as recommended (2026-12-15).
 1. **The fish run out: 9 pulls (about 90 s), then 3 come back each dawn. Is that enough sitting?** [Yes. It lets one sitting run long enough for the rare catches, without making fishing the whole economy. The alternative is more fish, with a smaller bag.]
 2. **A pair holding all four cards could roughly double its early income, on our guessed income model. Build all four, or tone them down first?** [Build them as written and play. It takes four picks, so it comes late on island 1 and fades after. If it is too much, fish come back slower first; the bag of 20 stays.]
 3. **Should that crewmate help the odds (rare catches open one pull sooner)?** [Yes. It gives two friends a reason to sit by the water, and it adds chances, not coins per catch.]
@@ -523,3 +523,48 @@ Runs: run-1797374977 (read only, 0.2.6 as released), run-1797376405, run-1797377
 - **The host saves and quits in mid-cast:** saved and closed cleanly.
 - **Also:** a dawn gave fish back; a purse at 30 or more stopped the recast; opting out in mid-cast cleared both screens; a client that came back kept its fish and pull count; two anglers side by side.
 - **Not seen:** a real stick or L3 click; winter; other biomes; boat and cave; a boot or a pike in the game (on the sheet only); Common Purse, Rook Post or Lead Rein together with a line (unit tests only); more than two players; going from one campaign to another in the same session with a line out (it runs the same `stand_down` as opting out, which was seen).
+
+---
+
+## 10. As built: the world marker, Torn Map, Penny Sapling, Beaters (2026-12-15, on 0.2.6)
+
+The code wins where it disagrees with §3, §4 and §6.
+
+### 10.1 What is where
+- **Rules** (`kmp-coinfall/src/gold.rs`, pure): the kinds of mark, who sees and who counts on which X, the hold, the pits' coins, the map's place, the tree's growth and harvest, how a deer is pinned, the caps.
+- **Game side** (`kmp-loader/src/coinfall/gold.rs`): the host's marks, the four-times-a-second sweep, the drawing, the test command `mark`.
+- **Wire:** `MARK` is kind **16**, host to one client: `{id, kind, x, stage}` for what that seat may see, at most 16, with bounds on every number. Sent on a change, when a seat changes hands, every 5 s while not empty, and once when it empties. A list older than 15 s is not drawn. 17 is the next free kind. Nothing about coins, marks or deer comes from a client.
+- **The host is a player too:** its own screen gets its list through the same filter, and a map's X says nothing about which of the two it is.
+- **Saved:** `marks` in the camp's sidecar: what the game's last save met, as with the Ragged Riders. The sidecar is also written at dawn, and a newer list beside an older purse would lose or double a tree. Deer and their "!" are never saved.
+- **Stand-down, menu, leaving:** the sprites, the hold, the coins being watched, the deer and what was told are cleared. The marks wait with the campaign.
+- **Art:** `tools/art/gold_cards.py` writes `crates/kmp-loader/data/gold_cards.txt`.
+
+### 10.2 Differences from the spec
+| Spec | Built | Why |
+|---|---|---|
+| §4 a mark carries `ends_day` and `seats` | a map's mark carries its day, a tree's its owner and last morning; seats are worked out from who is here | anyone coming or going deals the X marks again and starts the 2 s anew |
+| §3.1 | by day only; no place (walls at the shore, portals near) means no map, and it looks again every 5 s. The pits stay until dusk, which is also how the day knows it was paid | |
+| §3.1 alone | one X in the open, half the coins. Works for a card bought together when the others leave | |
+| §3.2 rule: a coin 2 s on bare grass | also: nothing built, growing or walking within 2 u, no monarch within 1 u, not in a cave, not on a building's ground (the game's own question before it places one), and no vagrant on its way to that coin | a hire or a payment is never eaten. The game gives a coin back to its dropper after 1.5 s, so the planter has to step aside |
+| "landed" | it lies still for 2 s | on the host a client's coin never touches the ground: the game moves it (run-1797379854) |
+| whose coin | the host's: `dropper`. A client's: the net id, which lies in that client's own range | the third client and later arrive without a dropper |
+| the coin is taken out | through the game's pool on every machine, read again at that moment, and the tree is planted only once the coin is gone | no doubled coin |
+| the numbers 2 / 4 / 7 / 10 (14 outside) | what hangs on the tree, not what a dawn adds. Outside is judged when the tree is looked at, so a wall built past it makes it 10 | |
+| one tree | one tree a name; a new one on another island gives up the old one; a stump goes next morning or under a new coin. At most 13 trees in a campaign, so a map always has room | |
+| who harvests | any monarch who rides through. Standing there as it ripens does not count | |
+| §3.3 deer | each screen keeps the "!" over its own copy of the deer. "Paid" follows the deer until its body is switched off or jumps more than 6 u | |
+| the world prefab's dust | our own five drawings | as with the splash: whether a spawn stays on one machine is unknown |
+
+**Pack test:** 98 launch writs make a repeat rarer. One reign in 20 now has its first Might on island 4, not 3, so `launch_pack_keeps_growing_for_30_islands` starts at island 4, and checks all ten seeds instead of one.
+
+### 10.3 Seen live, and not
+Runs: run-1797379854 (found the faults below) and run-1797380591 (fixed). Host and one client, Greece, land 5, reign days 159 to 166, 0 exceptions in both games, audio peak 0.
+
+- **Torn Map:** the game placed it itself three times (x -45, -33.5, -41.5). One X each, not the same one, on the drawings and in what the client holds. Own X for 4 s: nothing. Each on the other's X: 10 + 10 coins, two pits on both screens. The client left: one X, 5 coins. Gone by night, and the next morning.
+- **Penny Sapling:** the client's coin was gone on both machines and a sprout stood on both; the host's too. A coin on the tower's ground did not root. 1, 2, 3, 4 dawns: the steps came; 2, 4, 14 and 14 coins fell. The client left after two dawns, missed one and came back: one tree, its own, three dawns old. Greed stripped a tree at night; the stump was gone in the morning.
+- **Beaters:** "!" with one side closed, then 2 coins a side, and the deer ran. The same deer again: nothing. Two a day, then no more; the next day again.
+- **Saved:** after a game save the sidecar held the trees and the open pit as they were at that save, and the next dawn did not change that.
+- **Opting out and in again:** both screens empty, then the stump again.
+- **Faults found and fixed:** things stood behind the scenery (now in front of the steeds, behind the grass), the X and the pits were hidden by the grass (redrawn upright and larger, the flag too), a client's coin never rooted (see "landed").
+- **Changed after the last run, tested by unit tests or not at all:** the "!" is 14 px lower and the pits 2 px higher; a ride-through is at most 4 u a look (was 8); deer are watched at night too; no warning while a world loads.
+- **Not seen:** loading a save with a tree or an opened map (the sidecar text and the unit tests only); 10 coins from a tree inside the walls (the tests' number; 14 outside was seen); Torn Map and Beaters with three or more; a deer against the outer wall alone; a vagrant hired next to a planted coin; a tree across a crossing to another island; other biomes, winter; the burst of the pits and the glint in motion (stills only).

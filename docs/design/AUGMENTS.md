@@ -113,7 +113,7 @@ The tier is rolled **per screen**, and the crew shares one tier roll per draft, 
 - **Banner counts and thresholds count distinct writs, not seals.** A Fletcher's Due with 2 seals is one Yew writ. Otherwise a single standing writ would hold every threshold.
 - **What can be sealed.** Only numbers grow:
   - field adds and multipliers, each of which must name a cap group (below);
-  - coin generators (`payout` writs: coins for nothing), with amount and cap times the seals, at most 12 coins a day or night and 30 an island per monarch at the top seal. Coin cards you play for (the `crew` verb's Royal Angler, pass 2's coin writs) are not under this limit; they are held to the income shares of [COINFALL-GOLD-CARDS.md](COINFALL-GOLD-CARDS.md) (amended 2026-12-15);
+  - coin generators (`payout` writs: coins for nothing), with amount and cap times the seals, at most 12 coins a day or night and 30 an island per monarch at the top seal. Coin cards you play for (the `crew` verb's Royal Angler, Torn Map, Penny Sapling and Beaters, pass 2's coin writs) are not under this limit; they are held to the income shares of [COINFALL-GOLD-CARDS.md](COINFALL-GOLD-CARDS.md) (amended 2026-12-15);
   - promote caps, at most 6 at the top seal;
   - free rerolls, at most 2 from one writ in total.
 - **What never stacks:**
