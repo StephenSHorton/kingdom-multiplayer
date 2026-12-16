@@ -4,8 +4,8 @@ Read research/RESEARCH.md and memory note kingdom-multiplayer-project first.
 
 The mod kit is named **Crownkit** (Stephen, 2026-12-12): user-facing text says Crownkit; the repo, the `kmp-` crates, the lobby tag value and the `%LOCALAPPDATA%/kingdom-multiplayer` folder keep their names. Stephen's 12-12 decisions: docs/design/DECISIONS-2026-12-12.md (the 12-11 ones: DECISIONS-2026-12-11.md).
 
-## NEXT SESSION: START HERE (after 0.2.6)
-Released: 0.2.6 (tag v0.2.6), from master, with the vagrant cards (last section of this file). The four gold cards (Royal Angler, Torn Map, Penny Sapling, Beaters) are built on branch `worktree-wf_59ddc3fb-6b7-1`, not merged or released (`docs/design/COINFALL-GOLD-CARDS.md` §9, §10; last two sections of this file). The Steam folder on the dev PC still holds 0.1.3 (dll a647d4d7); run `Install.bat` from the 0.2.6 zip before playing with others. Sections further down are history; this list wins where they disagree.
+## NEXT SESSION: START HERE (after 0.2.7)
+Released: 0.2.7 (tag v0.2.7, dll sha256 9998d7db...c895e), from master, with the four gold cards: Royal Angler, Torn Map, Penny Sapling, Beaters (`docs/design/COINFALL-GOLD-CARDS.md` §9, §10; last two sections of this file). The Steam folder on the dev PC still holds 0.1.3 (dll a647d4d7); run `Install.bat` from the 0.2.7 zip before playing with others. Sections further down are history; this list wins where they disagree.
 
 **Ask or tell Stephen first**
 - DECISIONS 12-12 items 18-23 (co-op writ questions S1-S6) are recommendations taken without an answer from him; he can change any.
@@ -17,7 +17,7 @@ Released: 0.2.6 (tag v0.2.6), from master, with the vagrant cards (last section 
 - Coinfall pass 2 and the co-op writs with 3 or more players: every run had at most 2.
 
 **Built, never seen working in a game**
-- Gold cards: the "!" on a client's screen, loading a save that has an opened map, three or more players, a deer against the wall alone, a tree left on another island, winter and other biomes, a boot or pike on the line.
+- Gold cards: a coin rooting since the review made the check two coins a look (unit test only), the "!" on a client's screen, loading a save that has an opened map, three or more players, a deer against the wall alone, a tree left on another island, winter and other biomes, a boot or pike on the line.
 - Vagrant cards: a real crossing with riders aboard, riders spilling when the crown goes, a hit with Strongbox or Kin Full while carrying, a seat taken over by another player, an absent player's riders across a host reload, Coinfall switched off while carrying, Poorhouse offered by a real draft, the passenger sounds (the rig is silent), 3 or more players.
 - Co-op: Even Keel, Hue and Cry's speed boost, Kin Full's free hit, the siege's Crown draft, Lead Rein's rule that tossed coins are not charged, the signal's rear on a crewmate's screen.
 - Pass 2: Pauper's Dawn, Winter Stores, Landfall Purse, the land / blood moon / spring payouts, the Granary's releases, Golden Grove's gems, Plunder Sack's and Siegebreaker's stash fills. Balance against real runs is owed.
@@ -41,7 +41,7 @@ Released: 0.2.6 (tag v0.2.6), from master, with the vagrant cards (last section 
 - Day caps of Rook Post and Lead Rein go by seat, so a new player in a seat inherits them.
 - Windows Defender deleted one test build as a false positive. The release zips from 0.2.2 on were scanned clean; scan each new one before publishing.
 
-**Website:** gh-pages 253d7be matches 0.2.6. Still wanted: a bright daytime shot of a co-op writ, brighter chain-gun shots, pictures for the threat director and loading-screen riders panels.
+**Website:** gh-pages 8fa007a matches 0.2.7, with a bright fishing shot. Still wanted: brighter chain-gun shots, pictures for the threat director and loading-screen riders panels.
 
 **Housekeeping**
 - Branch `hotfix-deferred-join` and worktree `../kmp-hotfix` are fully merged into master; releases come from master now.
