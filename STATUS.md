@@ -17,7 +17,7 @@ Released: 0.2.6 (tag v0.2.6), from master, with the vagrant cards (last section 
 - Coinfall pass 2 and the co-op writs with 3 or more players: every run had at most 2.
 
 **Built, never seen working in a game**
-- Gold cards: loading a save that has a penny tree or an opened map, three or more players, a deer against the wall alone, a tree left on another island, winter and other biomes, a boot or pike on the line. The "!" and the pits moved a few pixels after the last look.
+- Gold cards: the "!" on a client's screen, loading a save that has an opened map, three or more players, a deer against the wall alone, a tree left on another island, winter and other biomes, a boot or pike on the line.
 - Vagrant cards: a real crossing with riders aboard, riders spilling when the crown goes, a hit with Strongbox or Kin Full while carrying, a seat taken over by another player, an absent player's riders across a host reload, Coinfall switched off while carrying, Poorhouse offered by a real draft, the passenger sounds (the rig is silent), 3 or more players.
 - Co-op: Even Keel, Hue and Cry's speed boost, Kin Full's free hit, the siege's Crown draft, Lead Rein's rule that tossed coins are not charged, the signal's rear on a crewmate's screen.
 - Pass 2: Pauper's Dawn, Winter Stores, Landfall Purse, the land / blood moon / spring payouts, the Granary's releases, Golden Grove's gems, Plunder Sack's and Siegebreaker's stash fills. Balance against real runs is owed.
@@ -1312,6 +1312,5 @@ Design and as built: COINFALL-GOLD-CARDS §2 and §9 (with the answers to the li
 Design and as built: COINFALL-GOLD-CARDS §3, §4 and §10. Recipe: TESTING.md "Gold cards in the world".
 
 - **Built:** the world marker (`MARK`, net kind 16; 17 is free), #176, #172, #177, the test command `mark`. 103 cards, 98 in the launch set, 85 live in the game.
-- **Runs:** run-1797379854, run-1797380591 (host and one client). 0 exceptions, audio peak 0, no game process left, the Steam dll untouched.
-- **After the last run:** the "!" 14 px lower, the pits 2 px higher, ride-through limit 4 u, deer watched at night. Not looked at in the game again.
-- **Open:** what was not seen is in §10.3 (first of all: loading a save that has a tree).
+- **Runs:** run-1797379854, run-1797380591 (host and one client), run-1797381632 and run-1797381766 (alone; saved, quit, loaded again). No exceptions, audio peak 0, no game process left, the Steam dll untouched.
+- **Open:** what was not seen is in §10.3 (first of all: three or more players, and the "!" on a client's screen).

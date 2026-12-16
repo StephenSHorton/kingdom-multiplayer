@@ -119,8 +119,8 @@ The rules are in `CLAUDE.md`. This file records what was measured in the game.
 ## Gold cards in the world (Coinfall, `coinfall/gold.rs`; 2026-12-15, build 27314101)
 - **Where:** one sprite a thing, not a child of anything, 32 px a unit, on whole pixels, its foot on the line the hooves stand on (world y 0.88).
 - **Light:** the local steed's `Pow-Diffuse`, as above: darker by night, red under a red sky, mirrored in the water.
-- **Depth:** 0.03 in front of the steeds. Behind them (first try) towers, bushes and horses hid everything. The game's grass is nearer still and covers the lowest one or two rows, so nothing is drawn lying flat: the X is two laths stuck in the turf, the pit a heap seen from the side.
+- **Depth:** 0.1 in front of this player's own steed (each player's steed stands a little nearer than the last: 1.001 and 0.976). Behind them (first try) towers, bushes and horses hid everything. The game's grass is nearer still and covers the lowest one or two rows, so nothing is drawn lying flat: the X is two laths stuck in the turf, the pit a heap seen from the side.
 - **Sizes:** flag 14x25, X 13x10, pit 17x7, tree 3x4 to 19x18, "!" 5x10.
 - **Motion:** flag 5 Hz, the burst of a pit 5 drawings at 10 Hz, a glint over a tree's coins every 2.4 s, "!" one pixel up and down every 0.3 s.
 - **Colours:** `wood`, `brass`, `rag_rust`, `rag_cloth`, `rag_grey`, `weed`. The tree's crown uses the two darker greens; bright `weed` only on its upper edge and the sprout.
-- Checked at 1:1 and 3x nearest by day, at dusk and by night (run-1797380591); sheet `art-review/gold-cards.png`. The "!" (14 px) and the pits (2 px) were moved after that.
+- Checked at 1:1 and 3x nearest by day, at dusk and by night (run-1797380591; the "!" and the pit in their final place: run-1797381632); sheet `art-review/gold-cards.png`.

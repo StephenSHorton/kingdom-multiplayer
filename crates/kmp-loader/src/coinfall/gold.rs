@@ -59,7 +59,11 @@ struct Lying {
     at: [f32; 2],
     since: u64,
     kept: Option<&'static str>,
+    /// Looking round a coin that is kept from it costs something: once a second will do.
+    ask_at: u64,
 }
+
+const ASK_AGAIN_MS: u64 = 1000;
 
 /// A live deer as the last look found it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -439,12 +443,12 @@ unsafe fn saplings(rt: &Runtime, c: &Camp, at: &BTreeMap<usize, f32>, present: &
     let ripe: Vec<(Ptr, usize, [f32; 2])> = with(|s| {
         s.coins.retain(|k, _| lying.iter().any(|l| l.0 as usize == *k));
         lying.retain(|(coin, seat, x)| {
-            let new = Lying { seat: *seat, at: *x, since: now, kept: None };
+            let new = Lying { seat: *seat, at: *x, since: now, kept: None, ask_at: 0 };
             let l = s.coins.entry(*coin as usize).or_insert(new);
             if l.seat != *seat || (l.at[0] - x[0]).abs() > 0.05 || (l.at[1] - x[1]).abs() > 0.05 {
                 *l = new;
             }
-            now.saturating_sub(l.since) >= rules::ROOT_MS
+            now.saturating_sub(l.since) >= rules::ROOT_MS && now >= l.ask_at
         });
         std::mem::take(&mut lying)
     });
@@ -452,7 +456,11 @@ unsafe fn saplings(rt: &Runtime, c: &Camp, at: &BTreeMap<usize, f32>, present: &
         let Some(p) = planters.iter().find(|p| p.seat == seat) else { continue };
         let kept = taken(rt, x, coin, at);
         if kept.is_some() || !lies(rt, coin) {
-            with(|s| s.coins.get_mut(&(coin as usize)).map(|l| l.kept = kept));
+            with(|s| {
+                if let Some(l) = s.coins.get_mut(&(coin as usize)) {
+                    (l.kept, l.ask_at) = (kept, now + ASK_AGAIN_MS);
+                }
+            });
             continue;
         }
         with(|s| s.coins.remove(&(coin as usize)));
@@ -670,9 +678,10 @@ struct Drawn {
 }
 static DRAWN: Mutex<Option<Drawn>> = Mutex::new(None);
 
-/// How far in front of the steeds (which stand at one depth) our things stand: a mark nobody can
-/// see behind a horse is no mark. The game's grass is nearer still.
-const IN_FRONT: f32 = 0.03;
+/// How far in front of this player's steed our things stand: a mark nobody can see behind a horse
+/// is no mark. Each player's steed stands a little nearer than the last (1.001 and 0.976 seen for
+/// two), and the game's grass nearer still.
+const IN_FRONT: f32 = 0.1;
 
 unsafe fn take_down(rt: &Runtime, o: Thing) {
     let go = target(rt, o.go);
